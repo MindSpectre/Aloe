@@ -164,11 +164,15 @@ namespace aloe::scenario {
             pending_accepts_{};  ///< Accepted, not yet taken by `accept`; oldest first.
     };
 
-    using Runner             = BasicRunner<Harness>;
-    using NoCongestionRunner = BasicRunner<NoCongestionHarness>;
+    using Runner                   = BasicRunner<Harness>;
+    using NoCongestionRunner       = BasicRunner<NoCongestionHarness>;
+    using StaticRunner             = BasicRunner<StaticHarness>;
+    using StaticNoCongestionRunner = BasicRunner<StaticNoCongestionHarness>;
 
     extern template class BasicRunner<Harness>;
     extern template class BasicRunner<NoCongestionHarness>;
+    extern template class BasicRunner<StaticHarness>;
+    extern template class BasicRunner<StaticNoCongestionHarness>;
 
     /// "<path>:<line>: <message>" for a report.
     [[nodiscard]] std::string format(const Failure& failure, std::string_view script_path);

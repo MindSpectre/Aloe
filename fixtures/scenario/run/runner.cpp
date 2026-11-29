@@ -815,5 +815,7 @@ namespace aloe::scenario {
 
     template class BasicRunner<Harness>;
     template class BasicRunner<NoCongestionHarness>;
+    template class BasicRunner<StaticHarness>;
+    template class BasicRunner<StaticNoCongestionHarness>;
 
 }  // namespace aloe::scenario

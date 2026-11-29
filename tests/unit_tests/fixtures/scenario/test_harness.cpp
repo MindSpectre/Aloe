@@ -116,6 +116,24 @@ TEST_P(HarnessTest, TheArpCacheOutlivesAnyScript) {
     EXPECT_EQ(harness.ip().counters().send_unresolved, 0);
 }
 
+TEST_P(HarnessTest, TheStaticHarnessNamesThePeerInItsTable) {
+    // The static brick has no `learn`: the peer is the one entry of its table, so the SYN-ACK goes to the peer's MAC
+    // with no request and nothing unresolved.
+    HarnessConfig config;
+    config.offloads = GetParam();
+    aloe::scenario::StaticHarness harness{config};
+    ASSERT_TRUE(harness.tcp().listen(config.stack_port).has_value());
+    harness.inject(peer_syn(config), TimePoint{});
+    harness.flush(TimePoint{});
+    const auto collected = harness.collect();
+    ASSERT_EQ(collected.size(), 1);
+    ASSERT_TRUE(collected[0].frame.tcp.has_value());
+    EXPECT_EQ(collected[0].frame.tcp->flags, (TcpFlags{TcpFlag::Syn, TcpFlag::Ack}));
+    EXPECT_EQ(collected[0].frame.ethernet.destination, config.peer_mac);
+    EXPECT_EQ(harness.ip().counters().arp_requests_sent, 0);
+    EXPECT_EQ(harness.ip().counters().send_unresolved, 0);
+}
+
 TEST(Harness, ConfiguredAppliesTheScriptsTcpOptions) {
     const auto script = aloe::scenario::parse_script("--tcp_rto_min_ms=5\n--tcp_data_retries=3\n--tcp_timestamps=0\n"
                                                      "0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
