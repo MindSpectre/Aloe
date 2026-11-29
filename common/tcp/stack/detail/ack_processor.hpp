@@ -218,7 +218,7 @@ namespace aloe::tcp::detail {
                 }
                 return;
             }
-            if (block.send.wnd == 0 && !transmitter_.in_flight(block) && block.timer_kind != TimerKind::ArpPoll &&
+            if (block.send.wnd == 0 && !transmitter_.in_flight(block) && !transmitter_.awaiting_next_hop(block) &&
                 (!block.queue.empty() || block.state == State::Established || block.state == State::CloseWait)) {
                 transmitter_.start_probing(block);
             }
@@ -498,7 +498,7 @@ namespace aloe::tcp::detail {
         /// it, as Linux's `tcp_push_pending_frames` on an ACK. A head waiting for the next hop is the ARP poll's. The
         /// send arms the RTO (`transmit_entry`); a refused one leaves the RTO to try again, as `close` does.
         void send_unsent(ControlBlock& block) noexcept {
-            if (block.queue.empty() || transmitter_.in_flight(block) || block.timer_kind == TimerKind::ArpPoll) {
+            if (block.queue.empty() || transmitter_.in_flight(block) || transmitter_.awaiting_next_hop(block)) {
                 return;
             }
             if (const typename Transmitter::SentNode& head = transmitter_.head(block);

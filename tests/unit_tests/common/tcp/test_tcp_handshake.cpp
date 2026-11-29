@@ -1010,6 +1010,27 @@ TEST_P(TcpHandshakeStatic, AStraySegmentFromANeighbourOutsideTheTableDrawsNoRese
     EXPECT_EQ(ip_.counters().send_no_route, 0U);
 }
 
+TEST_P(TcpHandshakeStatic, ASegmentLeavesWithTheFirstTemplateLongAfterALearnedEntryWouldExpire) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    EXPECT_TRUE(collect().empty());
+    const std::size_t pending = wheel_.pending();
+    for (int second = 0; second < 600; ++second) {  // ten minutes, past a learned entry's 120 s
+        advance(std::chrono::seconds{1});
+        ASSERT_EQ(wheel_.pending(), pending) << "no timer armed at second " << second + 1;
+    }
+    EXPECT_TRUE(collect().empty()) << "nothing left during the wait";
+
+    const auto out = c->prepare(100);
+    ASSERT_TRUE(out.has_value());
+    ASSERT_TRUE(c->commit(100));
+    const auto frames = collect_queued();
+    ASSERT_EQ(frames.size(), 1U) << "the segment leaves at once, with no ARP exchange first";
+    EXPECT_EQ(frames[0].ethernet.destination, aloe::testing::harness_mac);
+    EXPECT_EQ(aloe::frames::tcp_payload(frames[0]).size(), 100U);
+    EXPECT_EQ(ip_.counters().arp_requests_sent, 0U);
+}
+
 TEST_P(TcpHandshakeNoGateway, ASynFromOffTheSubnetWithNoGatewayTakesNoSlot) {
     ASSERT_TRUE(tcp_->listen(aloe::testing::tcp_listen_port).has_value());
     aloe::frames::TcpSpec spec = aloe::testing::peer_spec();

@@ -25,7 +25,8 @@ namespace aloe::tcp {
     class Stack;
 
     /// What the brick asks of the IP layer below it: `net::Ipv4<Device, Neighbours>` of either neighbour policy, or
-    /// anything with these members. The brick says itself when a template it built is stale.
+    /// anything with these members. The brick says itself when a template it built is stale, and whether it learns its
+    /// neighbours on the wire: only over one that does is the ARP poll compiled.
     template <typename Ip>
     concept IsIp =
         device::IsDevice<typename Ip::Device> && std::same_as<typename Ip::Packet, typename Ip::Device::Packet> &&
@@ -50,6 +51,7 @@ namespace aloe::tcp {
                 ip.prebuild(address, protocol, now)
             } -> std::same_as<std::expected<typename Ip::Prebuilt, net::SendError>>;
             { const_ip.stale(prebuilt, now) } -> std::same_as<bool>;
+            { Ip::learns_neighbours } -> std::convertible_to<bool>;
             { ip.send_frame(packet_ref, request, now) } -> std::same_as<std::expected<void, net::SendError>>;
         };
 
