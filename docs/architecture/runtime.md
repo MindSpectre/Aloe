@@ -41,7 +41,8 @@ per packet.
   no lock.
 - **ARP sink.** `set_arp_sink({object, learn})` registers, at setup and teardown, where a resolution another
   shard reported goes; `deliver_arp(address, mac)` hands it over on the owning thread with the current
-  stamp. The sink names only `wire` values, no device and no `net` type. A default sink discards.
+  stamp. The sink names only `wire` values, no device and no `net` type. A default sink discards; a stack over a
+  static IP brick leaves it so.
 - **`aloe::runtime::TaskScope`** -- the per-shard counting scope, shaped like the standard's
   `counting_scope`: `spawn`, `request_stop`, `join`, with no atomics because one thread uses it. With
   `TcpStack`, one task per connection runs in it. A spawned task's exception is logged and counted; it does not take the
@@ -110,33 +111,39 @@ per packet.
 
 ### The ready-made TCP stack
 
-- **`aloe::runtime::TcpStack<Device, CongestionControl = tcp::NewReno>`** -- the IP brick, the TCP brick and the
-  stream owner composed for one shard, with the tick glue; it models `IsStack` with both hooks. It is constructed
-  by the shard from the context, the queue, a `net::Ipv4Config` and a `tcp::TcpConfig`, and names its parts `Ip`
-  (`net::Ipv4<Device>`), `Tcp` (`tcp::Stack<Ip, CongestionControl>`), `StreamsType` (`Streams<Tcp>`) and
-  `StreamType` (`Stream<Tcp>`); `ip()`, `tcp()` and `streams()` reach them. Its constructor passes on what either
-  brick's refuses with `std::invalid_argument`, the IP brick's configuration or the TCP brick's IP brick that can
-  resolve no neighbour, so `Runtime`'s constructor throws it before any thread starts. The congestion control passes
-  through to the TCP brick unchanged: `TcpStack<Device, tcp::NoCongestionControl>` runs every shard without one
-  (see the [TCP page](tcp.md#congestion-control)). The members are declared IP, TCP, Streams, so
-  they are destroyed in the reverse order, and the destructor removes the ARP sink before any of them goes.
-  On a device with more than one queue it copies the IP config and sets `report_unsolicited_replies`, so
-  queue 0 reports, without storing them, the replies its siblings solicited. `forwards_dropped()` counts the
-  forwards that could not be allocated and `forwards_rejected()` those a finished sibling refused.
-- **Its tick.** `on_receive(burst)` runs IP then TCP at the context's stamp, then one forwarding pass over
-  `ip.resolved()`. `on_tick(now)` runs an empty TCP `process`, which publishes retry hints, then the wake
-  pass. `on_flush(now)` runs the wake pass again, for the events timers and tasks raised, then TCP's
+- **`aloe::runtime::TcpStack<Device, CongestionControl = tcp::NewReno, NeighboursT = net::Neighbours>`** -- the IP
+  brick, the TCP brick and the stream owner composed for one shard, with the tick glue; it models `IsStack` with both
+  hooks. It is constructed by the shard from the context, the queue, a `net::Ipv4Config`, a `tcp::TcpConfig` and the
+  neighbour policy's configuration, `NeighboursT::Config` (when left out, an empty table or the learned table's
+  defaults), and names its parts `Ip` (`net::Ipv4<Device, NeighboursT>`), `Tcp` (`tcp::Stack<Ip, CongestionControl>`),
+  `StreamsType` (`Streams<Tcp>`) and `StreamType` (`Stream<Tcp>`); `ip()`, `tcp()` and `streams()` reach them. Its
+  constructor passes on what either brick's refuses with `std::invalid_argument`, the IP brick's configuration or the
+  TCP brick's IP brick that can resolve no neighbour, a static one with an empty table, so `Runtime`'s constructor
+  throws it before any thread starts. The congestion control passes through to the TCP brick unchanged:
+  `TcpStack<Device, tcp::NoCongestionControl>` runs every shard without one
+  (see the [TCP page](tcp.md#congestion-control)). The members are declared IP, TCP, Streams, so they are destroyed in
+  the reverse order.
+  **Over a learning brick** (`net::LearnedNeighbours`) it registers the ARP sink in its constructor and its destructor
+  removes it before any member goes; on a device with more than one queue it copies the `net::LearnedNeighboursConfig`
+  and sets `report_unsolicited_replies`, so queue 0 reports, without storing them, the replies its siblings solicited;
+  and it has two counters, `forwards_dropped()`, the forwards that could not be allocated, and `forwards_rejected()`,
+  those a finished sibling refused.
+  **Over a static brick** (`net::StaticNeighbours`) every shard knows its neighbours from its own table: the stack
+  registers no sink, sets no reporting switch, runs no forwarding pass and has neither counter, and the TCP brick
+  beneath it compiles no ARP poll.
+- **Its tick.** `on_receive(burst)` runs IP then TCP at the context's stamp, then, over a learning brick, one
+  forwarding pass over `ip.resolved()`. `on_tick(now)` runs an empty TCP `process`, which publishes retry hints, then
+  the wake pass. `on_flush(now)` runs the wake pass again, for the events timers and tasks raised, then TCP's
   `flush`. A program that wants another composition writes its own `IsStack` over the same bricks.
-- **ARP forwarding.** Each resolution in `ip.resolved()` goes to every sibling once, after the `process`
-  that reported it; an empty tick forwards nothing, and with the IP brick's learning off, the default, nothing is
-  ever reported. The sibling applies it through its ARP sink, which calls `ip.apply_resolution(address, mac, now)`
-  on its own thread: an entry the sibling holds is filled or updated, its life extended only when it answers the
-  sibling's own request, and nothing is created, so a reply is used only by a shard that asked. It reports nothing,
-  so shards never echo each other. One forward is one `detail::ArpForwardWork` node per sibling, allocated with
-  `std::nothrow` on that cold path and posted with `post_control`. An accepted node runs once on the target,
-  delivers through `deliver_arp` and frees itself; a rejected node, whose target has already finished, is freed by
-  the sender at once and counted in `forwards_rejected()`; a node that cannot be allocated is counted in
-  `forwards_dropped()`, and the sibling resolves the address itself when it needs it.
+- **ARP forwarding**, over learning bricks. Each resolution in `ip.resolved()` goes to every sibling once, after the
+  `process` that reported it; an empty tick forwards nothing. The sibling applies it through its ARP sink, which calls
+  `ip.apply_resolution(address, mac, now)` on its own thread: an entry the sibling holds is filled or updated, its
+  life extended only when it answers the sibling's own request, and nothing is created, so a reply is used only by a
+  shard that asked. It reports nothing, so shards never echo each other. One forward is one `detail::ArpForwardWork`
+  node per sibling, allocated with `std::nothrow` on that cold path and posted with `post_control`. An accepted node
+  runs once on the target, delivers through `deliver_arp` and frees itself; a rejected node, whose target has already
+  finished, is freed by the sender at once and counted in `forwards_rejected()`; a node that cannot be allocated is
+  counted in `forwards_dropped()`, and the sibling resolves the address itself when it needs it.
 
 ## Usage
 
@@ -182,10 +189,11 @@ runtime.stop();                                     // every task parked on a ti
 runtime.join();
 ```
 
-A TCP echo server over `TcpStack`, one task per connection, on every queue of a port:
+A TCP echo server over `TcpStack`, one task per connection, on every queue of a port, over static IP bricks that
+know the router from their table:
 
 ```cpp
-using Stack = aloe::runtime::TcpStack<aloe::ethdev::Port>;
+using Stack = aloe::runtime::TcpStack<aloe::ethdev::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
 
 aloe::runtime::task<void> echo(Stack::StreamType stream) {
     while (co_await stream.readable(1)) {
@@ -206,12 +214,10 @@ aloe::runtime::task<void> serve(Stack::StreamsType* streams, aloe::runtime::Sche
 
 aloe::runtime::Runtime<aloe::ethdev::Port, Stack> runtime{
     {.shard = {}, .threads = {}, .thread_hook = aloe::ethdev::register_thread}, port,
-    aloe::net::Ipv4Config{.address    = {10, 0, 0, 2},
-                          .prefix     = 24,
-                          .gateway    = aloe::wire::Ipv4Address{10, 0, 0, 1},
-                          // the router, known without ARP: learning stays off, the default
-                          .static_arp = {{.address = {10, 0, 0, 1}, .mac = router_mac}}},
-    aloe::tcp::TcpConfig{}};
+    aloe::net::Ipv4Config{.address = {10, 0, 0, 2}, .prefix = 24, .gateway = aloe::wire::Ipv4Address{10, 0, 0, 1}},
+    aloe::tcp::TcpConfig{},
+    // the router, known without ARP: the gateway needs its entry
+    aloe::net::StaticNeighboursConfig{.entries = {{.address = {10, 0, 0, 1}, .mac = router_mac}}}};
 runtime.start();
 for (std::uint16_t index = 0; index < runtime.shard_count(); ++index) {
     runtime.spawn(index, serve(&runtime.shard(index).stack().streams(), runtime.scheduler(index)));
@@ -339,7 +345,7 @@ it. Either the target accepts the node and runs it, and the run frees it, or the
 `post_control` returns false, and the sender frees it on the spot. No node is posted to an inbox nobody will
 read, and stop racing a burst of forwards leaks nothing. The allocation is `std::nothrow` because it runs
 inside `on_receive`, which must not throw; a failed one costs the sibling one ARP round trip later. Nothing bounds
-the forwards: each reported frame costs one allocation and one control post per sibling, so with learning on over
+the forwards: each reported frame costs one allocation and one control post per sibling, so with learning bricks over
 several queues a flood of ARP replies, to us about addresses queue 0 does not hold or about ones it does, is a flood
 of forwards and of allocations on queue 0's shard.
 

@@ -62,7 +62,7 @@ of step 6.
 | `aloe::ethdev`    | `devices/ethdev/`   | The DPDK device backend.                                                                                                                                                                                  | [docs/architecture/device.md](docs/architecture/device.md)       |
 | `aloe::loop`      | `common/loop/`      | The bricks a loop is built from: a device queue with its transmit ring, the timer wheel, the work node with the run queue and the inbox, and the counters.                                                | [docs/architecture/loop.md](docs/architecture/loop.md)           |
 | `aloe::runtime`   | `common/runtime/`   | The loop written for you: shards on pinned threads, the scheduler, timer senders, scope and task, the connection senders and the ready-made TCP stack, and the runtime that launches one shard per queue. | [docs/architecture/runtime.md](docs/architecture/runtime.md)     |
-| `aloe::net`       | `common/net/`       | The first protocol brick: IPv4 over a device queue with ICMP echo, neighbours from a static table or ARP, datagrams sorted per transport, checksums.                                                      | [docs/architecture/net.md](docs/architecture/net.md)             |
+| `aloe::net`       | `common/net/`       | The first protocol brick: IPv4 over a device queue with ICMP echo, neighbours from a static table or learned by ARP, by policy, datagrams sorted per transport, checksums.                                | [docs/architecture/net.md](docs/architecture/net.md)             |
 | `aloe::stream`    | `common/stream/`    | The zero-copy stream contract every protocol layer offers: the concepts, the event and error vocabulary, and the copying `send`.                                                                          | [docs/architecture/stream.md](docs/architecture/stream.md)       |
 | `aloe::tcp`       | `common/tcp/`       | TCP as a brick over IP: the handshake both ways, data held as received packets, SACK, window scaling, reliable send, RACK-TLP, NewReno, RFC 5961, FIN, RST and placement.                                 | [docs/architecture/tcp.md](docs/architecture/tcp.md)             |
 
@@ -94,7 +94,7 @@ before anything waits, and the program decides what happens between them:
 
 ```cpp
 using Port = aloe::ethdev::Port;
-using Ipv4 = aloe::net::Ipv4<Port>;
+using Ipv4 = aloe::net::Ipv4<Port, aloe::net::LearnedNeighbours>;  // a tap's MAC is new on every run
 using Tcp  = aloe::tcp::Stack<Ipv4>;
 
 aloe::core::calibrate_clock();

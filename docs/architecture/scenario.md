@@ -1,13 +1,13 @@
 # Scenario Module
 
 The scenario module (`fixtures/scenario/`) runs scenario scripts in packetdrill's syntax against the TCP brick:
-`tcp::Stack` over `net::Ipv4<fabric::Port>` on the [fabric](fixtures.md), with no root, no hugepages and no
-network card. A script injects the peer's segments at given times, asserts what the stack sends and when, and
-drives the application side with socket calls the runner binds to the brick's verbs. Everything is reached
-through the umbrella `#include <aloe/scenario>` (`export/aloe/scenario`), and targets link
+`tcp::Stack` over `net::Ipv4<fabric::Port, NeighboursT>`, of either neighbour policy, on the [fabric](fixtures.md),
+with no root, no hugepages and no network card. A script injects the peer's segments at given times, asserts what the
+stack sends and when, and drives the application side with socket calls the runner binds to the brick's verbs.
+Everything is reached through the umbrella `#include <aloe/scenario>` (`export/aloe/scenario`), and targets link
 `Aloe::Fixtures::Scenario`. It depends on [`tcp`](tcp.md), [`net`](net.md), [`loop`](loop.md), the `fabric` and
-`frames` [fixtures](fixtures.md), [`wire`](wire.md) and [`core`](core.md), and contains no gtest: it reports
-results as values.
+`frames` [fixtures](fixtures.md), [`wire`](wire.md) and [`core`](core.md), and contains no gtest: it reports results
+as values.
 
 The scripts are Aloe's own. Linux's packetdrill corpus is the reference for what Linux does, read and never
 copied: packetdrill's scripts and the kernel's in-tree ones are GPL-2.0, and Aloe is BSD-3-Clause. A script is
@@ -21,21 +21,25 @@ written from the RFCs and from what Aloe does, and its opening comment says wher
   and the policies it runs under (`CongestionChoice`: `NewReno`, `None` or `Both`). `parse_script` returns
   `std::expected<Script, ParseError>`; a `ParseError` carries the line, the column and what was wrong.
 - **`aloe::scenario::Harness`**, **`HarnessConfig`** -- a fabric with the stack's port and the peer's port, and the
-  bricks over queue 0 of the stack's port, `ShardQueue`, `Ipv4`, `TimerWheel` and `tcp::Stack`, with the IP brick's ARP
-  learning on and both MACs learned. The defaults put the stack at 10.0.0.2 with port 8080 for `bind` and the peer at
-  10.0.0.1 with port 40000 and the initial sequence number 1000000; they give the fabric no checksum offloads
-  (`offloads` picks `EmulatedOffloads::None` or `Checksums`), the wheel a resolution of one millisecond, TCP its default
-  `TcpConfig`, which `configured(config, script)` overrides with the script's `--tcp_*` lines, and ARP a lifetime of an
-  hour (`arp_lifetime` is `arp_reachable`; `arp_expire` is twice it). `inject`, `step`, `flush` and `collect` are the
-  parts the runner composes; a `Collected` is one frame the peer's port received, parsed, with a verdict on each
-  checksum the stack wrote.
+  bricks over queue 0 of the stack's port, `ShardQueue`, `Ipv4`, `TimerWheel` and `tcp::Stack`, with the peer's MAC
+  known to the IP brick before any frame: over `net::StaticNeighbours` the peer is the one entry of its table, over
+  `net::LearnedNeighbours` it is seeded into the learned table. The defaults put the stack at 10.0.0.2 with port 8080
+  for `bind` and the peer at 10.0.0.1 with port 40000 and the initial sequence number 1000000; they give the fabric no
+  checksum offloads (`offloads` picks `EmulatedOffloads::None` or `Checksums`), the wheel a resolution of one
+  millisecond, TCP its default `TcpConfig`, which `configured(config, script)` overrides with the script's `--tcp_*`
+  lines, and the learned entry a lifetime of an hour (`arp_lifetime` is `LearnedNeighboursConfig::reachable` and
+  `expire` is twice it; the static harness does not read it). `inject`, `step`, `flush` and `collect` are the parts
+  the runner composes; a `Collected` is one frame the peer's port received, parsed, with a verdict on each checksum
+  the stack wrote.
 - **`aloe::scenario::Runner`**, **`RunnerConfig`**, **`Failure`**, **`format(failure, path)`** -- `Harness` and
-  `Runner` run the brick under `tcp::NewReno`; `NoCongestionHarness` and `NoCongestionRunner` are the same
-  classes over `tcp::NoCongestionControl` (`BasicHarness` and `BasicRunner` are the templates). The scripts
-  binary registers each script once per policy its `--congestion` line allows and once per checksum mode, as
-  `<path>/<NewReno|NoCongestion>/<NoOffloads|Checksums>`. `Runner{harness, script, config}.run()` executes the
-  script once and returns `std::expected<void, Failure>`. `RunnerConfig` holds the `tolerance`, one millisecond
-  unless the script's `--tolerance_usecs` says otherwise, and `any_bound`, how long a `*` line waits, 120
+  `Runner` run the brick under `tcp::NewReno` over a learning IP brick; `NoCongestionHarness` and `NoCongestionRunner`
+  are the same classes over `tcp::NoCongestionControl`; `StaticHarness`, `StaticNoCongestionHarness`, `StaticRunner`
+  and `StaticNoCongestionRunner` are the four over a static IP brick (`BasicHarness<CongestionControl, NeighboursT>`
+  and `BasicRunner<HarnessT>` are the templates). The scripts binary registers each script once per policy its
+  `--congestion` line allows, once per neighbour policy and once per checksum mode, as
+  `<path>/<NewReno|NoCongestion>/<Static|Learned>/<NoOffloads|Checksums>`. `Runner{harness, script, config}.run()`
+  executes the script once and returns `std::expected<void, Failure>`. `RunnerConfig` holds the `tolerance`, one
+  millisecond unless the script's `--tolerance_usecs` says otherwise, and `any_bound`, how long a `*` line waits, 120
   seconds. A `Failure` is the script line and a message in the script's notation; `format` writes it as
   `path:line: message`.
 - **`aloe::scenario::Peer`**, **`ObservedSegment`** -- the other end's sequence bookkeeping. `observe` turns a
@@ -149,8 +153,8 @@ to the stack's initial sequence number, read from its SYN or SYN-ACK. Outbound n
 round. Before the stack's number is known, an inbound acknowledgement and an outbound sequence number are taken
 as written, which is why a script that sees no handshake writes absolute numbers. An inbound line must write its
 options rather than `<...>`, as whole 32-bit words (`pad with nop`), and cannot carry `urg`, which the frame
-builder has no field for. ARP never appears in a script: both MACs are learned before it starts, with lifetimes
-of an hour, beyond the `*` bound and the longest retry schedule.
+builder has no field for. ARP never appears in a script: the peer's MAC is known before it starts, from the static
+table or from a learned entry with a lifetime of an hour, beyond the `*` bound and the longest retry schedule.
 
 Timestamps are relative too, to the value of the first segment the stack sent with the option, its SYN or
 SYN-ACK. An outbound `TS val` is matched less that base, so the SYN shows `TS val 0` and a segment sent 200 ms
@@ -239,16 +243,18 @@ What the runner does not model yet, which a script author needs to know:
 A script lives under `tests/scenarios/tcp/<area>/<name>.pkt`. It starts with a comment saying what it asserts
 and, where Linux would behave differently today, how. It writes `win` on outbound lines where the value is known,
 since a field a line leaves out is not checked. Nothing else registers it: the scripts binary finds every `.pkt`
-under `tests/scenarios/` at run time and registers one test per policy its `--congestion` line allows and per
-checksum mode of the fabric, named `Scenario.tcp/<area>/<name>/<NewReno|NoCongestion>/<NoOffloads|Checksums>`:
-four for a script that names no policy, two for one that names one. CTest lists one entry, the binary, as it does
-for every test binary; a gtest filter selects an area, a script or a policy:
+under `tests/scenarios/` at run time and registers one test per policy its `--congestion` line allows, per neighbour
+policy of the IP brick and per checksum mode of the fabric, named
+`Scenario.tcp/<area>/<name>/<NewReno|NoCongestion>/<Static|Learned>/<NoOffloads|Checksums>`: eight for a script that
+names no congestion policy, four for one that names one. CTest lists one entry, the binary, as it does for every test
+binary; a gtest filter selects an area, a script or a policy:
 
 ```bash
 cmake --build --preset debug --target Aloe.Tests.Unit.Scenarios
 ./build/debug/tests/unit_tests/scenarios/Aloe.Tests.Unit.Scenarios --gtest_filter='Scenario.tcp/close/*'
 ./build/debug/tests/unit_tests/scenarios/Aloe.Tests.Unit.Scenarios --gtest_filter='Scenario.tcp/rto/fin?retransmitted*'
 ./build/debug/tests/unit_tests/scenarios/Aloe.Tests.Unit.Scenarios --gtest_filter='Scenario.*/NoCongestion/*'
+./build/debug/tests/unit_tests/scenarios/Aloe.Tests.Unit.Scenarios --gtest_filter='Scenario.*/Static/*'
 ```
 
 In a filter, `-` starts the patterns to exclude, so a name with a dash in it is matched with `?` in its place. A
@@ -435,7 +441,9 @@ by asserting nothing.
 `NewReno` and `NoCongestionControl` alike, so what the stack keeps under every policy, the RTO, timestamps, zero-window
 probes, RACK, the tail probe, fast retransmit and the `recover` guard, is pinned under both; a script that asserts a
 window names its policy. The harness and the runner are templates over the policy, so both runs drive the same code but
-the policy's.
+the policy's. The IP brick's neighbour policy is a third axis: no script mentions ARP, so every script runs over the
+static brick and the learning one, and what TCP compiles only over a learning brick, the ARP poll and the staleness of
+a connection's template, is absent from one run and present in the other with the same segments expected.
 
 **A partial write is the brick's answer.** Packetdrill's scripts lean on the kernel's send buffer, which takes a
 whole `write` and sends it as the window opens. The brick has none: `prepare` offers what the windows and the

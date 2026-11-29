@@ -19,10 +19,11 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
 ## Key types
 
 - **`aloe::tcp::Stack<Ip, CongestionControl = NewReno>`** -- the brick, templated on the IP brick below it
-  (`net::Ipv4<Device>`) and on a congestion control (see [below](#congestion-control)). Constructed from the IP brick, a
-  `loop::TimerWheel&` and a `TcpConfig`, which it validates (throwing `std::invalid_argument`); it refuses the same way
-  an IP brick that can resolve no neighbour, with learning off and an empty static table, whose message says to name
-  the neighbours in `Ipv4Config::static_arp` or switch `arp_learning` on. Every slot, node and list is allocated there
+  (`net::Ipv4<Device, NeighboursT>`, of either neighbour policy) and on a congestion control (see
+  [below](#congestion-control)). Constructed from the IP brick, a `loop::TimerWheel&` and a `TcpConfig`, which it
+  validates (throwing `std::invalid_argument`); it refuses the same way an IP brick that can resolve no neighbour, a
+  static brick with an empty table, whose message says to give `net::StaticNeighbours` its entries or build the brick
+  with `net::LearnedNeighbours`. Every slot, node and list is allocated there
   and never again, and the key of its initial sequence numbers is drawn there from the kernel (throwing
   `std::system_error` when the kernel gives no random bytes). `process(segments, now)` takes
   `ip.received(Ipv4Protocol::Tcp)` and leaves every packet moved out or released; `poll_event()` removes one pending
@@ -85,16 +86,18 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   regulates, what an ACK of new data tells it, whether the window was in use among it, and its two models; see
   [below](#congestion-control).
 - **`aloe::tcp::IsIp`** -- what the brick asks of the IP layer: `allocate`, `send`, `address`, `max_l4_size`,
-  `next_hop`, `resolves_neighbours` and `queue`, and for the frame template `prebuild`, `send_frame` and `generation`
-  (see the [net page](net.md)). `net::Ipv4<Device>` models it.
+  `next_hop`, `resolves_neighbours` and `queue`; for the frame template the type `Prebuilt`, `prebuild`, `stale` and
+  `send_frame`; and the constant `learns_neighbours` (see the [net page](net.md)). `net::Ipv4<Device, NeighboursT>`
+  models it under either policy. The brick reads the mode through `learns_neighbours` alone: over a brick whose
+  constant is false the ARP poll is not compiled.
 - **`aloe::tcp::FlowTable`** -- the fixed open-addressing index from a `FlowKey` (remote address, remote
   port, local port) to a slot: linear probing, backward-shift deletion, at most half full, no allocation
   after construction.
 - **`aloe::tcp::State`** -- the RFC 793 states the brick has: `Closed`, `SynSent`, `SynReceived`,
   `Established`, `FinWait1`, `FinWait2`, `CloseWait`, `Closing`, `LastAck`. There is no `TimeWait`.
 - **`aloe::tcp::ConnectError`** -- `TableFull` (no slot, or no retransmission-queue node for the SYN),
-  `NoPort`, `Unplaceable`, `NoRoute` (no next hop: off the subnet with no gateway, or, with the IP brick's ARP learning
-  off, a neighbour outside its static table). **`aloe::tcp::ListenError`** -- `InUse`, `TableFull`.
+  `NoPort`, `Unplaceable`, `NoRoute` (no next hop: off the subnet with no gateway, or, over a static IP brick, a
+  neighbour outside its table). **`aloe::tcp::ListenError`** -- `InUse`, `TableFull`.
   **`aloe::tcp::Endpoint`** -- an address and a port.
 
 ## Usage
@@ -105,12 +108,12 @@ two fabric ports and `examples/tcp_echo` runs over a DPDK port:
 
 ```cpp
 using Clock = aloe::core::Clock;
-using Ip    = aloe::net::Ipv4<aloe::fabric::Port>;
+using Ip    = aloe::net::Ipv4<aloe::fabric::Port, aloe::net::LearnedNeighbours>;  // answer any host on the subnet
 using Tcp   = aloe::tcp::Stack<Ip>;
 
 aloe::loop::ShardQueueCounters counters;
 aloe::loop::ShardQueue<aloe::fabric::Port> queue{port, 0, 64, counters};
-Ip ip{queue, {.address = {10, 0, 0, 10}, .prefix = 24, .arp_learning = true}};  // answer any host on the subnet
+Ip ip{queue, {.address = {10, 0, 0, 10}, .prefix = 24}};
 aloe::loop::TimerWheel wheel{std::chrono::milliseconds{1}, Clock::now()};
 Tcp tcp{ip, wheel, {}};
 std::vector<aloe::fabric::Packet> burst(64);
@@ -141,11 +144,13 @@ while (running) {
 }
 ```
 
-The IP brick resolves nothing on the wire unless its configuration says so. An echo server that answers whoever
-connects from the subnet switches ARP learning on, as above; a client of venues it knows names its next hops in
-`Ipv4Config::static_arp` instead and leaves learning off, the default, and then a SYN from a neighbour outside that
-table is dropped as `dropped_no_route` and a `connect` to one returns `NoRoute` (see the [net page](net.md)). A brick
-with neither, learning off and no static entry, can reach nobody, and the `Stack` constructor refuses it.
+The IP brick resolves nothing on the wire unless its type says so. An echo server that answers whoever connects from
+the subnet builds it with `net::LearnedNeighbours`, as above; a client of venues it knows builds a static brick, the
+default policy, and names its next hops in `net::StaticNeighboursConfig::entries`, the brick's third argument, and
+then a SYN from a neighbour outside that table is dropped as `dropped_no_route` and a `connect` to one returns
+`NoRoute` (see the [net page](net.md)). A static brick with an empty table can reach nobody, and the `Stack`
+constructor refuses it. Over a static brick the stack compiles no ARP poll, and a connection's frame template is built
+once and never goes stale.
 
 The drain is explicit: nothing calls back into the program, and the program decides what to do with each
 connection and in which order. A client is the same loop with `tcp.connect(peer, Clock::now())` before it
@@ -176,16 +181,16 @@ wrote. `send(bytes)` is the copying convenience for bytes that already exist els
 accepted.
 
 A program over a multi-queue device runs one such loop per queue, each with its own IP brick, TCP brick and
-wheel. Every queue shares one address, so with learning on the ARP reply to a request one loop sent can arrive on
-another queue: each loop sets `net::Ipv4Config::report_unsolicited_replies` and hands what `ip.resolved()` reports to
-the other loops' `ip.apply_resolution`, as the [net page](net.md) describes. With learning off there is nothing to
-forward.
+wheel. Every queue shares one address, so over learning bricks the ARP reply to a request one loop sent can arrive on
+another queue: each loop sets `net::LearnedNeighboursConfig::report_unsolicited_replies` and hands what `ip.resolved()`
+reports to the other loops' `ip.apply_resolution`, as the [net page](net.md) describes. Static bricks have nothing to
+forward: each knows its neighbours from its own table.
 
 ### As tasks
 
-The [runtime](runtime.md) writes this loop for you. `runtime::TcpStack<Device>` composes the IP brick, the TCP
-brick and the stream owner for each shard, and a task per connection awaits the senders the
-[stream page](stream.md) lists:
+The [runtime](runtime.md) writes this loop for you. `runtime::TcpStack<Device, CongestionControl, NeighboursT>`
+composes the IP brick, of the neighbour policy its third parameter names, the TCP brick and the stream owner for each
+shard, and a task per connection awaits the senders the [stream page](stream.md) lists:
 
 ```cpp
 using Stack = aloe::runtime::TcpStack<aloe::ethdev::Port>;
@@ -229,7 +234,7 @@ listen or connect, and print their counters when they stop:
 
 ```bash
 tcp_echo <port> <address>/<prefix> [<gateway>] (--listen <port> | --connect <host>:<port>)
-         [--static <address>=<mac>]... [--learn-arp] [-- <EAL arguments...>]
+         [--static <address>=<mac>... | --learn-arp] [-- <EAL arguments...>]
 
 sudo ./build/debug/examples/tcp_echo/Aloe.Examples.TcpEcho net_tap0 10.78.0.2/24 --listen 7 --learn-arp \
     -- --vdev=net_tap0,iface=aloe0
@@ -239,9 +244,10 @@ sudo ./build/debug/examples/tcp_echo_tasks/Aloe.Examples.TcpEchoTasks net_tap0 1
     --learn-arp -- --vdev=net_tap0,iface=aloe0                # against a kernel echo server on port 7007
 ```
 
-The brick knows its neighbours from the `--static` entries alone unless `--learn-arp` lets it resolve them on the
-wire. A tap interface's MAC is new on every run, so the tap lines learn it; on a card whose router is known, a
-gateway takes a `--static` entry for it, and without learning a gateway with no entry is refused at start. The
+The IP brick is a static one, which knows its neighbours from the `--static` entries alone, unless `--learn-arp`
+builds a learning one, which resolves them on the wire; the two options exclude each other. A tap interface's MAC is
+new on every run, so the tap lines learn it; on a card whose router is known, a gateway takes a `--static` entry for
+it, and a static brick refuses a gateway with no entry at start. The
 client sends one line, prints its echo and closes; the server echoes until interrupted. The kernel's
 listener needs a port the host firewall opens: Fedora's firewalld opens only 1025-65535 on a new interface
 and rejects the SYN with an ICMP message the stack does not read, so the client retries until it times out.
@@ -372,7 +378,7 @@ and in the loss state; and `recoveries` counts the episodes entered by either de
 |             | `connections_reset`          | RSTs received on a connection the application owns; an active open refused for the peer's MSS is not one.                                                                                                   |
 |             | `connections_timed_out`      | Owned connections whose retries or probes ran out, or whose user timeout passed.                                                                                                                            |
 |             | `connections_user_timed_out` | Of `connections_timed_out`, those the user timeout ended.                                                                                                                                                   |
-|             | `connections_unresolved`     | Owned connections whose next hop never answered ARP within `unresolved_polls` polls.                                                                                                                        |
+|             | `connections_unresolved`     | Owned connections whose next hop never answered ARP within `unresolved_polls` polls; over a learning IP brick only.                                                                                         |
 |             | `handshakes_failed`          | Passive opens nobody owned yet that were reset, ended by a SYN at a new number, timed out or never resolved, freed silently.                                                                                |
 |             | `handshakes_refused_mss`     | Handshakes refused because the peer's MSS, stated or assumed, was below `min_peer_mss`: a SYN to a listener that took no slot, or an active open whose SYN-ACK drew a RST.                                  |
 |             | `syn_payload_discarded`      | SYNs a listener took a slot for that carried payload, neither held nor acknowledged: the peer sends it again. A SYN refused before it takes a slot counts under its refusal alone.                          |
@@ -387,18 +393,19 @@ and in the loss state; and `recoveries` counts the episodes entered by either de
 |             | `dropped_no_slot`            | Data for a connection already holding `receive_segments` packets.                                                                                                                                           |
 |             | `dropped_no_node`            | Data when the shard's `receive_pool` is empty, and SYNs to a listener when `send_pool` has no node for the SYN-ACK.                                                                                         |
 |             | `dropped_table_full`         | SYNs to a listener with no free connection slot.                                                                                                                                                            |
-|             | `dropped_no_route`           | SYNs to a listener whose source has no next hop: off the subnet with no gateway, or, with IP's learning off, outside its static table. No slot is taken and nothing is sent.                                |
+|             | `dropped_no_route`           | SYNs to a listener whose source has no next hop: off the subnet with no gateway, or, over a static IP brick, outside its table. No slot is taken and nothing is sent.                                       |
 |             | `dropped_paws`               | Segments whose timestamp is older than `TS.Recent`, never kept: answered at once, through the limiter when empty or a SYN; a SYN past `SynReceived` counts as challenged instead.                           |
 |             | `dropped_reset_challenged`   | RSTs inside the window at none of the positions that reset (RFC 5961 3.2); each challenged.                                                                                                                 |
 |             | `dropped_syn_challenged`     | SYNs on a connection past `SynReceived` (RFC 5961 4.2), wherever their sequence number lay and whether or not they passed PAWS; each challenged.                                                            |
 |             | `dropped_old_ack`            | Segments whose ACK was below `snd_una - min(max_wnd, bytes_acked)` (RFC 5961 5.2), dropped whole, payload and FIN included, and challenged.                                                                 |
 | Send        | `send_refused`               | Segments IP, the queue or a pool refused, a FIN that found no queue node included; the numbers stay as they were.                                                                                           |
-|             | `send_unresolved`            | Segments that waited for ARP, a rebuild of the frame template that found no next hop included.                                                                                                              |
+|             | `send_unresolved`            | Segments that waited for ARP, a rebuild of the frame template that found no next hop included; over a learning IP brick only.                                                                               |
 |             | `commits_refused`            | Commits after the connection left `Established` and `CloseWait`, or whose count the windows no longer cover; the prepared packet is dropped.                                                                |
 |             | `allocation_failures`        | `prepare` calls the packet pool could not serve and commits that found no queue node, both with a retry hint, and copies the packet pool could not serve.                                                   |
 
-The runtime's `TcpStack` adds two counters of its own, `forwards_dropped()` and `forwards_rejected()`, for
-ARP forwards between shards (see the [runtime page](runtime.md)).
+The runtime's `TcpStack` over a learning IP brick adds two counters of its own, `forwards_dropped()` and
+`forwards_rejected()`, for ARP forwards between shards (see the [runtime page](runtime.md)); over a static one it has
+neither.
 
 ## Configuration
 
@@ -427,8 +434,8 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 | `delayed_ack`                       | 0 (off)      | How long an ACK for in-order data may wait, at most 500 ms; zero sends it at the flush of the same tick.                                                             | negative, above 500 ms, or set below the wheel's resolution                                                           |
 | `tail_probe_ack_delay`              | 40 ms        | What a tail probe waits beyond two round trips when exactly one segment is in flight, for the peer's delayed ACK; Linux's 200 ms, below.                             | negative, or above 500 ms                                                                                             |
 | `retransmit_defers`                 | 1            | Deferred resends of one segment before the copy; zero copies at once.                                                                                                | never                                                                                                                 |
-| `unresolved_retry`                  | 10 ms        | The poll interval while a SYN, SYN-ACK or FIN waits for ARP; not a try.                                                                                              | not positive                                                                                                          |
-| `unresolved_polls`                  | 300          | Polls before `Unresolved`: 3 s by default, the bound Linux's three ARP probes give.                                                                                  | zero                                                                                                                  |
+| `unresolved_retry`                  | 10 ms        | The poll interval while a SYN, SYN-ACK or FIN waits for ARP; not a try. Read over a learning IP brick only.                                                          | not positive                                                                                                          |
+| `unresolved_polls`                  | 300          | Polls before `Unresolved`: 3 s by default, the bound Linux's three ARP probes give. Read as above.                                                                   | zero                                                                                                                  |
 | `challenge_ack_interval`            | 500 ms       | The least time between two answers through the limiter, per connection; zero sends every one. Linux's `tcp_invalid_ratelimit`.                                       | negative                                                                                                              |
 | `min_peer_mss`                      | 48           | The least MSS a peer may have, its option's value or 536 without one: below it a handshake is refused, passive or active.                                            | below 48, or above the stack's MSS                                                                                    |
 
@@ -557,18 +564,21 @@ beyond the cap. After a terminal event, `Closed`, `Reset`, `TimedOut` or `Unreso
 queue is dropped at once, each packet back now or when the device returns it, exactly once either way.
 
 **One frame template per connection.** The connection keeps the link and network headers `Ipv4::prebuild` built
-at its first send: the Ethernet header with the next hop's MAC, the IPv4 header with the per-datagram fields
-zero, the stamp they stop being valid at, and the IP brick's generation when they were built. A send, first or
+at its first send, the brick's `Prebuilt`: the Ethernet header with the next hop's MAC, the IPv4 header with the
+per-datagram fields zero, and, over a learning IP brick, the stamp they stop being valid at and the learned table's
+generation when they were built; over a static brick nothing more, since its template never goes stale. A send, first or
 repeated, copies them in front of the segment, writes the TCP header and its options, and hands the frame to
 `Ipv4::send_frame`, which writes the total length, a fresh identification and the checksums or requests their
 offload, lends the packet and transmits the loan; the packet stays the connection's. There is one send function
 for every segment of a connection, the handshake's included, so a resend does to the headers exactly what the
 first send did, and a checksum a device completed inside a lent buffer is computed again, never trusted. The TCP
-header is written whole each time rather than patched, which costs the same and keeps one path. The headers are
-rebuilt when the stamp reaches their validity, the ARP entry's confirmation plus `arp_reachable` or, while the
-entry is stale, one `arp_request_interval` from the rebuild, or when the brick's generation moved: one compare
-each per send. The rebuild runs the lookup `Ipv4::send` runs, so a refresh request goes when one is due, and a
-rebuild that finds the next hop unresolved fails the send, counted as `send_unresolved`. Only RSTs leave through
+header is written whole each time rather than patched, which costs the same and keeps one path. Before every send
+the connection asks the IP brick whether its headers are stale (`Ipv4::stale`) and never compares their fields itself.
+Over a static brick the answer is a constant no, and the headers are built once. Over a learning brick they are
+rebuilt when the stamp reaches their validity, the ARP entry's confirmation plus `LearnedNeighboursConfig::reachable`
+or, while the entry is stale, one `request_interval` from the rebuild, or when the learned table's generation moved:
+one compare each per send. The rebuild runs the lookup `Ipv4::send` runs, so a refresh request goes when one is due,
+and a rebuild that finds the next hop unresolved fails the send, counted as `send_unresolved`. Only RSTs leave through
 the plain `Ipv4::send`: the reply to a segment with no connection has no template, and `abort`'s RST is not kept.
 
 **A resend waits for its packet, then copies.** A lent packet is read, never written. A resend of any entry, the
@@ -625,7 +635,7 @@ four. So the five kinds are never armed together:
 | Reordering        | RACK left entries waiting whose time has not passed, in any state                                                                                                                     | The longest wait left, never past the RTO's moment                                                                                                           | Detection again; what it marks begins recovery or goes on under the open one, and is resent; then the RTO at the moment it had |
 | RTO               | Something is in flight and neither kind above applies: in the handshake, without SACK, after a probe, in recovery or the loss state while RACK has nothing waiting; short on reneging | RFC 6298 with Linux's floor, doubled per expiry, under the user timeout                                                                                      | The head is resent and what is out marked lost, the loss state entered, the RTO doubled and armed again                        |
 | Zero-window probe | The peer's window is zero with nothing in flight                                                                                                                                      | One RTO, then doubling up to `rto_max`                                                                                                                       | A probe at `acknowledged() - 1`                                                                                                |
-| ARP poll          | A SYN, SYN-ACK or FIN found no next hop on its first send                                                                                                                             | `unresolved_retry`                                                                                                                                           | The send again; `Unresolved` after `unresolved_polls`                                                                          |
+| ARP poll          | A SYN, SYN-ACK or FIN found no next hop on its first send; over a learning IP brick only                                                                                              | `unresolved_retry`                                                                                                                                           | The send again; `Unresolved` after `unresolved_polls`                                                                          |
 
 The connection keeps the moment its RTO would fire, set wherever the RTO is armed from now: a send into an empty queue,
 an ACK that moves `acknowledged()` while anything is still in flight, a resend of the head, a tail probe. The tail probe
@@ -673,12 +683,13 @@ After `unresolved_polls` of them, 3 seconds by default, the
 connection gives up: a passive open nobody owns is freed silently, an owned connection raises `Unresolved`, a
 failure of its own, as Linux reports a host unreachable rather than a timeout when ARP goes unanswered. A data
 segment that finds no next hop is not kept: its commit is refused with a retry hint. `abort` in SynSent sends
-no RST, as RFC 9293's ABORT specifies: the peer holds nothing of ours to take back. All of this needs the IP brick's ARP
-learning on: with it off, the default, a next hop is in the static table or there is none, so `connect` returns
-`NoRoute` at once for a neighbour outside the table, nothing polls, and a connection that opened never waits for ARP.
+no RST, as RFC 9293's ABORT specifies: the peer holds nothing of ours to take back. All of this exists only over a
+learning IP brick, and the poll is compiled only there: over a static one, the default, a next hop is in the table or
+there is none, so `connect` returns `NoRoute` at once for a neighbour outside the table, nothing polls, a connection
+that opened never waits for ARP, and `unresolved_retry` and `unresolved_polls` are checked but never read.
 
 **A source with no next hop is not answered.** A SYN to a listener whose source has no next hop, one from off the
-subnet with no gateway, or, with learning off, from a neighbour outside the static table, is dropped before it takes a
+subnet with no gateway, or, over a static IP brick, from a neighbour outside its table, is dropped before it takes a
 slot and counted in `dropped_no_route`: no SYN-ACK could reach it, and the slot would wait out the whole retry
 schedule. The same question is asked before a reset is sent to a segment's source; with no next hop nothing is sent
 and nothing more is counted, the segment having been counted under its own drop reason.

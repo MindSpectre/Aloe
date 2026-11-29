@@ -147,17 +147,18 @@ sudo ./build/debug/tests/manual_tests/net/Aloe.Tests.Manual.Net.Tap          # t
 sudo ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap          # the kernel talks TCP to the brick and the runtime
 ```
 
-The net test gives the tap's kernel end an address itself and pings through the kernel's own stack, so it
-needs `CAP_NET_RAW` as well. Its IP brick runs with ARP learning on, as the TCP suite's does. `examples/ping_responder`
-is the same loop as a program you can `ping` from a shell.
+The net test gives the tap's kernel end an address itself and pings through the kernel's own stack, so it needs
+`CAP_NET_RAW` as well. Its IP brick is a learning one, `net::LearnedNeighbours`, as the TCP suite's is.
+`examples/ping_responder` is the same loop as a program you can `ping` from a shell.
 
-The net and TCP suites both changed when ARP became static by default and learning a switch, and neither has run since:
-their runs, `sudo ./build/debug/tests/manual_tests/net/Aloe.Tests.Manual.Net.Tap` and
+The net and TCP suites both changed when ARP became static by default, and again when the neighbours became a policy
+of the IP brick's type, and neither has run since: their runs,
+`sudo ./build/debug/tests/manual_tests/net/Aloe.Tests.Manual.Net.Tap` and
 `sudo ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap`, wait for a machine with root.
 
 The TCP suite needs DPDK's tap driver, which every Aloe build links, and root. It creates the interface `aloe-tcp`, puts
 the kernel at 10.78.0.1/24 and Aloe at 10.78.0.2/24, and gives the kernel end its address itself, as
-`ip addr add 10.78.0.1/24 dev aloe-tcp` and `ip link set aloe-tcp up` would. Aloe's IP brick runs with ARP learning on,
+`ip addr add 10.78.0.1/24 dev aloe-tcp` and `ip link set aloe-tcp up` would. Aloe's IP brick is a learning one,
 since the tap's MAC is new on every run, and the fixture resolves the kernel's address once before any case connects, as
 a deployment that learns resolves a peer it knows: a learning brick takes no MAC from the kernel's own request. Port
 7007 carries an echo in four scenarios: a kernel client against the brick and against the runtime, and the brick and the
@@ -218,17 +219,26 @@ sudo ip addr add 10.77.0.1/24 dev aloe0 && sudo ip link set aloe0 up && ping 10.
 ```
 
 The three take the port and `<address>/<prefix>`, then an optional gateway; the two echoes then take
-`--listen <port>` or `--connect <host>:<port>`; and all three take `--static <address>=<mac>`, as often as needed, and
-`--learn-arp` before `--` and the EAL's arguments. The IP brick knows its neighbours from the `--static` entries alone
-unless `--learn-arp` lets it resolve them on the wire; a tap interface's MAC is new on every run, so every tap line
-above learns it. The tap interface exists only while the program runs, so address it after the program has started.
-The client's SYN waits for ARP until the kernel end answers, so the kernel's listener must already be there, on a port
-the host firewall opens (above 1024 under Fedora's defaults). Add a gateway after the address to reach hosts off the
-subnet, with a `--static` entry for it or with `--learn-arp`: without learning a gateway with no entry is refused at
-start, and a peer outside the table cannot be reached. With neither a `--static` entry nor `--learn-arp` the two echoes
-refuse to start, since the TCP brick refuses an IP brick that can resolve no neighbour; the ping responder starts either
-way and answers what it is asked. To run on hardware, replace `net_tap0` and the `--vdev` argument with a card's PCI
-address and name the router:
+`--listen <port>` or `--connect <host>:<port>`; and all three take either `--static <address>=<mac>`, as often as
+needed, or `--learn-arp`, before `--` and the EAL's arguments:
+
+```bash
+ping_responder <port> <address>/<prefix> [<gateway>] [--static <address>=<mac>... | --learn-arp]
+               [-- <EAL arguments...>]
+tcp_echo <port> <address>/<prefix> [<gateway>] (--listen <port> | --connect <host>:<port>)
+         [--static <address>=<mac>... | --learn-arp] [-- <EAL arguments...>]       # tcp_echo_tasks takes the same
+```
+
+The two options exclude each other, and both together is a usage error. The IP brick is a static one, which knows its
+neighbours from the `--static` entries alone, unless `--learn-arp` builds a learning one, which resolves them on the
+wire; a tap interface's MAC is new on every run, so every tap line above learns it. The tap interface exists only
+while the program runs, so address it after the program has started. The client's SYN waits for ARP until the kernel
+end answers, so the kernel's listener must already be there, on a port the host firewall opens (above 1024 under
+Fedora's defaults). Add a gateway after the address to reach hosts off the subnet, with a `--static` entry for it or
+with `--learn-arp`: a static brick refuses a gateway with no entry at start, and cannot reach a peer outside its
+table. With neither a `--static` entry nor `--learn-arp` the two echoes refuse to start, since the TCP brick refuses
+an IP brick that can resolve no neighbour; the ping responder starts either way and answers what it is asked. To run
+on hardware, replace `net_tap0` and the `--vdev` argument with a card's PCI address and name the router:
 
 ```bash
 sudo ./build/debug/examples/ping_responder/Aloe.Examples.PingResponder 0000:03:00.0 192.168.1.50/24 192.168.1.1 \
@@ -311,6 +321,10 @@ Feature toggles live in `cmake/features.cmake` and are set with `-D<NAME>=ON|OFF
   CPU has no invariant TSC or whose kernel clocksource is not `tsc`, which includes most virtual
   machines; configure such a machine with OFF to get `std::chrono::steady_clock`. The `ci` preset
   turns it off, and the tests that read the real TSC skip in such a build
+- `USE_STATIC_ARP` - `net::Neighbours`, the neighbour policy `net::Ipv4<Device>` and `runtime::TcpStack` take when
+  their type names none, is `net::StaticNeighbours`; ON by default. OFF makes it `net::LearnedNeighbours`. It moves
+  that alias and nothing else: every test, fixture, example and the benchmark names its policy, so both bricks are
+  built and tested either way, and a build with it off passes the same tests
 - `BUILD_DOCS` - generate the Doxygen API site (target `docs`); OFF by default so a normal
   build does not require Doxygen
 

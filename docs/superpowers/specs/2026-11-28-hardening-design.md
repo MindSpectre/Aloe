@@ -7,6 +7,30 @@ its source at commit 4405c18c95d2d0f99f6c581ef0ee8591a1aa6ccd on 2026-11-28; whe
 says so. Private, like every file under `docs/superpowers/`; the public summary is the TCP page, the net page and the
 roadmap once the work lands.
 
+## Amended on 2026-11-29
+
+From the author's review of pull request #45 on 2026-11-29. The branch differs from the text below in one section;
+this section wins where they disagree.
+
+- **The structure of "Neighbours: a static table, and learning that is off by default" is replaced** by
+  `2026-11-29-neighbour-policies-design.md`. The neighbours are no longer two tables in one brick with a switch in
+  `Ipv4Config`: they are a compile-time policy of the brick, `net::Ipv4<Device, net::StaticNeighbours>` or
+  `net::Ipv4<Device, net::LearnedNeighbours>`, each a part of its own with only its own state and configuration, and
+  the build option `USE_STATIC_ARP`, on by default, picks which one `net::Ipv4<Device>` means. `Ipv4Config` loses its
+  seven ARP fields: `arp_learning` goes, since the policy is the switch; `static_arp` becomes
+  `StaticNeighboursConfig::entries`; `arp_capacity`, `arp_reachable`, `arp_expire` and `arp_request_interval` become
+  `LearnedNeighboursConfig`'s `capacity`, `reachable`, `expire` and `request_interval`, beside
+  `report_unsolicited_replies`; `tcp` and the runtime compile no ARP poll, no template staleness and no forwarding over a static brick.
+- **Its rules stand.** What a frame may teach and what the static table does with a frame are unchanged: a learned
+  table that no frame creates an entry in, in which no address takes another's place and every entry expires, and in
+  which only an answer to the brick's own request extends an entry's life; a static table that nothing changes, a
+  request for our address answered in every case, and a frame that contradicts a static entry counted in
+  `dropped_arp_static_conflict`. Static is still the default.
+- **The mixed deployment is gone.** A brick holds one table or the other, never both, so a static router beside
+  learned peers is no longer a configuration; the author accepted that. A learning deployment that wants a neighbour
+  known from the start seeds it with `learn`, and that entry ages like any other. `ArpCache::Taught` loses `Static`,
+  `Conflict` and `Off`.
+
 ## Goal
 
 The stack is about to meet the internet as a client to trading venues, and it is not yet built for anyone but a

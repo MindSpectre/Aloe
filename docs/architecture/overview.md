@@ -57,14 +57,14 @@ writer core:
 
 ```cpp
 using Clock = aloe::core::Clock;
-using Ip    = aloe::net::Ipv4<aloe::ethdev::Port>;
+using Ip    = aloe::net::Ipv4<aloe::ethdev::Port, aloe::net::StaticNeighbours>;  // the exchange's next hop is known
 using Tcp   = aloe::tcp::Stack<Ip>;
 
 aloe::loop::ShardQueue<aloe::ethdev::Port> queue{port, 0, 512, counters};
 aloe::loop::TimerWheel wheel{std::chrono::milliseconds{1}, Clock::now()};
-Ip ip{queue, ip_config};                                              // IPv4 with its ARP and ICMP echo
+Ip ip{queue, ip_config, neighbours};                                  // IPv4 with its ARP and ICMP echo
 Tcp tcp{ip, wheel, config};                                           // depends on the layer below, on nothing above
-Tcp::ConnectionType* session = tcp.connect(exchange, Clock::now()).value();  // queued; with learning, may wait for ARP
+Tcp::ConnectionType* session = tcp.connect(exchange, Clock::now()).value();  // queued
 
 for (;;) {
     const auto now      = Clock::now();
@@ -122,9 +122,17 @@ freeze at the end of phase 2 fixes that shape.
 
 The seam between IPv4 and the transports is a list: `net::Ipv4::process` sorts the datagrams it
 accepts into one list per transport, and the loop hands `received(Tcp)` to TCP and `received(Udp)` to
-UDP. IPv4 calls nobody above it. ARP is private to the brick, as it is to the kernel, and by default the brick knows
-its neighbours from its configuration alone: a static table nothing changes, with resolution on the wire switched on
-only by a deployment that asks for it (see the [net page](net.md)).
+UDP. IPv4 calls nobody above it. ARP is private to the brick, as it is to the kernel, and how the brick knows its
+neighbours is a policy its type names, as the congestion control is a policy of `tcp::Stack<Ip, CongestionControl>`:
+`net::StaticNeighbours`, a table from the configuration that nothing changes, or `net::LearnedNeighbours`, resolved on
+the wire and kept until it expires (see the [net page](net.md)). Each is a part of its own with only its own state,
+and a brick of one mode has no member, field or state of the other. `tcp` and the runtime follow the choice through
+one constant of the brick: over a static brick they compile no ARP poll, no staleness of a connection's template and
+no forwarding of resolutions between shards. The choice is a type parameter rather than a build-wide flag because a
+flag would build each preset twice or leave one mode unverified, while the fixtures, the scenario scripts, the
+benchmark and the examples use both modes in one build, and because a program built with a different flag than the
+library would meet it with a different layout and no error. The build option `USE_STATIC_ARP`, on by default, only
+picks which policy `net::Ipv4<Device>` means when its type names none.
 
 Protocol headers include `<aloe/core>`, `<aloe/wire>`, `<aloe/loop>` and `<aloe/device>` and never `<aloe/execution>` or
 `<aloe/log>`. No target below the runtime links `execution` or `log`, so stdexec and quill stay out of the

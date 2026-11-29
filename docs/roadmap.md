@@ -129,11 +129,13 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    SYN-RECEIVED, a peer whose MSS is below a floor of 48 refused, the acknowledgement of a segment the window refuses
    read, a bare FIN taken at a closed window, and resends into the peer's closed window that no longer end a connection
    the peer still answers. In place of ARP-reply rate limiting, which would protect no entry in use, the IP brick knows
-   its neighbours from a static table that nothing changes, and resolves nothing on the wire unless the configuration
-   switches learning on; a learned table is fixed, no frame creates an entry in it, no address takes another's place,
-   and every entry expires. On the tick-to-trade benchmark the 64-byte tick at level 0, cross-core, kept its p50 against
-   `main` at the step's base, 490 ns both, and in a second rerun its p99 too, 720 against 740 ns: the 50 ns at p99 the
-   first rerun's headline runs gave did not recur, as its page records. The net and TCP tap suites both changed, and
+   its neighbours from a static table that nothing changes, and resolves nothing on the wire unless its type names the
+   learning policy: the neighbours are a compile-time policy of the brick, static by default, and a static brick has
+   none of the learning code, nor `tcp` and the runtime above it their ARP poll and forwarding; a learned table is
+   fixed, no frame creates an entry in it, no address takes another's place, and every entry expires. On the
+   tick-to-trade benchmark the 64-byte tick at level 0, cross-core, kept its p50 against `main` at the step's base,
+   490 ns both, and in a second rerun its p99 too, 720 against 740 ns: the 50 ns at p99 the first rerun's headline runs
+   gave did not recur, as its page records. The net and TCP tap suites both changed, and
    their runs wait for a machine with root. Three pull requests remain: the life cycle (TIME_WAIT, what `release()`
    means during a close, the FIN-WAIT-2 timer, keepalive), ICMP with path MTU, and the phase's close. The public API
    freezes as v1 at the end of this step.
