@@ -270,6 +270,10 @@ namespace {
         } catch (const std::invalid_argument& error) {
             std::println(stderr, "{}\n{}", error.what(), usage);
             return EXIT_FAILURE;
+        } catch (const std::system_error& error) {
+            // Not a usage error: each TCP stack draws its ISN key from the kernel (getrandom), which may refuse.
+            std::println(stderr, "{}", error.what());
+            return EXIT_FAILURE;
         }
         Runtime& runtime = *built;
         runtime.start();
