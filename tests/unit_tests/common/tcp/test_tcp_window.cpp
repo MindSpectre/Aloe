@@ -37,11 +37,12 @@ namespace {
 
     /**
      * The brick over a fabric port, with the cases of the sequence check that read the offered edge (RFC 9293
-     * 3.10.7.4): a segment at RCV.NXT whose payload the window does not cover has its ACK read and its payload refused,
-     * as the RFC asks and Linux's `tcp_sequence` does not; a bare FIN at RCV.NXT is taken at a closed window, an empty
-     * segment exactly at the edge is acceptable and a FIN's own number is not held against the edge, as in Linux's
-     * `tcp_sequence` and `tcp_data_queue`. The cases that close the window give the connection four slots,
-     * `configure_tcp({.receive_segments = 4})`, so the budget is two full segments of a peer without timestamps.
+     * 3.10.7.4): a segment at RCV.NXT with payload at a zero window has its ACK read and its payload refused, as the
+     * RFC asks and Linux's `tcp_sequence` does not, and one whose payload runs past the edge is cut there, as the RFC
+     * asks; a bare FIN at RCV.NXT is taken at a closed window, an empty segment exactly at the edge is acceptable and a
+     * FIN's own number is not held against the edge, as in Linux's `tcp_sequence` and `tcp_data_queue`. The cases that
+     * close the window give the connection four slots, `configure_tcp({.receive_segments = 4})`, so the budget is two
+     * full segments of a peer without timestamps.
      */
     class TcpWindow : public aloe::testing::TcpFixture {
     protected:
@@ -486,7 +487,7 @@ TEST_P(TcpWindow, TheAckOfASegmentRefusedAtAZeroWindowIsRead) {
     expect_the_ack_of_a_segment_refused_at_a_zero_window_read(peer_);
 }
 
-TEST_P(TcpWindow, TheAckOfASegmentOneByteTooLongIsRead) {
+TEST_P(TcpWindow, ASegmentOneByteTooLongIsCutAtTheEdge) {
     configure_tcp({.receive_segments = 4});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
@@ -499,18 +500,39 @@ TEST_P(TcpWindow, TheAckOfASegmentOneByteTooLongIsRead) {
     ASSERT_NO_FATAL_FAILURE(send_unacknowledged(*c, peer_, 1000));
     ASSERT_FALSE(c->events().acked());
     const std::size_t unread = c->unread().size();
-    receive(data_at(peer_, 501, peer_.snd_nxt(), peer_.rcv_nxt()));
+    const TcpSequence start  = peer_.snd_nxt();
+    // 501 bytes and a FIN at RCV.NXT: the 500 the window covers are taken, the last byte and the FIN cut off.
+    receive(peer_.segment(
+        TcpFlags{TcpFlag::Fin, TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(501), start, peer_.rcv_nxt()));
     EXPECT_TRUE(c->events().acked());
     EXPECT_EQ(c->unacknowledged(), 0U) << "the ACK freed what it acknowledged";
-    EXPECT_EQ(tcp_->counters().dropped_out_of_window, 1U);
-    EXPECT_EQ(c->unread().size(), unread) << "nothing of the 501 taken";
+    EXPECT_EQ(c->unread().size(), unread + 500U) << "what the window covers is taken";
+    EXPECT_FALSE(c->peer_closed()) << "the FIN behind the cut is not taken";
+    EXPECT_EQ(tcp_->counters().dropped_out_of_window, 0U);
     const auto frames = collect_queued();
-    ASSERT_EQ(frames.size(), 1U) << "one ACK at once";
-    EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
-    EXPECT_EQ(frames[0].tcp->window, 500U) << "the edge restated";
-    receive(data_at(peer_, 500, peer_.snd_nxt(), peer_.rcv_nxt()));
-    EXPECT_EQ(c->unread().size(), unread + 500U) << "500 bytes end at the edge: taken";
-    EXPECT_EQ(tcp_->counters().dropped_out_of_window, 1U);
+    ASSERT_EQ(frames.size(), 1U) << "one ACK at once, so the peer resends the tail";
+    EXPECT_EQ(frames[0].tcp->acknowledgement, start + 500U);
+    EXPECT_EQ(frames[0].tcp->window, 0U) << "the window is full";
+    EXPECT_TRUE(collect().empty()) << "nothing identical follows at the flush";
+}
+
+TEST_P(TcpWindow, ASynThatFillsTheWindowExactlyIsChallengedAndNotCut) {
+    configure_tcp({.receive_segments = 4});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    receive(peer_.data(aloe::frames::pattern(full_segment)));
+    receive(peer_.data(aloe::frames::pattern(full_segment - 500U)));
+    for (const ParsedFrame& frame : collect()) {
+        peer_.see(frame);
+    }
+    ASSERT_EQ(c->receive_window(), 500U);
+    const std::size_t unread = c->unread().size();
+    // The SYN's number puts the segment's end one past the edge while its payload only meets it.
+    receive(peer_.segment(
+        TcpFlags{TcpFlag::Syn, TcpFlag::Ack}, aloe::frames::pattern(500), peer_.snd_nxt(), peer_.rcv_nxt()));
+    EXPECT_EQ(tcp_->counters().dropped_syn_challenged, 1U);
+    EXPECT_EQ(c->unread().size(), unread) << "nothing taken";
+    EXPECT_EQ(c->state(), State::Established);
 }
 
 TEST_P(TcpWindow, TheWindowFieldOfARefusedSegmentIsRead) {

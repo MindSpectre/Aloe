@@ -304,6 +304,7 @@ comment.
 | `handshake/syn-to-closed-port-is-reset`                          | No listener: `R.` with sequence 0, acknowledging the SYN.                                                                                            |
 | `handshake/stray-ack-in-listen-is-reset`                         | An ACK to a listening port with no connection: `R` at its acknowledgement number.                                                                    |
 | `handshake/bad-ack-in-syn-received-is-reset`                     | An ACK of 5 in SynReceived draws `R` at 5, not limited; the half-open slot stays, and the right ACK then completes the handshake.                    |
+| `handshake/rst-in-syn-received-ends-the-half-open-connection`    | A RST at 101 in SynReceived frees the half-open slot in silence, with no challenge; the handshake's ACK then draws `R`.                              |
 | `handshake/duplicate-syn-is-answered-through-the-limit`          | The peer's SYN again at 0, 100 and 500 ms draws the SYN-ACK again at 0 and 500 ms, through the limiter, and not at 100 ms.                           |
 | `handshake/syn-on-established-is-challenged`                     | SYNs in the window at 0 and 100 ms and past the edge at 500 ms: challenges at 0 and 500 ms; the connection goes on and takes data.                   |
 | `handshake/syn-below-the-mss-floor-is-refused`                   | A SYN with `mss 47` takes no slot and draws `R.`; one with `mss 48` opens, and a `write` of 72 leaves as two segments of 36.                         |

@@ -723,27 +723,39 @@ TEST_P(TcpChallenge, AnAckOfUnsentDataIsChallengedAndItsPayloadNotTaken) {
     EXPECT_EQ(tcp_->counters(), expected) << "counted in dropped_unexpected, as before, and challenged";
 }
 
-TEST_P(TcpChallenge, AnAckBelowSndUnaBeforeAnythingWasAcknowledgedIsTooOld) {
-    // The handshake's own ACK is not in the sum, on either open: the bound is SND.UNA itself.
-    for (const bool active : {false, true}) {
-        SCOPED_TRACE(active ? "an active open" : "a passive open");
-        TcpPeer peer{aloe::testing::peer_spec(active ? aloe::testing::tcp_peer_port + 1 : aloe::testing::tcp_peer_port),
-                     TcpSequence{aloe::testing::tcp_peer_isn}};
-        auto* c = active ? open_active(peer) : open_passive(peer);
-        ASSERT_NE(c, nullptr);
-        const TcpSequence next = peer.snd_nxt();
-        TcpCounters expected   = tcp_->counters();
-        receive(data_at(peer, next, back(c->acknowledged(), 1)));
-        const auto frames = collect();
-        ASSERT_EQ(frames.size(), 1U) << "one challenge";
-        expect_pure_ack(frames[0], c->committed(), next);
-        EXPECT_EQ(c->unread().size(), 0U) << "dropped whole";
-        expected.segments_received   += 1;
-        expected.dropped_old_ack     += 1;
-        expected.challenge_acks_sent += 1;
-        expected.pure_acks_sent      += 1;
-        EXPECT_EQ(tcp_->counters(), expected) << "counted in dropped_old_ack alone";
-    }
+TEST_P(TcpChallenge, AnAckBelowSndUnaBeforeAnythingWasAcknowledgedIsTooOldOnAPassiveOpen) {
+    // The handshake's own ACK is not in the passive open's sum: the bound is SND.UNA itself.
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const TcpSequence next = peer_.snd_nxt();
+    TcpCounters expected   = tcp_->counters();
+    receive(data_at(peer_, next, back(c->acknowledged(), 1)));
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "one challenge";
+    expect_pure_ack(frames[0], c->committed(), next);
+    EXPECT_EQ(c->unread().size(), 0U) << "dropped whole";
+    expected.segments_received   += 1;
+    expected.dropped_old_ack     += 1;
+    expected.challenge_acks_sent += 1;
+    expected.pure_acks_sent      += 1;
+    EXPECT_EQ(tcp_->counters(), expected) << "counted in dropped_old_ack alone";
+}
+
+TEST_P(TcpChallenge, AnActiveOpenTakesDataThatAcknowledgesOnlyTheIss) {
+    // The active open counts the SYN's byte, as Linux does: the peer's data sent before it saw our handshake ACK
+    // carries ACK = ISS, which is old, not too old, and its payload is taken.
+    TcpPeer peer{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1), TcpSequence{aloe::testing::tcp_peer_isn}};
+    auto* c = open_active(peer);
+    ASSERT_NE(c, nullptr);
+    const TcpSequence next = peer.snd_nxt();
+    receive(data_at(peer, next, back(c->acknowledged(), 1)));
+    EXPECT_EQ(c->unread().size(), 10U) << "taken";
+    EXPECT_EQ(tcp_->counters().dropped_old_ack, 0U);
+    EXPECT_EQ(tcp_->counters().challenge_acks_sent, 0U);
+    std::ignore = collect();
+    receive(data_at(peer, next + 10U, back(c->acknowledged(), 2)));
+    EXPECT_EQ(tcp_->counters().dropped_old_ack, 1U) << "one below the ISS is too old";
+    EXPECT_EQ(c->unread().size(), 10U) << "and dropped whole";
 }
 
 TEST_P(TcpChallenge, AnAckJustInsideTheBoundIsOldAndItsPayloadIsTaken) {

@@ -25,8 +25,9 @@ namespace aloe::tcp::detail {
         std::uint8_t peer_shift   = 0;
         bool fin_sent             = false;  ///< The FIN took its number, `nxt - 1`; its entry carries it.
         std::uint32_t max_wnd     = 0;      ///< The largest window the peer ever offered.
-        /// The sum of SND.UNA's advances since the connection became Established, Linux's `bytes_acked`, stopping at
-        /// the top of 32 bits: only its minimum with `max_wnd`, which is below 2^30, is read, so nothing is lost.
+        /// The sum of SND.UNA's advances since the connection became Established, the SYN's byte included for an
+        /// active open, Linux's `bytes_acked`, stopping at the top of 32 bits: only its minimum with `max_wnd`, which
+        /// is below 2^30, is read, so nothing is lost.
         std::uint32_t bytes_acked = 0;
 
         /// RFC 5961 5.2's lower bound as Linux computes it: SND.UNA less the smaller of the largest window the peer
