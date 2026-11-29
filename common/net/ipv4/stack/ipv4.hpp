@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <aloe/core>
 #include <aloe/device>
 #include <aloe/loop>
@@ -16,8 +15,6 @@
 
 #include <arp_cache.hpp>
 #include <arp_resolution.hpp>
-#include <detail/ipv4_arp.hpp>
-#include <detail/ipv4_arp_settings.hpp>
 #include <detail/ipv4_input.hpp>
 #include <detail/ipv4_output.hpp>
 #include <detail/ipv4_routing.hpp>
@@ -32,19 +29,18 @@ namespace aloe::net {
     /**
      * @brief IPv4 over one device queue, with the ARP and ICMP echo that serve it: the first protocol brick.
      *
-     * One object per shard, between `loop::ShardQueue` and the transports. `process` consumes a burst and
-     * leaves every slot empty; `received` and `resolved` are the lists the caller drains until the next
-     * `process`; `send` prepends the headers and fills the checksums by the device's offload or in software.
-     * ARP is private, and the neighbour policy says how a next hop gets its MAC. With `StaticNeighbours` the entries of
-     * its configuration resolve with no frame, nothing else does, a next hop outside them is `NoRoute`, and the brick
-     * has none of the learning members. With `LearnedNeighbours` `send` fails `Unresolved` while a request is out or
-     * the learned table is full, `resolved` reports what frames taught the entries the table holds, `learn` and
-     * `resolve` seed the cache, and no frame creates an entry; on a multi-queue device
+     * One object per shard, between `loop::ShardQueue` and the transports. `process` consumes a burst and leaves every
+     * slot empty; `received` and `resolved` are the lists the caller drains until the next `process`; `send` prepends
+     * the headers and fills the checksums by the device's offload or in software. ARP is private to the neighbour part
+     * the policy names, and the policy says how a next hop gets its MAC. With `StaticNeighbours` the entries of its
+     * configuration resolve with no frame, nothing else does, a next hop outside them is `NoRoute`, a template never
+     * goes stale, and the brick has none of the learning members. With `LearnedNeighbours` `send` fails `Unresolved`
+     * while a request is out or the learned table is full, `resolved` reports what frames taught the entries the table
+     * holds, `learn` and `resolve` seed the cache, and no frame creates an entry; on a multi-queue device
      * `LearnedNeighboursConfig::report_unsolicited_replies` also reports, without storing, a reply to us about an
      * address the table does not hold, and `apply_resolution` takes what a sibling shard reported as a frame's mapping,
-     * used only by a shard that asked. Every member runs on the owning thread. Nothing here
-     * is synchronised, blocks, throws after construction, logs, reads a clock, or allocates after
-     * construction except packets.
+     * used only by a shard that asked. Every member runs on the owning thread. Nothing here is synchronised, blocks,
+     * throws after construction, logs, reads a clock, or allocates after construction except packets.
      */
     template <device::IsDevice DeviceT, IsNeighbours NeighboursT = Neighbours>
     class Ipv4 {
@@ -58,18 +54,21 @@ namespace aloe::net {
         /// Whether the brick resolves its neighbours on the wire and has the learning members.
         static constexpr bool learns_neighbours = NeighboursT::learns;
 
-        static constexpr std::size_t headers_size = detail::Output<Device>::headers_size;
+    private:
+        using Part = NeighboursT::template Part<DeviceT>;  ///< The neighbour part: one mode's table, and nothing else.
+
+    public:
+        static constexpr std::size_t headers_size = detail::Output<Device, Part>::headers_size;
 
         /// Validates and throws std::invalid_argument; transmits nothing. With no neighbour configuration a static
-        /// brick has an empty table, and a learning one the defaults.
+        /// brick has an empty table, and a learning one the defaults. The neighbour part validates and keeps its own.
         Ipv4(loop::ShardQueue<Device>& owner,
              const Ipv4Config& config,
              const typename NeighboursT::Config& neighbours = {})
             : queue_{owner},
               config_{validated(config)},
-              settings_{validated(config_, detail::arp_settings(neighbours))},
               routing_{config_.address, config_.prefix, config_.gateway},
-              arp_{owner, config_, settings_, counters_},
+              arp_{owner, config_, neighbours, counters_},
               output_{owner, arp_, routing_, config_, counters_},
               input_{owner, arp_, output_, routing_, config_, counters_} {
         }
@@ -82,12 +81,13 @@ namespace aloe::net {
 
         /**
          * @brief Consumes `burst`: ARP and echo answered, junk dropped and counted, datagrams for the
-         * transports parsed into their lists. Clears the three lists first. Every slot is empty afterwards.
+         * transports parsed into their lists. Clears the lists first, `resolved()` among them on a learning brick.
+         * Every slot is empty afterwards.
          */
         void process(std::span<Packet> burst, const core::TimePoint now) noexcept {
             assert(burst.size() <= config_.burst_capacity && "a burst larger than Ipv4Config::burst_capacity");
             input_.clear();
-            arp_.clear_resolved();
+            arp_.begin_burst();
             for (Packet& packet : burst) {
                 if (packet.empty()) {
                     continue;
@@ -132,10 +132,11 @@ namespace aloe::net {
         /**
          * @brief The headers of a frame to `destination`, to build once and reuse until `stale` says otherwise.
          *
-         * Routes and looks the hop up as `send` does, counting `send_no_route` and `send_unresolved` and sending the
-         * ARP request when the cache asks. The template's `validity.valid_until` is the end of the entry's reachable
-         * time while it is fresh, a request interval from `now` while it is stale, and never for a broadcast or
-         * multicast destination or a static next hop; its `validity.generation` is the learned table's as it stands.
+         * Routes and looks the hop up as `send` does, counting `send_no_route` and `send_unresolved` and, on a learning
+         * brick, sending the ARP request when the table asks. A static brick's template has an empty `validity`: it
+         * never goes stale. A learning brick's `validity.valid_until` is the end of the entry's reachable time while it
+         * is fresh, a request interval from `now` while it is stale, and never for a broadcast or multicast
+         * destination; its `validity.generation` is the learned table's as it stands.
          */
         [[nodiscard]] std::expected<Prebuilt, SendError> prebuild(const wire::Ipv4Address destination,
                                                                   const wire::Ipv4Protocol protocol,
@@ -171,13 +172,14 @@ namespace aloe::net {
             return output_.send_frame(packet, request, now);
         }
 
-        /// The next hop's MAC from the cache, or nothing with a request on its way: how a program pre-resolves its
-        /// router.
+        /// The next hop's MAC from the cache, or nothing with a request on its way or with the table full: how a
+        /// program pre-resolves its router.
         [[nodiscard]] std::optional<wire::MacAddress> resolve(const wire::Ipv4Address hop,
                                                               const core::TimePoint now) noexcept
             requires NeighboursT::learns
         {
-            return arp_.resolve(hop, now);
+            const std::expected<wire::MacAddress, SendError> mac = arp_.mac_of(hop, now);
+            return mac ? std::optional{*mac} : std::nullopt;
         }
 
         /**
@@ -199,7 +201,7 @@ namespace aloe::net {
         /// false, every unicast `send` and `prebuild` fails `NoRoute`, while ARP and echo requests are still answered
         /// at the frame's source MAC; `tcp::Stack` refuses such a brick.
         [[nodiscard]] bool resolves_neighbours() const noexcept {
-            return settings_.cache.learning || !settings_.entries.empty();
+            return arp_.resolves_any();
         }
 
         /// A resolution another shard reported: fills, refreshes or changes an entry this brick holds, and otherwise
@@ -260,22 +262,13 @@ namespace aloe::net {
         }
 
     private:
-        /// An address a host may own on `subnet`: not zero, multicast, loopback or a broadcast, and not the subnet's
-        /// network address where it has one.
-        [[nodiscard]] static bool unicast_host(const wire::Ipv4Address address,
-                                               const wire::Ipv4Subnet& subnet) noexcept {
-            const bool reserved =
-                subnet.has_broadcast() && (address == subnet.network() || address == subnet.broadcast());
-            return !address.is_unspecified() && !address.is_multicast() && !address.is_loopback() &&
-                   !address.is_limited_broadcast() && !reserved;
-        }
-
-        [[nodiscard]] static const Ipv4Config& validated(const Ipv4Config& config) {
+        /// `config` checked, and copied for the brick to keep. The neighbour part checks its own configuration.
+        [[nodiscard]] static Ipv4Config validated(const Ipv4Config& config) {
             if (config.prefix > wire::Ipv4Subnet::max_prefix) {
                 throw std::invalid_argument{"Ipv4Config::prefix must be at most 32"};
             }
             const wire::Ipv4Subnet subnet{config.address, config.prefix};
-            if (!unicast_host(config.address, subnet)) {
+            if (!detail::is_unicast_host(config.address, subnet)) {
                 throw std::invalid_argument{"Ipv4Config::address must be a unicast host address on its subnet"};
             }
             if (config.ttl == 0) {
@@ -288,49 +281,20 @@ namespace aloe::net {
                 if (!subnet.contains(*config.gateway)) {
                     throw std::invalid_argument{"Ipv4Config::gateway must be on the subnet"};
                 }
-                if (!unicast_host(*config.gateway, subnet) || *config.gateway == config.address) {
+                if (!detail::is_unicast_host(*config.gateway, subnet) || *config.gateway == config.address) {
                     throw std::invalid_argument{"Ipv4Config::gateway must be another unicast host"};
                 }
             }
             return config;
         }
 
-        /// The static entries checked against `config`, which is valid: the learned table's capacity and durations are
-        /// `ArpCache`'s to check.
-        [[nodiscard]] static const detail::ArpSettings& validated(const Ipv4Config& config,
-                                                                  const detail::ArpSettings& settings) {
-            const wire::Ipv4Subnet subnet{config.address, config.prefix};
-            const std::span<const ArpResolution> table{settings.entries};
-            for (std::size_t index = 0; index < table.size(); ++index) {
-                const auto& [address, mac] = table[index];
-                if (!subnet.contains(address) || !unicast_host(address, subnet) || address == config.address) {
-                    throw std::invalid_argument{
-                        "StaticNeighbours::Config::entries: every address must be another unicast host on the subnet"};
-                }
-                if (mac == wire::MacAddress{} || mac.is_multicast()) {
-                    throw std::invalid_argument{
-                        "StaticNeighbours::Config::entries: every MAC must be unicast and not zero"};
-                }
-                const std::span<const ArpResolution> earlier = table.first(index);
-                if (std::ranges::find(earlier, address, &ArpResolution::address) != earlier.end()) {
-                    throw std::invalid_argument{"StaticNeighbours::Config::entries lists an address twice"};
-                }
-            }
-            if (!settings.cache.learning && config.gateway.has_value() &&
-                std::ranges::find(table, *config.gateway, &ArpResolution::address) == table.end()) {
-                throw std::invalid_argument{"Ipv4Config::gateway needs an entry in StaticNeighbours::Config::entries"};
-            }
-            return settings;
-        }
-
         loop::ShardQueue<Device>& queue_;
         Ipv4Config config_;
-        detail::ArpSettings settings_;  ///< What the policy's configuration gave `arp_`, which reads it.
         detail::Routing routing_;
         Ipv4Counters counters_{};
-        detail::Arp<Device> arp_;
-        detail::Output<Device> output_;
-        detail::Input<Device> input_;
+        Part arp_;
+        detail::Output<Device, Part> output_;
+        detail::Input<Device, Part> input_;
     };
 
 }  // namespace aloe::net

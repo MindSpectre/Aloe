@@ -1,6 +1,5 @@
 #include "arp_cache.hpp"
 
-#include <algorithm>
 #include <bit>
 #include <stdexcept>
 #include <utility>
@@ -13,16 +12,13 @@ namespace aloe::net {
         constexpr std::size_t max_capacity = std::size_t{1} << 30U;
 
         const ArpCacheConfig& validated(const ArpCacheConfig& config) {
-            if (!config.learning) {
-                return config;  // the learned table's settings are never read
-            }
             if (config.capacity == 0 || config.capacity > max_capacity) {
                 throw std::invalid_argument{"ArpCacheConfig::capacity must be positive and at most 2^30"};
             }
             if (config.reachable <= core::Duration::zero() || config.request_interval <= core::Duration::zero()) {
                 throw std::invalid_argument{"ArpCacheConfig durations must be positive"};
             }
-            // A stamp plus a lifetime, or plus the request interval (`Arp::validity`'s `valid_until`), cannot
+            // A stamp plus a lifetime, or plus the request interval (`LearnedArp::validity`'s `valid_until`), cannot
             // overflow, as TcpConfig bounds its own.
             if (config.reachable > core::Duration::max() / 4) {
                 throw std::invalid_argument{"ArpCacheConfig::reachable must fit a quarter of core::Duration"};
@@ -41,15 +37,9 @@ namespace aloe::net {
 
     }  // namespace
 
-    ArpCache::ArpCache(const ArpCacheConfig& config, std::vector<ArpResolution> static_entries)
+    ArpCache::ArpCache(const ArpCacheConfig& config)
         : config_{validated(config)},
-          static_{std::move(static_entries)},
-          slots_(config.learning ? std::bit_ceil(2 * config.capacity) : 0) {
-    }
-
-    const ArpResolution* ArpCache::find_static(const wire::Ipv4Address address) const noexcept {
-        const auto found = std::ranges::find(static_, address, &ArpResolution::address);
-        return found != static_.end() ? &*found : nullptr;
+          slots_(std::bit_ceil(2 * config.capacity)) {
     }
 
     std::size_t ArpCache::home(const wire::Ipv4Address address) const noexcept {
@@ -57,9 +47,6 @@ namespace aloe::net {
     }
 
     const ArpCache::Entry* ArpCache::find(const wire::Ipv4Address address) const noexcept {
-        if (slots_.empty()) {
-            return nullptr;  // learning off: no learned table
-        }
         const std::size_t mask = slots_.size() - 1;
         std::size_t slot       = home(address);
         // At most half the slots are held, so a chain always ends at a free slot; the count only bounds the loop.
@@ -158,19 +145,11 @@ namespace aloe::net {
     }
 
     ArpCache::Lookup ArpCache::lookup(const wire::Ipv4Address address, const core::TimePoint now) noexcept {
-        if (const ArpResolution* known = find_static(address); known != nullptr) {
-            return {.mac = known->mac, .send_request = false, .permanent = true};
-        }
-        if (!config_.learning) {
-            // Nothing is resolved on the wire unless the configuration switches learning on: where this departs from
-            // RFC 1122 2.3.2, whose host resolves its neighbours with ARP.
-            return {};
-        }
         Entry* entry = find(address);
         if (entry == nullptr) {
             entry = insert(address, now);
             if (entry == nullptr) {
-                return {.mac = std::nullopt, .send_request = false, .permanent = false, .full = true};
+                return {.mac = std::nullopt, .send_request = false, .full = true};
             }
         }
         if (entry->state == State::Incomplete) {
@@ -190,22 +169,8 @@ namespace aloe::net {
         return {.mac = std::nullopt, .send_request = request_due(*entry, now)};
     }
 
-    std::optional<ArpCache::Taught> ArpCache::kept_out(const wire::Ipv4Address address,
-                                                       const wire::MacAddress mac) const noexcept {
-        if (const ArpResolution* known = find_static(address); known != nullptr) {
-            return known->mac == mac ? Taught::Static : Taught::Conflict;  // nothing changes the static table
-        }
-        if (!config_.learning) {
-            return Taught::Off;
-        }
-        return std::nullopt;
-    }
-
     ArpCache::Taught
     ArpCache::update(const wire::Ipv4Address address, const wire::MacAddress mac, const core::TimePoint now) noexcept {
-        if (const std::optional<Taught> refused = kept_out(address, mac); refused.has_value()) {
-            return *refused;
-        }
         Entry* entry = find(address);
         if (entry == nullptr) {
             return Taught::Unknown;
@@ -230,9 +195,6 @@ namespace aloe::net {
 
     ArpCache::Taught
     ArpCache::seed(const wire::Ipv4Address address, const wire::MacAddress mac, const core::TimePoint now) noexcept {
-        if (const std::optional<Taught> refused = kept_out(address, mac); refused.has_value()) {
-            return *refused;
-        }
         Taught taught = Taught::Updated;
         Entry* entry  = find(address);
         if (entry == nullptr) {
@@ -256,10 +218,6 @@ namespace aloe::net {
 
     bool ArpCache::contains(const wire::Ipv4Address address) const noexcept {
         return find(address) != nullptr;
-    }
-
-    bool ArpCache::is_static(const wire::Ipv4Address address) const noexcept {
-        return find_static(address) != nullptr;
     }
 
 }  // namespace aloe::net

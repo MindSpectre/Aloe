@@ -12,7 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include <detail/ipv4_arp.hpp>
 #include <detail/ipv4_output.hpp>
 #include <detail/ipv4_routing.hpp>
 #include <detail/ipv4_transmit.hpp>
@@ -23,18 +22,18 @@
 namespace aloe::net::detail {
 
     /**
-     * @brief What arrives at the IPv4 brick: the frame sorted by ethertype, ARP handed to `Arp`, IPv4 checked and
-     * delivered into one list per transport, an echo request answered in its own packet, framed by `Output`. Every
-     * packet handed in is moved into a list, transmitted as a reply, or left for the caller to release.
+     * @brief What arrives at the IPv4 brick: the frame sorted by ethertype, ARP handed to the neighbour part `ArpT`,
+     * IPv4 checked and delivered into one list per transport, an echo request answered in its own packet, framed by
+     * `Output`. Every packet handed in is moved into a list, transmitted as a reply, or left for the caller to release.
      */
-    template <device::IsDevice Device>
+    template <device::IsDevice Device, typename ArpT>
     class Input {
     public:
         using Packet = Device::Packet;
 
         Input(loop::ShardQueue<Device>& owner,
-              Arp<Device>& arp,
-              Output<Device>& output,
+              ArpT& arp,
+              Output<Device, ArpT>& output,
               const Routing& routing,
               const Ipv4Config& config,
               Ipv4Counters& counters)
@@ -176,9 +175,10 @@ namespace aloe::net::detail {
             }
             // Aloe never sends options: drop them from the front. The message already sits after them and stays put.
             packet.trim_front(header.header_length - wire::Ipv4Header::size);
-            const std::span<std::byte> reply         = packet.data();
-            const std::span<std::byte> reply_message = reply.subspan(Output<Device>::headers_size, message_length);
-            reply_message[0]                         = std::byte{std::to_underlying(wire::IcmpType::EchoReply)};
+            const std::span<std::byte> reply = packet.data();
+            const std::span<std::byte> reply_message =
+                reply.subspan(Output<Device, ArpT>::headers_size, message_length);
+            reply_message[0] = std::byte{std::to_underlying(wire::IcmpType::EchoReply)};
             wire::store_be16(reply_message.subspan(wire::IcmpHeader::checksum_offset, 2), 0);
             wire::store_be16(reply_message.subspan(wire::IcmpHeader::checksum_offset, 2),
                              wire::internet_checksum(reply_message));
@@ -193,8 +193,8 @@ namespace aloe::net::detail {
         }
 
         loop::ShardQueue<Device>& queue_;
-        Arp<Device>& arp_;
-        Output<Device>& output_;
+        ArpT& arp_;
+        Output<Device, ArpT>& output_;
         const Routing& routing_;
         const Ipv4Config& config_;
         Ipv4Counters& counters_;

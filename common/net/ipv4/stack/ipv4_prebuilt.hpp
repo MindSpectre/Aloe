@@ -8,7 +8,13 @@
 
 namespace aloe::net {
 
-    /// What tells the age of a template built over a learned next hop.
+    /// What tells the age of a template a brick with `StaticNeighbours` built: nothing, since its table never changes
+    /// and such a template never goes stale.
+    struct StaticValidity {
+        friend constexpr bool operator==(const StaticValidity&, const StaticValidity&) noexcept = default;
+    };
+
+    /// What tells the age of a template a brick with `LearnedNeighbours` built over a learned next hop.
     struct LearnedValidity {
         core::TimePoint valid_until{};  ///< Build again at or after this stamp: the entry wants a refresh.
         std::uint64_t generation = 0;   ///< The brick's generation when built; build again when it moved.
@@ -20,7 +26,9 @@ namespace aloe::net {
      * @brief The link and network headers of a frame to one destination, built once and patched per datagram by
      * `Ipv4::send_frame`, with what tells their age.
      *
-     * `ValidityT` is what the brick that built it reads in `Ipv4::stale`; the template keeps it and never reads it.
+     * `ValidityT` is what the brick that built it reads in `Ipv4::stale`; the template keeps it, and reads it only when
+     * its defaulted `==` compares two templates. An empty `ValidityT` takes no room: the template is then its headers
+     * alone.
      */
     template <typename ValidityT>
     struct Ipv4Prebuilt {

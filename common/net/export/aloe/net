@@ -1,20 +1,20 @@
 #pragma once
 
 /**
- * Public umbrella for the Aloe net module: IPv4 with the ARP and ICMP echo that serve it, as the
- * first protocol brick between a device queue and the transports. The brick is
- * `aloe::net::Ipv4<Device, Neighbours>`, whose neighbours are `StaticNeighbours` or `LearnedNeighbours`; the formats it reads and writes are the wire module's. No header here
- * names the asynchronous model.
- * Consumers link Aloe::Common::Net and write `#include <aloe/net>`.
+ * Public umbrella for the Aloe net module: IPv4 with the ARP and ICMP echo that serve it, as the first protocol brick
+ * between a device queue and the transports. The brick is `aloe::net::Ipv4<Device, Neighbours>`, whose neighbours are
+ * `StaticNeighbours` or `LearnedNeighbours`; the formats it reads and writes are the wire module's. No header here
+ * names the asynchronous model. Consumers link Aloe::Common::Net and write `#include <aloe/net>`.
  */
 
 #include <arp_cache.hpp>
 #include <arp_resolution.hpp>
-#include <detail/ipv4_arp.hpp>
-#include <detail/ipv4_arp_settings.hpp>
+#include <detail/ipv4_arp_frames.hpp>
 #include <detail/ipv4_input.hpp>
+#include <detail/ipv4_learned_arp.hpp>
 #include <detail/ipv4_output.hpp>
 #include <detail/ipv4_routing.hpp>
+#include <detail/ipv4_static_arp.hpp>
 #include <detail/ipv4_transmit.hpp>
 #include <ipv4.hpp>
 #include <ipv4_config.hpp>

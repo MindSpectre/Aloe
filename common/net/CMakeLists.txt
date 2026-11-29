@@ -21,11 +21,12 @@ target_link_libraries(${NET}.Arp PUBLIC
 # The brick: IPv4 over a shard queue, with ARP and ICMP echo
 ##############################################################################
 add_library(${NET}.Stack INTERFACE
-        ipv4/stack/detail/ipv4_arp.hpp
-        ipv4/stack/detail/ipv4_arp_settings.hpp
+        ipv4/stack/detail/ipv4_arp_frames.hpp
         ipv4/stack/detail/ipv4_input.hpp
+        ipv4/stack/detail/ipv4_learned_arp.hpp
         ipv4/stack/detail/ipv4_output.hpp
         ipv4/stack/detail/ipv4_routing.hpp
+        ipv4/stack/detail/ipv4_static_arp.hpp
         ipv4/stack/detail/ipv4_transmit.hpp
         ipv4/stack/ipv4.hpp
         ipv4/stack/ipv4_config.hpp

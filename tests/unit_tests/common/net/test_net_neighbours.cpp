@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <span>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -57,6 +58,11 @@ namespace {
                   !HasApplyResolution<StaticIp> && !HasGeneration<StaticIp>);
     static_assert(HasLearn<LearnedIp> && HasResolve<LearnedIp> && HasResolved<LearnedIp> &&
                   HasApplyResolution<LearnedIp> && HasGeneration<LearnedIp>);
+
+    // A static brick's template is the headers alone: no stamp and no generation per connection.
+    static_assert(std::is_empty_v<aloe::net::StaticNeighbours::Validity>);
+    static_assert(sizeof(StaticIp::Prebuilt) == StaticIp::Prebuilt::size);
+    static_assert(sizeof(StaticIp::Prebuilt) < sizeof(LearnedIp::Prebuilt));
 
     /// A fabric with a harness port and a stack port, and one queue on the stack port that each test builds its
     /// bricks over, one at a time.

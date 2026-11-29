@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -28,11 +29,15 @@ namespace {
     constexpr aloe::wire::MacAddress peer_mac{0x02, 0, 0, 0, 0, 0x01};
     constexpr aloe::wire::MacAddress other_mac{0x02, 0, 0, 0, 0, 0x02};
 
-    /// Eight entries, learning on: the ninth address finds the table full.
-    constexpr aloe::net::ArpCacheConfig small{
-        .capacity = 8, .reachable = 60s, .expire = 120s, .request_interval = 1s, .learning = true};
+    /// Eight entries: the ninth address finds the table full.
+    constexpr aloe::net::ArpCacheConfig small{.capacity = 8, .reachable = 60s, .expire = 120s, .request_interval = 1s};
     constexpr std::size_t held = 8;
-    constexpr Lookup refused{.mac = std::nullopt, .send_request = false, .permanent = false, .full = true};
+    constexpr Lookup refused{.mac = std::nullopt, .send_request = false, .full = true};
+
+    // The learned table alone: the cache is built from its configuration, with no static entry beside it.
+    static_assert(!std::is_constructible_v<aloe::net::ArpCache,
+                                           const aloe::net::ArpCacheConfig&,
+                                           std::vector<aloe::net::ArpResolution>>);
 
     [[nodiscard]] aloe::wire::Ipv4Address host(const std::uint8_t index) {
         return {10, 0, 1, index};
@@ -338,52 +343,16 @@ TEST(ArpCache, RemovingAnEntryKeepsTheChainsOfTheOthers) {
     }
 }
 
-TEST(ArpCache, WithLearningOffTheTableIsNeverUsed) {
-    aloe::net::ArpCacheConfig off = small;
-    off.learning                  = false;
-    aloe::net::ArpCache cache{off};
-    EXPECT_EQ(cache.seed(peer, peer_mac, at(0s)), Taught::Off);
-    EXPECT_EQ(cache.update(peer, peer_mac, at(0s)), Taught::Off);
-    EXPECT_EQ(cache.lookup(peer, at(0s)), Lookup{}) << "nothing, and no request";
-    EXPECT_FALSE(cache.contains(peer));
-    EXPECT_EQ(cache.size(), 0);
-    EXPECT_EQ(cache.capacity(), 0);
-    EXPECT_EQ(cache.generation(), 0U);
-}
-
-TEST(ArpCache, AStaticAddressIsNeitherSeededNorUpdated) {
-    aloe::net::ArpCache cache{small, {{.address = peer, .mac = peer_mac}}};
-    EXPECT_EQ(cache.seed(peer, peer_mac, at(0s)), Taught::Static);
-    EXPECT_EQ(cache.update(peer, other_mac, at(0s)), Taught::Conflict);
-    EXPECT_EQ(cache.seed(peer, other_mac, at(0s)), Taught::Conflict);
-    EXPECT_EQ(cache.lookup(peer, at(0s)), (Lookup{.mac = peer_mac, .send_request = false, .permanent = true}));
-    EXPECT_FALSE(cache.contains(peer)) << "a static entry is not a learned one";
-    EXPECT_EQ(cache.generation(), 0U);
-}
-
 TEST(ArpCache, ABadConfigThrows) {
     using aloe::net::ArpCache;
     using aloe::net::ArpCacheConfig;
-    EXPECT_THROW((ArpCache{
-                     ArpCacheConfig{.capacity = 0, .learning = true}
-    }),
-                 std::invalid_argument)
-        << "no entry at all";
-    EXPECT_THROW((ArpCache{
-                     ArpCacheConfig{.capacity = (std::size_t{1} << 30U) + 1, .learning = true}
-    }),
-                 std::invalid_argument)
+    EXPECT_THROW((ArpCache{ArpCacheConfig{.capacity = 0}}), std::invalid_argument) << "no entry at all";
+    EXPECT_THROW((ArpCache{ArpCacheConfig{.capacity = (std::size_t{1} << 30U) + 1}}), std::invalid_argument)
         << "twice the entries must fit the table's 32-bit hash";
+    EXPECT_THROW((ArpCache{ArpCacheConfig{.reachable = 0s}}), std::invalid_argument);
+    EXPECT_THROW((ArpCache{ArpCacheConfig{.request_interval = 0s}}), std::invalid_argument);
     EXPECT_THROW((ArpCache{
-                     ArpCacheConfig{.reachable = 0s, .learning = true}
-    }),
-                 std::invalid_argument);
-    EXPECT_THROW((ArpCache{
-                     ArpCacheConfig{.request_interval = 0s, .learning = true}
-    }),
-                 std::invalid_argument);
-    EXPECT_THROW((ArpCache{
-                     ArpCacheConfig{.reachable = 120s, .expire = 120s, .learning = true}
+                     ArpCacheConfig{.reachable = 120s, .expire = 120s}
     }),
                  std::invalid_argument)
         << "reachable must be below expire";
@@ -397,11 +366,10 @@ TEST(ArpCache, ABadConfigThrows) {
         return std::string{};
     };
     constexpr aloe::core::Duration quarter = aloe::core::Duration::max() / 4;
-    const std::string reachable =
-        refusal({.reachable = quarter + 1ns, .expire = aloe::core::Duration::max() / 2, .learning = true});
-    const std::string expire   = refusal({.expire = quarter + 1ns, .learning = true});
-    // `Arp::validity` adds the request interval to a stale entry's stamp.
-    const std::string interval = refusal({.request_interval = quarter + 1ns, .learning = true});
+    const std::string reachable = refusal({.reachable = quarter + 1ns, .expire = aloe::core::Duration::max() / 2});
+    const std::string expire    = refusal({.expire = quarter + 1ns});
+    // `LearnedArp::validity` adds the request interval to a stale entry's stamp.
+    const std::string interval  = refusal({.request_interval = quarter + 1ns});
     EXPECT_NE(reachable.find("quarter"), std::string::npos) << reachable;
     EXPECT_NE(expire.find("quarter"), std::string::npos) << expire;
     EXPECT_NE(interval.find("quarter"), std::string::npos) << interval;
@@ -409,18 +377,11 @@ TEST(ArpCache, ABadConfigThrows) {
     EXPECT_NE(interval, reachable);
     EXPECT_NE(interval, expire);
     EXPECT_NO_THROW((ArpCache{
-        ArpCacheConfig{.reachable = std::chrono::hours{24}, .expire = std::chrono::hours{48}, .learning = true}
+        ArpCacheConfig{.reachable = std::chrono::hours{24}, .expire = std::chrono::hours{48}}
     }))
         << "the benchmark's lifetimes";
-    EXPECT_NO_THROW((ArpCache{
-        ArpCacheConfig{.capacity = 100, .learning = true}
-    }))
-        << "any positive capacity";
-    EXPECT_NO_THROW((ArpCache{
-        ArpCacheConfig{.capacity = 0, .learning = false}
-    }))
-        << "with learning off the learned table's settings are not checked";
-    EXPECT_NO_THROW((ArpCache{ArpCacheConfig{.learning = true}}));
+    EXPECT_NO_THROW((ArpCache{ArpCacheConfig{.capacity = 100}})) << "any positive capacity";
+    EXPECT_NO_THROW((ArpCache{ArpCacheConfig{}}));
 }
 
 TEST(ArpCache, ConfirmedReportsTheStampOfAReachableOrStaleEntry) {
