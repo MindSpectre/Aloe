@@ -12,6 +12,7 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <stdexcept>
 
 #include <congestion_control.hpp>
 #include <detail/ack_processor.hpp>
@@ -50,10 +51,10 @@ namespace aloe::tcp {
      */
     template <typename Ip, typename CongestionControl>
     class Stack {
-        static_assert(IsIp<Ip>, "tcp::Stack needs net::Ipv4<Device>, or an IP brick with the same members");
+        static_assert(IsIp<Ip>, "tcp::Stack needs net::Ipv4<Device, Neighbours>, or an IP brick with the same members");
         static_assert(IsCongestionControl<CongestionControl>,
                       "tcp::Stack needs a congestion control: a State and the reset, window, target and on_* hooks");
-        static_assert(net::Ipv4Prebuilt::size + wire::TcpHeader::max_size <= device::packet_headroom,
+        static_assert(Ip::Prebuilt::size + wire::TcpHeader::max_size <= device::packet_headroom,
                       "every frame's headers, with any option block, fit in front of the payload of a packet from "
                       "allocate()");
         // The connection and its view are templates over the IP brick: checked here, where they first have one.
@@ -68,7 +69,9 @@ namespace aloe::tcp {
         using EventType      = ConnectionEvent<Ip, CongestionControl>;
         using Sequence       = wire::TcpSequence;
 
-        /// Validates and throws std::invalid_argument; allocates everything; sends nothing.
+        /// Validates and throws std::invalid_argument, for the config and for an IP brick that can resolve no
+        /// neighbour; draws the key of its initial sequence numbers, and throws std::system_error when the kernel gives
+        /// no random bytes; allocates everything; sends nothing.
         Stack(Ip& ip, loop::TimerWheel& wheel, const TcpConfig& config)
             : context_{ip,
                        config.validate(ip.max_l4_size(), wheel.resolution()),
@@ -79,6 +82,13 @@ namespace aloe::tcp {
               lifecycle_{context_, transmitter_},
               acks_{context_, transmitter_},
               receiver_{context_, lifecycle_, acks_, transmitter_} {
+            if (!ip.resolves_neighbours()) {
+                // Every SYN would be dropped unanswered as dropped_no_route and every connect would return NoRoute: a
+                // start that fails instead, as the IP brick refuses a gateway it could not reach.
+                throw std::invalid_argument{
+                    "tcp::Stack: the IP brick can resolve no neighbour: give net::StaticNeighbours "
+                    "its entries, or build the brick with net::LearnedNeighbours"};
+            }
             for (ControlBlock& block : context_.blocks) {
                 connections_.emplace_back(typename ConnectionType::PrivateTag{}, block);
             }
@@ -213,7 +223,7 @@ namespace aloe::tcp {
             return transmitter_.nodes_available();
         }
 
-        /// For tests: the next connection opened takes this initial sequence number instead of a drawn one.
+        /// For tests: the next connection opened takes this initial sequence number instead of its flow's.
         void force_next_isn(const wire::TcpSequence isn) noexcept {
             lifecycle_.force_next_isn(isn);
         }

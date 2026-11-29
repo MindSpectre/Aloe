@@ -29,7 +29,8 @@ namespace aloe::testing {
     inline constexpr wire::Ipv4Address gateway_ip{10, 0, 0, 254};
     inline constexpr wire::Ipv4Address far_ip{192, 168, 7, 7};  ///< Off the subnet: reached through the gateway.
 
-    /// The brick's config in the fixture: a /24 with a gateway.
+    /// The brick's config in the fixture: a /24 with a gateway. A learning brick seeds its neighbours with `learn` or
+    /// answers the brick's requests; a static one is built with an entry for the gateway.
     [[nodiscard]] inline net::Ipv4Config stack_config() {
         return {.address = stack_ip, .prefix = 24, .gateway = gateway_ip};
     }
@@ -103,22 +104,30 @@ namespace aloe::testing {
      * @brief A fabric with a harness port and a stack port, and the brick over queue 0 of the stack port.
      *
      * Parameterized over the fabric's emulated offloads, so every test runs the software and the
-     * offload checksum paths. Time is `now_`: the epoch, plus whatever a test adds.
+     * offload checksum paths, and over the brick's neighbour policy. Time is `now_`: the epoch, plus whatever a test
+     * adds.
      */
-    class NetFixture : public ::testing::TestWithParam<fabric::EmulatedOffloads> {
+    template <net::IsNeighbours NeighboursT>
+    class BasicNetFixture : public ::testing::TestWithParam<fabric::EmulatedOffloads> {
     protected:
         using Packet    = fabric::Packet;
-        using Ipv4      = net::Ipv4<fabric::Port>;
+        using Ipv4      = net::Ipv4<fabric::Port, NeighboursT>;
         using TimePoint = aloe::core::TimePoint;
 
         static constexpr std::size_t ring_capacity = 16;
+
+        /// The brick built with `config` and the neighbour configuration `neighbours`.
+        explicit BasicNetFixture(const net::Ipv4Config& config                  = stack_config(),
+                                 const typename NeighboursT::Config& neighbours = {})
+            : ip_{queue_, config, neighbours} {
+        }
 
         fabric::Fabric fabric_;
         fabric::Port& harness_ = fabric_.add_port({.mac = harness_mac, .pool_size = 64, .offloads = GetParam()});
         fabric::Port& port_    = fabric_.add_port({.mac = stack_mac, .pool_size = 64, .offloads = GetParam()});
         loop::ShardQueueCounters counters_;
         loop::ShardQueue<fabric::Port> queue_{port_, 0, ring_capacity, counters_};
-        Ipv4 ip_{queue_, stack_config()};
+        Ipv4 ip_;
         TimePoint now_{};
         std::vector<Packet> burst_ = std::vector<Packet>(64);
         std::size_t last_burst_ = 0;  ///< How many packets the last `inject`, `local` or `process_pending` handed over.
@@ -174,6 +183,9 @@ namespace aloe::testing {
                                        [](const Packet& packet) { return packet.empty(); });
         }
     };
+
+    /// The net fixture most suites use: a brick that resolves its neighbours on the wire.
+    using NetFixture = BasicNetFixture<net::LearnedNeighbours>;
 
     static_assert(device::IsDevice<StuckPort>);
 

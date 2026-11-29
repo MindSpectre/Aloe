@@ -21,9 +21,9 @@
 namespace {
 
     using namespace std::chrono_literals;
-    using Ipv4      = aloe::net::Ipv4<aloe::fabric::Port>;
     using Config    = aloe::tcp::TcpConfig;
     using TimePoint = aloe::core::TimePoint;
+    using Taught    = aloe::net::ArpCache::Taught;
     using aloe::fabric::Action;
     using aloe::fabric::Egress;
     using aloe::fabric::Verdict;
@@ -47,16 +47,21 @@ namespace {
         return parsed;
     }
 
-    /// One brick with its loop state: what a program writes once per shard.
-    template <typename CongestionControl>
+    /// One brick with its loop state: what a program writes once per shard. A learning brick unless told otherwise.
+    template <typename CongestionControl, aloe::net::IsNeighbours NeighboursT = aloe::net::LearnedNeighbours>
     struct BasicBrick {
-        using Tcp = aloe::tcp::Stack<Ipv4, CongestionControl>;
+        using Ipv4             = aloe::net::Ipv4<aloe::fabric::Port, NeighboursT>;
+        using Tcp              = aloe::tcp::Stack<Ipv4, CongestionControl>;
+        using NeighboursConfig = typename NeighboursT::Config;
 
-        BasicBrick(aloe::fabric::Port& port, const aloe::wire::Ipv4Address address, const Config& config)
+        BasicBrick(aloe::fabric::Port& port,
+                   const aloe::wire::Ipv4Address address,
+                   const Config& config,
+                   const NeighboursConfig& neighbours = NeighboursConfig())
             : queue{
                   port, 0, 64, counters
         },
-              ip{queue, {.address = address, .prefix = 24}}, tcp{ip, wheel, config} {
+              ip{queue, {.address = address, .prefix = 24}, neighbours}, tcp{ip, wheel, config} {
         }
 
         aloe::loop::ShardQueueCounters counters;
@@ -208,8 +213,8 @@ namespace {
         /// Learns both MACs, listens, connects, and ticks until both ends are Established. Null on failure. Over a path
         /// `one_way` late each way the server accepts at the 16th tick.
         [[nodiscard]] typename Tcp::ConnectionType* establish(typename Tcp::ConnectionType*& client) {
-            server_.ip.learn(client_ip, client_mac, now_);
-            client_.ip.learn(server_ip, server_mac, now_);
+            EXPECT_EQ(server_.ip.learn(client_ip, client_mac, now_), Taught::Created);
+            EXPECT_EQ(client_.ip.learn(server_ip, server_mac, now_), Taught::Created);
             if (!server_.tcp.listen(7).has_value()) {
                 return nullptr;
             }
@@ -256,8 +261,8 @@ namespace {
         [[nodiscard]] bool run_echo(const std::size_t bytes,
                                     const int ticks,
                                     const std::size_t chunk = std::numeric_limits<std::size_t>::max()) {
-            server_.ip.learn(client_ip, client_mac, now_);
-            client_.ip.learn(server_ip, server_mac, now_);
+            EXPECT_EQ(server_.ip.learn(client_ip, client_mac, now_), Taught::Created);
+            EXPECT_EQ(client_.ip.learn(server_ip, server_mac, now_), Taught::Created);
             if (!server_.tcp.listen(7).has_value()) {
                 return false;
             }
@@ -351,6 +356,26 @@ namespace {
         }
     };
 
+    /// Both modes in one process: a static server whose table names the client, and a learning client with no seed,
+    /// which resolves the server on the wire.
+    class TcpTwoStacksMixed : public ::testing::TestWithParam<aloe::fabric::EmulatedOffloads> {
+    protected:
+        aloe::fabric::Fabric fabric_;
+        aloe::fabric::Port& server_port_ =
+            fabric_.add_port({.mac = server_mac, .pool_size = 256, .offloads = GetParam()});
+        aloe::fabric::Port& client_port_ =
+            fabric_.add_port({.mac = client_mac, .pool_size = 256, .offloads = GetParam()});
+        BasicBrick<aloe::tcp::NewReno, aloe::net::StaticNeighbours> server_{
+            server_port_, server_ip, {}, {.entries = {{.address = client_ip, .mac = client_mac}}}};
+        BasicBrick<aloe::tcp::NewReno, aloe::net::LearnedNeighbours> client_{client_port_, client_ip, {}};
+        TimePoint now_{};
+    };
+
+    INSTANTIATE_TEST_SUITE_P(Offloads,
+                             TcpTwoStacksMixed,
+                             ::testing::Values(aloe::fabric::EmulatedOffloads::None,
+                                               aloe::fabric::EmulatedOffloads::Checksums),
+                             aloe::testing::offloads_name);
     INSTANTIATE_TEST_SUITE_P(Offloads,
                              TcpTwoStacks,
                              ::testing::Values(aloe::fabric::EmulatedOffloads::None,
@@ -394,6 +419,51 @@ TEST_P(TcpTwoStacks, EchoAcrossMssAndClose) {
     EXPECT_EQ(sc.dropped_no_slot + sc.dropped_no_node, 0U);
     EXPECT_EQ(server_.tcp.table_size() + client_.tcp.table_size(), 0U);
     EXPECT_EQ(server_.wheel.pending() + client_.wheel.pending(), 0U);
+}
+
+TEST_P(TcpTwoStacksMixed, AStaticStackAndALearningStackTalk) {
+    ASSERT_TRUE(server_.tcp.listen(7).has_value());
+    const auto session = client_.tcp.connect({.address = server_ip, .port = 7}, now_);
+    ASSERT_TRUE(session.has_value()) << "the SYN waits for the server's MAC";
+    auto& c         = **session;
+    const auto sent = aloe::frames::pattern(message);
+    std::vector<std::byte> echoed;
+    std::size_t offered = 0;
+    for (int tick = 0; tick < 500 && echoed.size() < message; ++tick) {
+        now_ += 1ms;
+        fabric_.advance(now_);
+        server_.receive(now_);
+        while (const auto event = server_.tcp.poll_event()) {
+            if (event->events.readable() || event->events.writable()) {
+                echo(*event->connection);
+            }
+        }
+        server_.flush(now_);
+        client_.receive(now_);
+        while (const auto event = client_.tcp.poll_event()) {
+            if (event->events.connected() || event->events.writable()) {
+                while (offered < message) {
+                    const std::size_t accepted = c.send(std::span<const std::byte>{sent}.subspan(offered));
+                    if (accepted == 0) {
+                        break;  // resume on Writable
+                    }
+                    offered += accepted;
+                }
+            }
+            if (event->events.readable()) {
+                for (const std::span<const std::byte> read : c.unread()) {
+                    echoed.insert(echoed.end(), read.begin(), read.end());
+                }
+                c.consume(c.unread().size());
+            }
+        }
+        client_.flush(now_);
+    }
+    EXPECT_EQ(echoed, sent) << "the echo completed";
+    EXPECT_EQ(client_.ip.counters().arp_requests_sent, 1U) << "the learner asked for the server once";
+    EXPECT_EQ(server_.ip.counters().arp_requests_sent, 0U) << "the static server asks for nobody";
+    EXPECT_EQ(server_.ip.counters().arp_replies_sent, 1U) << "and answers the request for its address";
+    EXPECT_EQ(server_.ip.counters().dropped_arp_static_conflict, 0U) << "the client's MAC is the one in its table";
 }
 
 // The receive slots between two Aloe peers: within them a loss-free fabric means no loss; a segment beyond them is
@@ -541,8 +611,8 @@ TEST_P(TcpTwoStacks, ALostSynIsRetransmittedAndTheConnectionEstablishes) {
             }
             return std::nullopt;
         }});
-    server_.ip.learn(client_ip, client_mac, now_);
-    client_.ip.learn(server_ip, server_mac, now_);
+    ASSERT_EQ(server_.ip.learn(client_ip, client_mac, now_), Taught::Created);
+    ASSERT_EQ(client_.ip.learn(server_ip, server_mac, now_), Taught::Created);
     ASSERT_TRUE(server_.tcp.listen(7).has_value());
     const auto session = client_.tcp.connect({.address = server_ip, .port = 7}, now_);
     ASSERT_TRUE(session.has_value());

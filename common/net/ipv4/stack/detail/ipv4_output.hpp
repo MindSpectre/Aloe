@@ -12,7 +12,6 @@
 #include <span>
 #include <utility>
 
-#include <detail/ipv4_arp.hpp>
 #include <detail/ipv4_routing.hpp>
 #include <ipv4_config.hpp>
 #include <ipv4_counters.hpp>
@@ -24,17 +23,19 @@ namespace aloe::net::detail {
      * @brief Everything that leaves the IPv4 brick as a datagram: `send` for a packet the caller lets go of,
      * `prebuild` and `send_frame` for a transport that keeps its packets, the checksums in one place and the
      * identification counter, and `frame_datagram`, the headers and checksums of a datagram to a known MAC, which
-     * the echo reply is built with. Routes through `Routing`, resolves through `Arp`, transmits on the queue.
+     * the echo reply is built with. Routes through `Routing`, answers the route question with what the neighbour part
+     * `ArpT` may reach (`next_hop`), resolves through it, transmits on the queue.
      */
-    template <device::IsDevice Device>
+    template <device::IsDevice Device, typename ArpT>
     class Output {
     public:
-        using Packet = Device::Packet;
+        using Packet   = Device::Packet;
+        using Prebuilt = Ipv4Prebuilt<typename ArpT::Validity>;  ///< `Ipv4::Prebuilt`.
 
         static constexpr std::size_t headers_size = wire::EthernetHeader::size + wire::Ipv4Header::size;
 
         Output(loop::ShardQueue<Device>& owner,
-               Arp<Device>& arp,
+               ArpT& arp,
                const Routing& routing,
                const Ipv4Config& config,
                Ipv4Counters& counters) noexcept
@@ -53,11 +54,11 @@ namespace aloe::net::detail {
             assert((request.checksum == device::L4Checksum::None ||
                     packet.size() >= checksum_offset(request.checksum) + 2) &&
                    "a segment shorter than its checksum field");
-            const std::expected<wire::MacAddress, SendError> mac = next_mac(request.destination, now);
-            if (!mac) {
-                return std::unexpected{mac.error()};
+            const std::expected<NextMac, SendError> next = next_mac(request.destination, now);
+            if (!next) {
+                return std::unexpected{next.error()};
             }
-            const wire::MacAddress hop_mac = *mac;
+            const wire::MacAddress hop_mac = next->mac;
             const std::size_t segment_size = packet.size();
             if (segment_size > max_l4_size()) {
                 ++counters_.send_oversized;
@@ -87,16 +88,17 @@ namespace aloe::net::detail {
         }
 
         /// Routes, resolves and writes both headers into a kept packet's template; the contract is on `Ipv4::prebuild`.
-        [[nodiscard]] std::expected<Ipv4Prebuilt, SendError> prebuild(const wire::Ipv4Address destination,
-                                                                      const wire::Ipv4Protocol protocol,
-                                                                      const core::TimePoint now) noexcept {
-            const std::expected<wire::MacAddress, SendError> mac = next_mac(destination, now);
-            if (!mac) {
-                return std::unexpected{mac.error()};
+        [[nodiscard]] std::expected<Prebuilt, SendError> prebuild(const wire::Ipv4Address destination,
+                                                                  const wire::Ipv4Protocol protocol,
+                                                                  const core::TimePoint now) noexcept {
+            const std::expected<NextMac, SendError> next = next_mac(destination, now);
+            if (!next) {
+                return std::unexpected{next.error()};
             }
-            Ipv4Prebuilt prebuilt{};
-            wire::EthernetHeader{
-                .destination = *mac, .source = queue_.mac(), .ethertype = std::to_underlying(wire::EtherType::Ipv4)}
+            Prebuilt prebuilt{};
+            wire::EthernetHeader{.destination = next->mac,
+                                 .source      = queue_.mac(),
+                                 .ethertype   = std::to_underlying(wire::EtherType::Ipv4)}
                 .write(std::span<std::byte>{prebuilt.headers}.first(wire::EthernetHeader::size));
             wire::Ipv4Header{.total_length   = 0,
                              .identification = 0,
@@ -105,13 +107,7 @@ namespace aloe::net::detail {
                              .source         = config_.address,
                              .destination    = destination}
                 .write(std::span<std::byte>{prebuilt.headers}.subspan(wire::EthernetHeader::size));
-            prebuilt.valid_until = core::TimePoint::max();
-            if (!routing_.is_broadcast(destination) && !destination.is_multicast()) {
-                const std::optional<core::TimePoint> confirmed = arp_.confirmed(*routing_.next_hop(destination));
-                const bool fresh     = confirmed.has_value() && now - *confirmed < config_.arp_reachable;
-                prebuilt.valid_until = fresh ? *confirmed + config_.arp_reachable : now + config_.arp_request_interval;
-            }
-            prebuilt.generation = arp_.generation();
+            prebuilt.validity = arp_.validity(next->hop, now);
             return prebuilt;
         }
 
@@ -120,7 +116,7 @@ namespace aloe::net::detail {
         send_frame(Packet& packet, const SendRequest& request, [[maybe_unused]] const core::TimePoint now) noexcept {
             assert(!packet.empty() && !packet.lent() && "a frame that is empty or still on loan");
             assert((request.checksum == device::L4Checksum::None ||
-                    packet.size() >= Ipv4Prebuilt::size + checksum_offset(request.checksum) + 2) &&
+                    packet.size() >= Prebuilt::size + checksum_offset(request.checksum) + 2) &&
                    "a segment shorter than its checksum field");
             const std::size_t frame_size = packet.size();
             if (frame_size > queue_.mtu() + wire::EthernetHeader::size) {
@@ -152,7 +148,7 @@ namespace aloe::net::detail {
             wire::store_be16(ip.subspan(ipv4_identification_offset, 2), 0);
             wire::store_be16(ip.subspan(wire::ipv4_checksum_offset, 2), 0);
             if (request.checksum != device::L4Checksum::None) {
-                wire::store_be16(frame.subspan(Ipv4Prebuilt::size + checksum_offset(request.checksum), 2), 0);
+                wire::store_be16(frame.subspan(Prebuilt::size + checksum_offset(request.checksum), 2), 0);
             }
             packet.set_tx(device::TxMetadata{});
 
@@ -163,6 +159,16 @@ namespace aloe::net::detail {
         /// What one `send` may carry: the MTU less the IPv4 header.
         [[nodiscard]] std::uint16_t max_l4_size() const noexcept {
             return static_cast<std::uint16_t>(queue_.mtu() - wire::Ipv4Header::size);
+        }
+
+        /// The route question, with no side effect; the contract is on `Ipv4::next_hop`. `Routing` gives the hop, and
+        /// a unicast hop the neighbour part may not reach is nowhere.
+        [[nodiscard]] std::optional<wire::Ipv4Address> next_hop(const wire::Ipv4Address destination) const noexcept {
+            const std::optional<wire::Ipv4Address> hop = routing_.next_hop(destination);
+            if (!hop || routing_.is_broadcast(*hop) || hop->is_multicast() || arp_.may_reach(*hop)) {
+                return hop;
+            }
+            return std::nullopt;
         }
 
         /**
@@ -199,6 +205,13 @@ namespace aloe::net::detail {
         static constexpr std::size_t ipv4_total_length_offset   = 2;
         static constexpr std::size_t ipv4_identification_offset = 4;
         static constexpr std::size_t udp_checksum_offset        = 6;
+
+        /// Where a frame goes: the MAC, and the next hop it is the MAC of, none for a broadcast or multicast
+        /// destination.
+        struct NextMac {
+            wire::MacAddress mac{};
+            std::optional<wire::Ipv4Address> hop = std::nullopt;
+        };
 
         [[nodiscard]] static constexpr std::size_t checksum_offset(const device::L4Checksum l4) noexcept {
             return l4 == device::L4Checksum::Tcp ? wire::TcpHeader::checksum_offset : udp_checksum_offset;
@@ -264,31 +277,37 @@ namespace aloe::net::detail {
             return identification_++;
         }
 
-        /// The MAC a frame to `destination` goes to: a group MAC, or the routed hop's from the cache, counting the
-        /// failures as `send` and `prebuild` report them.
-        [[nodiscard]] std::expected<wire::MacAddress, SendError> next_mac(const wire::Ipv4Address destination,
-                                                                          const core::TimePoint now) noexcept {
+        /// Where a frame to `destination` goes: a group MAC with no hop, or the hop `Routing` gives with its MAC from
+        /// the neighbour part, counting the failures as `send` and `prebuild` report them, by the error the part gave:
+        /// `NoRoute` for a hop it may not reach, `Unresolved` for one it has not resolved yet (the learning part counts
+        /// `arp_table_full` beside it when its table had no slot).
+        [[nodiscard]] std::expected<NextMac, SendError> next_mac(const wire::Ipv4Address destination,
+                                                                 const core::TimePoint now) noexcept {
             if (routing_.is_broadcast(destination)) {
-                return wire::MacAddress::broadcast();
+                return NextMac{.mac = wire::MacAddress::broadcast(), .hop = std::nullopt};
             }
             if (destination.is_multicast()) {
-                return destination.multicast_mac();
+                return NextMac{.mac = destination.multicast_mac(), .hop = std::nullopt};
             }
             const std::optional<wire::Ipv4Address> hop = routing_.next_hop(destination);
             if (!hop) {
                 ++counters_.send_no_route;
                 return std::unexpected{SendError::NoRoute};
             }
-            const std::optional<wire::MacAddress> mac = arp_.resolve(*hop, now);
+            const std::expected<wire::MacAddress, SendError> mac = arp_.mac_of(*hop, now);
             if (!mac) {
-                ++counters_.send_unresolved;
-                return std::unexpected{SendError::Unresolved};
+                if (mac.error() == SendError::NoRoute) {
+                    ++counters_.send_no_route;
+                } else {
+                    ++counters_.send_unresolved;
+                }
+                return std::unexpected{mac.error()};
             }
-            return *mac;
+            return NextMac{.mac = *mac, .hop = hop};
         }
 
         loop::ShardQueue<Device>& queue_;
-        Arp<Device>& arp_;
+        ArpT& arp_;
         const Routing& routing_;
         const Ipv4Config& config_;
         Ipv4Counters& counters_;

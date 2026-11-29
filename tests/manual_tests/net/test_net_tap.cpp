@@ -97,7 +97,7 @@ namespace {
             aloe::ethdev::register_thread();
             aloe::loop::ShardQueueCounters shard_counters;
             aloe::loop::ShardQueue<aloe::ethdev::Port> queue{port, 0, 64, shard_counters};
-            aloe::net::Ipv4<aloe::ethdev::Port> ip{
+            aloe::net::Ipv4<aloe::ethdev::Port, aloe::net::LearnedNeighbours> ip{
                 queue, {.address = stack_ip, .prefix = 24}
             };
             std::vector<aloe::ethdev::Packet> burst(64);

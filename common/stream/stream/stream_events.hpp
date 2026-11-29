@@ -105,7 +105,7 @@ namespace aloe::stream {
         Unplaceable,  ///< No local port makes the card deliver the flow to this shard.
         TableFull,    ///< No free connection slot, or no free listener.
         NoPort,       ///< Every ephemeral port is taken or unplaceable.
-        NoRoute,      ///< The peer is off the subnet and no gateway is configured.
+        NoRoute,      ///< No next hop: off the subnet with no gateway, or outside a static IP brick's table.
         Closed,       ///< The connection is closed; the operation cannot complete.
     };
 

@@ -27,7 +27,7 @@ namespace {
 
     using namespace std::chrono_literals;
     using Packet    = aloe::ethdev::Packet;
-    using Ipv4      = aloe::net::Ipv4<aloe::ethdev::Port>;
+    using Ipv4      = aloe::net::Ipv4<aloe::ethdev::Port, aloe::net::LearnedNeighbours>;
     using Tcp       = aloe::tcp::Stack<Ipv4>;
     using TimePoint = aloe::core::TimePoint;
     using aloe::wire::TcpFlag;
@@ -66,7 +66,7 @@ namespace {
         };
 
         TcpRing() {
-            ip_.learn(peer_ip, peer_mac, now_);
+            EXPECT_EQ(ip_.learn(peer_ip, peer_mac, now_), aloe::net::ArpCache::Taught::Created) << "the peer's seed";
         }
 
         /// Flushes, then reads back what the stack put on the ring: its own transmissions, taken apart.

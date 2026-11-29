@@ -2,6 +2,7 @@
 
 #include <aloe/core>
 #include <aloe/wire>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -11,42 +12,70 @@
 namespace aloe::net {
 
     struct ArpCacheConfig {
-        std::size_t capacity     = 256;  ///< Slots; a power of two of at least `ArpCache::probe_window`.
-        core::Duration reachable = std::chrono::seconds{60};   ///< A confirmed MAC is used without a refresh this long.
-        core::Duration expire    = std::chrono::seconds{120};  ///< After this, the address is unresolved again.
-        core::Duration request_interval = std::chrono::seconds{1};  ///< At most one request per entry per interval.
+        std::size_t capacity            = 256;  ///< The learned entries held at most: positive, and at most 2^30.
+        /// A confirmed MAC is used without a refresh this long; at most a quarter of `core::Duration`.
+        core::Duration reachable        = std::chrono::seconds{60};
+        /// After this, the address is unresolved again; at most a quarter of `core::Duration`.
+        core::Duration expire           = std::chrono::seconds{120};
+        /// At most one request per entry per interval; at most a quarter of `core::Duration`.
+        core::Duration request_interval = std::chrono::seconds{1};
     };
 
+    namespace detail {
+
+        /// The home slot of `address` in a learned table of `slots` slots, a power of two from 2 to 2^31: the high bits
+        /// of a multiplicative hash by 2^32 / phi, odd, so every bit of the address moves them.
+        [[nodiscard]] constexpr std::size_t arp_home_slot(const wire::Ipv4Address address,
+                                                          const std::size_t slots) noexcept {
+            constexpr std::uint32_t golden_ratio = 0x9e3779b1U;
+            constexpr unsigned address_bits      = 32;
+            const auto shift                     = address_bits - static_cast<unsigned>(std::countr_zero(slots));
+            return static_cast<std::size_t>(static_cast<std::uint32_t>(address.to_uint32() * golden_ratio) >> shift);
+        }
+
+    }  // namespace detail
+
     /**
-     * @brief The per-shard table of IPv4 address to MAC, aged lazily against the stamp the caller passes.
+     * @brief The per-shard table of IPv4 address to MAC that a learning brick keeps: what is learned on the wire, aged
+     * lazily against the stamp the caller passes.
      *
-     * A fixed table: open addressing with linear probing bounded to `probe_window` slots from a
-     * multiplicative hash of the address. A slot is free or occupied and never goes back to free, so
-     * probe chains stay intact without tombstones. A new entry takes the first free slot in its
-     * window, else the first expired one, else an incomplete one whose request is at least
-     * `request_interval` old, else the one with the oldest confirmation, else the incomplete one whose
-     * request left first. An entry waiting for its reply goes last, because a reply for an address the
-     * cache no longer holds is dropped as unsolicited. One thread uses a cache; nothing in it is
-     * synchronised, and nothing allocates after construction.
+     * The table is fixed: open addressing with linear probing and backward-shift deletion, as
+     * `tcp::FlowTable`, over the next power of two at or above twice `capacity` slots, so it is never more than half
+     * full and any free slot serves any address. Only the brick's own `lookup` and the program's `seed` create an
+     * entry; a frame calls `update`, which changes an entry the table holds and creates none. No address takes
+     * another's place: a new one takes a free slot while fewer than `capacity` entries are held, and then only the
+     * slot of an incomplete one whose last request is at least `request_interval` old, else of an expired entry. A
+     * resolved entry that has not expired is never removed; with no such slot the table refuses the address. One
+     * thread uses a cache; nothing in it is synchronised, and nothing allocates after construction.
      *
      * An entry is incomplete (asked about, not answered) or reachable (confirmed at some stamp).
      * `lookup` returns the MAC while the confirmation is younger than `expire`, asks for a request
      * once it is `reachable` old, and asks for one for an incomplete or absent address, at most one
-     * per `request_interval` per entry.
+     * per `request_interval` per entry. Only an answer to such a request, or a `seed`, confirms an entry: a frame
+     * nobody asked for may give a resolved entry another MAC, but never extends its life. A request stays outstanding
+     * until a frame about its address comes, however late, so an entry whose own refresh request went unanswered can be
+     * confirmed by a later frame, once per such request.
      */
     class ArpCache {
     public:
-        static constexpr std::size_t probe_window = 8;
-
         struct Lookup {
-            std::optional<wire::MacAddress> mac = std::nullopt;  ///< Present while the entry is reachable or stale.
+            std::optional<wire::MacAddress> mac = std::nullopt;  ///< Present for a reachable or stale entry.
             bool send_request                   = false;         ///< A request is due now; its stamp has been recorded.
+            bool full = false;  ///< The address is absent and the table had no slot to give it.
 
             friend constexpr bool operator==(const Lookup&, const Lookup&) noexcept = default;
         };
 
-        /// Throws std::invalid_argument for a capacity that is not a power of two of at least `probe_window`,
-        /// a non-positive duration, or `reachable` not below `expire`.
+        /// What a frame's or the program's mapping did to the table.
+        enum class Taught : std::uint8_t {
+            Updated,  ///< An entry was filled, refreshed or given another MAC, or named with the MAC it has.
+            Created,  ///< `seed` made a new entry.
+            Unknown,  ///< `update`: the table holds no entry for the address; nothing was stored.
+            Full,     ///< `seed`: no free slot, no expired entry and no lapsed request; nothing was stored.
+        };
+
+        /// Throws std::invalid_argument for a capacity that is zero or above 2^30, a non-positive duration, a duration
+        /// above a quarter of `core::Duration`, or `reachable` not below `expire`.
         explicit ArpCache(const ArpCacheConfig& config);
         ArpCache(const ArpCache&)            = delete;
         ArpCache& operator=(const ArpCache&) = delete;
@@ -54,28 +83,37 @@ namespace aloe::net {
         ArpCache& operator=(ArpCache&&)      = delete;
         ~ArpCache()                          = default;
 
-        /// Inserts an incomplete entry for an absent address.
+        /// The entry's MAC while it has one, and whether a request is due. Inserts an incomplete entry for an absent
+        /// address, or answers `full` and asks for no request when the table has no slot for it.
         [[nodiscard]] Lookup lookup(wire::Ipv4Address address, core::TimePoint now) noexcept;
-        /// Sets the entry reachable at `now`, inserting it if absent.
-        void learn(wire::Ipv4Address address, wire::MacAddress mac, core::TimePoint now) noexcept;
+        /// A frame's mapping: fills, refreshes or changes the entry the table holds for `address`, and creates none. It
+        /// confirms the entry at `now` only when it answers a request the brick has outstanding for the address, the
+        /// incomplete entry's or a stale one's refresh; otherwise it gives a resolved entry another MAC, or changes
+        /// nothing, and leaves its confirmation where it was.
+        [[nodiscard]] Taught update(wire::Ipv4Address address, wire::MacAddress mac, core::TimePoint now) noexcept;
+        /// The program's mapping: confirms the entry the table holds for `address` at `now` with `mac`, whatever it
+        /// was, and creates the entry when the table does not hold it.
+        [[nodiscard]] Taught seed(wire::Ipv4Address address, wire::MacAddress mac, core::TimePoint now) noexcept;
         /// Any entry for the address, incomplete or expired included.
         [[nodiscard]] bool contains(wire::Ipv4Address address) const noexcept;
         /// The confirmation stamp of a reachable entry, expired or not; nothing for an absent or incomplete one.
         [[nodiscard]] std::optional<core::TimePoint> confirmed(wire::Ipv4Address address) const noexcept;
 
-        /// Starts at zero; moves by one whenever an entry's MAC changes or goes: a `learn` of an address whose entry
-        /// was not reachable or held another MAC, a `lookup` that finds a reachable entry expired, and an insert that
-        /// evicts a reachable entry, expired or not.
+        /// Starts at zero; moves by one whenever an entry's MAC changes or goes: an `update` or `seed` that fills an
+        /// incomplete entry or gives an entry another MAC, a `lookup` that finds a reachable entry expired, and a new
+        /// address that takes the slot of an expired reachable entry.
         [[nodiscard]] std::uint64_t generation() const noexcept {
             return generation_;
         }
 
+        /// The entries held.
         [[nodiscard]] std::size_t size() const noexcept {
-            return occupied_;
+            return held_;
         }
 
+        /// The entries the table holds at most.
         [[nodiscard]] std::size_t capacity() const noexcept {
-            return slots_.size();
+            return config_.capacity;
         }
 
         [[nodiscard]] const ArpCacheConfig& config() const noexcept {
@@ -96,17 +134,23 @@ namespace aloe::net {
         [[nodiscard]] std::size_t home(wire::Ipv4Address address) const noexcept;
         [[nodiscard]] const Entry* find(wire::Ipv4Address address) const noexcept;
         [[nodiscard]] Entry* find(wire::Ipv4Address address) noexcept;
-        [[nodiscard]] Entry& insert(wire::Ipv4Address address, core::TimePoint now) noexcept;
+        /// An incomplete entry for the absent `address`, in a free slot or in the slot of a reusable entry; nothing
+        /// when the table is full and no entry is reusable.
+        [[nodiscard]] Entry* insert(wire::Ipv4Address address, core::TimePoint now) noexcept;
+        /// Empties `slot` and moves the entries behind it back along their probe chains, so no chain has a gap.
+        void remove(std::size_t slot) noexcept;
+        /// Incomplete, with no request younger than `request_interval`: no reply is coming, and its slot may be taken.
+        [[nodiscard]] bool lapsed(const Entry& entry, core::TimePoint now) const noexcept;
+        /// Reachable, and confirmed at least `expire` ago: its slot may be taken, and its MAC goes with it.
         [[nodiscard]] bool expired(const Entry& entry, core::TimePoint now) const noexcept;
-        /// Incomplete, with a request younger than `request_interval`: its reply may still arrive.
-        [[nodiscard]] bool pending(const Entry& entry, core::TimePoint now) const noexcept;
         /// True, and records the stamp, when the entry's last request is absent or at least an interval old.
         [[nodiscard]] bool request_due(Entry& entry, core::TimePoint now) const noexcept;
+        /// Sets the entry reachable at `now` with `mac`, moving the generation when its MAC appears or changes.
+        void confirm(Entry& entry, wire::MacAddress mac, core::TimePoint now) noexcept;
 
         ArpCacheConfig config_;
-        std::vector<Entry> slots_;
-        unsigned shift_;  ///< 32 minus log2(capacity): the high bits of the hash product pick the home slot.
-        std::size_t occupied_     = 0;
+        std::vector<Entry> slots_;  ///< Twice `capacity` rounded up to a power of two.
+        std::size_t held_         = 0;
         std::uint64_t generation_ = 0;
     };
 

@@ -6,6 +6,15 @@
 
 namespace aloe::net::detail {
 
+    /// An address a host may own on `subnet`: not zero, multicast, loopback or a broadcast, and not the subnet's
+    /// network address where it has one.
+    [[nodiscard]] constexpr bool is_unicast_host(const wire::Ipv4Address address,
+                                                 const wire::Ipv4Subnet& subnet) noexcept {
+        const bool reserved = subnet.has_broadcast() && (address == subnet.network() || address == subnet.broadcast());
+        return !address.is_unspecified() && !address.is_multicast() && !address.is_loopback() &&
+               !address.is_limited_broadcast() && !reserved;
+    }
+
     /**
      * @brief Where a unicast datagram goes and which addresses are ours: the subnet, the gateway and the two
      * broadcasts, as route questions with no side effect. `Ipv4::send` and `Ipv4::prebuild` decide the same way.

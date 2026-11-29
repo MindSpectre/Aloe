@@ -256,6 +256,8 @@ TEST_P(NetReceive, AnAddressThatIsNotAUnicastHostThrows) {
 }
 
 TEST_P(NetReceive, AGatewayThatIsNotAUnicastNeighbourThrows) {
+    // A learning brick: a static one refuses a gateway with no entry whatever it is, so these rows would pass without
+    // the rule they name; and an entry would not do, since one for our own address is refused by the table's rule.
     const auto config = [](const aloe::wire::Ipv4Address gateway) {
         return aloe::net::Ipv4Config{.address = stack_ip, .prefix = 24, .gateway = gateway};
     };
@@ -271,6 +273,7 @@ TEST_P(NetReceive, ABadConfigThrows) {
                      queue_, {.address = stack_ip, .prefix = 33}
     }),
                  std::invalid_argument);
+    // A learning brick, as above: a static one's refusal of a gateway with no entry would pass this row alone.
     EXPECT_THROW((Ipv4{
                      queue_, {.address = stack_ip, .prefix = 24, .gateway = aloe::testing::far_ip}
     }),
@@ -284,13 +287,13 @@ TEST_P(NetReceive, ABadConfigThrows) {
                      queue_, {.address = stack_ip, .burst_capacity = 0}
     }),
                  std::invalid_argument);
-    EXPECT_THROW((Ipv4{
-                     queue_, {.address = stack_ip, .arp_capacity = 100}
-    }),
-                 std::invalid_argument)
+    // The learned table's settings, refused "as today". A capacity need only be positive, as rule 2 makes the table
+    // "an ordinary fixed table of `capacity` entries", so the row refuses zero.
+    EXPECT_THROW((Ipv4{queue_, {.address = stack_ip}, {.capacity = 0}}), std::invalid_argument)
         << "ArpCache's check reaches the caller";
     EXPECT_THROW((Ipv4{
-                     queue_, {.address = stack_ip, .arp_reachable = 2min, .arp_expire = 1min}
+                     queue_, {.address = stack_ip},
+                      {.reachable = 2min, .expire = 1min}
     }),
                  std::invalid_argument);
     EXPECT_NO_THROW((Ipv4{

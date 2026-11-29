@@ -7,22 +7,36 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <vector>
+
+#include <arp_resolution.hpp>
 
 namespace aloe::net {
 
+    /// What every brick is built with, whichever neighbours it has: the address, the route and the limits.
     struct Ipv4Config {
         wire::Ipv4Address address{};
         std::uint8_t prefix                      = 24;
-        std::optional<wire::Ipv4Address> gateway = std::nullopt;  ///< Absent: an off-subnet destination is NoRoute.
+        /// Absent: an off-subnet destination is NoRoute. A brick with `StaticNeighbours` must hold it in its entries.
+        std::optional<wire::Ipv4Address> gateway = std::nullopt;
         std::uint8_t ttl                         = 64;
-        std::size_t burst_capacity               = 64;   ///< The most packets one `process` takes; ethdev's burst.
-        std::size_t arp_capacity                 = 256;  ///< A power of two of at least 8.
-        core::Duration arp_reachable             = std::chrono::seconds{60};
-        core::Duration arp_expire                = std::chrono::seconds{120};
-        core::Duration arp_request_interval      = std::chrono::seconds{1};
-        /// A multi-queue device's shards share one address, so the shard whose queue receives a reply a sibling
-        /// solicited learns it in order to forward it. Off by default (RFC 826 merge rule).
-        bool accept_unsolicited_replies          = false;
+        std::size_t burst_capacity               = 64;  ///< The most packets one `process` takes; ethdev's burst.
+    };
+
+    /// The neighbours of a brick with `StaticNeighbours`: known from the configuration, and from nothing else.
+    struct StaticNeighboursConfig {
+        std::vector<ArpResolution> entries{};  ///< Used without any ARP frame, and never changed by anything.
+    };
+
+    /// The learned table of a brick with `LearnedNeighbours`: its size and aging, and what it reports.
+    struct LearnedNeighboursConfig {
+        std::size_t capacity            = 256;  ///< The learned entries held at most: positive, at most 2^30.
+        core::Duration reachable        = std::chrono::seconds{60};
+        core::Duration expire           = std::chrono::seconds{120};
+        core::Duration request_interval = std::chrono::seconds{1};
+        /// A reply addressed to us about an address this brick does not hold is reported in `resolved()` and not
+        /// stored, so that a loop can forward it to the shard that asked.
+        bool report_unsolicited_replies = false;
     };
 
     struct SendRequest {
@@ -32,8 +46,8 @@ namespace aloe::net {
     };
 
     enum class SendError : std::uint8_t {
-        NoRoute,     ///< Off the subnet with no gateway configured.
-        Unresolved,  ///< The next hop's MAC is unknown; a request is on its way, retry later.
+        NoRoute,     ///< Off the subnet with no gateway, or a next hop `StaticNeighbours` has no entry for.
+        Unresolved,  ///< The next hop's MAC is unknown: a request is on its way, or the learned table is full; retry.
         Oversized,   ///< The segment does not fit the MTU.
         Refused,     ///< The ring and the device are both full.
     };

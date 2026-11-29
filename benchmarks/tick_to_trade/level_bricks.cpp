@@ -22,25 +22,25 @@ namespace aloe::benchmarks {
     namespace {
 
         using Device = StampedDevice<ethdev::Port>;
-        using Ipv4   = net::Ipv4<Device>;
-        using Tcp    = tcp::Stack<Ipv4>;
         using Packet = ethdev::Packet;
 
-        /// The bricks of one shard and the loop over them, with the two applications.
+        /// The bricks of one shard and the loop over them, with the two applications, over an IP brick whose
+        /// neighbours are `NeighboursT`.
+        template <net::IsNeighbours NeighboursT>
         class BricksLoop {
         public:
-            BricksLoop(RunState& state, Device& device, const PeerConfig& peer_config, const bool arp_on_wire)
+            using Ipv4 = net::Ipv4<Device, NeighboursT>;
+            using Tcp  = tcp::Stack<Ipv4>;
+
+            BricksLoop(RunState& state, Device& device, const PeerConfig& peer_config)
                 : state_{state},
                   device_{device},
                   queue_{device, 0, 512, counters_},
-                  ip_{queue_, stack_ip_config(peer_config)},
+                  ip_{queue_, stack_ip_config(peer_config), venue_neighbours<NeighboursT>(peer_config)},
                   wheel_{std::chrono::milliseconds{1}, core::Clock::now()},
                   tcp_{ip_, wheel_, stack_tcp_config()},
                   deadline_{peer_config.deadline + state.config.gap},  // the gap is silence by design, not a loss
                   progress_{core::Clock::now()} {
-                if (!arp_on_wire) {
-                    ip_.learn(peer_config.peer_ip, peer_config.peer_mac, core::Clock::now());
-                }
                 if (state.config.round == Round::Tick) {
                     if (!tcp_.listen(peer_config.stack_port)) {
                         state.fail("level 0: listen refused");
@@ -72,9 +72,9 @@ namespace aloe::benchmarks {
                 bool progressed = false;
                 bool opened     = false;
                 while (const auto event = tcp_.poll_event()) {
-                    progressed                  = true;
-                    Tcp::ConnectionType& c      = *event->connection;
-                    const stream::Events events = event->events;
+                    progressed                      = true;
+                    typename Tcp::ConnectionType& c = *event->connection;
+                    const stream::Events events     = event->events;
                     if (events.accepted() || events.connected()) {
                         connection_ = &c;
                         opened      = true;
@@ -135,7 +135,7 @@ namespace aloe::benchmarks {
 
         private:
             /// The tick-to-trade application: the whole tick must be unread; returns the round it answered.
-            [[nodiscard]] std::optional<std::uint64_t> answer_tick(Tcp::ConnectionType& c) {
+            [[nodiscard]] std::optional<std::uint64_t> answer_tick(typename Tcp::ConnectionType& c) {
                 const auto view = c.unread();
                 if (view.size() < state_.config.payload) {
                     return std::nullopt;  // a partial tick: not in this benchmark, but never a wrong answer
@@ -197,18 +197,19 @@ namespace aloe::benchmarks {
             Ipv4 ip_;
             loop::TimerWheel wheel_;
             Tcp tcp_;
-            std::vector<Packet> burst_       = std::vector<Packet>(ethdev::Port::max_burst);
-            Tcp::ConnectionType* connection_ = nullptr;
-            bool order_in_flight_            = false;
-            bool finishing_                  = false;  ///< The last round is out; `finish` after the flush.
-            std::uint64_t next_round_        = 0;
+            std::vector<Packet> burst_                = std::vector<Packet>(ethdev::Port::max_burst);
+            typename Tcp::ConnectionType* connection_ = nullptr;
+            bool order_in_flight_                     = false;
+            bool finishing_                           = false;  ///< The last round is out; `finish` after the flush.
+            std::uint64_t next_round_                 = 0;
             core::Duration deadline_;
             core::TimePoint resume_at_ = {};
             core::TimePoint progress_;
         };
 
         /// Same-core: the peer's side between steps, with the handshake split so the stack can answer each segment.
-        void run_inline(RunState& state, Device& device, BricksLoop& loop, VenuePeer& peer) {
+        template <typename Loop>
+        void run_inline(RunState& state, Device& device, Loop& loop, VenuePeer& peer) {
             const auto until = [&state, &loop](const auto& done) {
                 while (!done() && !state.stop.load()) {
                     loop.step();
@@ -290,6 +291,21 @@ namespace aloe::benchmarks {
             until([&loop] { return loop.acknowledged(); });  // the step that takes the last ACK finishes the run
         }
 
+        /// Level 0 over a brick whose neighbours are `NeighboursT`.
+        template <net::IsNeighbours NeighboursT>
+        void
+        run_bricks_over(RunState& state, Device& device, const PeerConfig& peer_config, VenuePeer* const inline_peer) {
+            BricksLoop<NeighboursT> loop{state, device, peer_config};
+            if (inline_peer != nullptr) {
+                run_inline(state, device, loop, *inline_peer);
+            } else {
+                while (!state.stop.load()) {
+                    loop.step();
+                }
+            }
+            loop.check();
+        }
+
     }  // namespace
 
     void run_bricks(RunState& state,
@@ -297,15 +313,11 @@ namespace aloe::benchmarks {
                     const PeerConfig& peer_config,
                     const bool arp_on_wire,
                     VenuePeer* const inline_peer) {
-        BricksLoop loop{state, device, peer_config, arp_on_wire};
-        if (inline_peer != nullptr) {
-            run_inline(state, device, loop, *inline_peer);
+        if (arp_on_wire) {
+            run_bricks_over<net::LearnedNeighbours>(state, device, peer_config, inline_peer);
         } else {
-            while (!state.stop.load()) {
-                loop.step();
-            }
+            run_bricks_over<net::StaticNeighbours>(state, device, peer_config, inline_peer);
         }
-        loop.check();
     }
 
 }  // namespace aloe::benchmarks

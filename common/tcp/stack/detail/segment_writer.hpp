@@ -67,14 +67,14 @@ namespace aloe::tcp::detail {
          * zero checksum field, and the option block in Linux's layout (`write`). `Ipv4::send_frame` finishes
          * the frame and lends the packet to the device; the packet stays with the caller, framed either way.
          */
-        [[nodiscard]] std::expected<void, net::SendError> send(FrameTemplate& frame,
+        [[nodiscard]] std::expected<void, net::SendError> send(FrameTemplate<Ip>& frame,
                                                                const wire::Ipv4Address destination,
                                                                Packet& packet,
                                                                const bool framed,
                                                                const OutgoingSegment& segment,
                                                                const core::TimePoint now) noexcept {
             assert(!packet.lent() && "a lent packet is not written");
-            const std::size_t header_size = net::Ipv4Prebuilt::size + segment.size();
+            const std::size_t header_size = Ip::Prebuilt::size + segment.size();
             assert((!framed || packet.size() >= header_size) && "a framed packet holds its headers");
             const std::optional<std::span<std::byte>> headers =
                 framed ? std::optional{packet.data().first(header_size)} : packet.prepend(header_size);
@@ -88,7 +88,7 @@ namespace aloe::tcp::detail {
                 return built;
             }
             std::ranges::copy(frame.headers.headers, headers->begin());
-            write(headers->subspan(net::Ipv4Prebuilt::size), segment);
+            write(headers->subspan(Ip::Prebuilt::size), segment);
             const std::expected<void, net::SendError> sent = ip_.send_frame(packet, request(destination), now);
             if (!sent) {
                 count(sent.error());
@@ -182,14 +182,14 @@ namespace aloe::tcp::detail {
             }
         }
 
-        /// Rebuilds the link and network headers when they went stale: never built, past their validity, or the IP
-        /// brick's generation moved. On a failure the old headers stay stale.
+        /// Builds the link and network headers when they were never built or the IP brick says they went stale
+        /// (`Ipv4::stale`). On a failure the old headers stay stale.
         [[nodiscard]] std::expected<void, net::SendError>
-        refresh(FrameTemplate& frame, const wire::Ipv4Address destination, const core::TimePoint now) noexcept {
-            if (!frame.stale(now, ip_.generation())) {
+        refresh(FrameTemplate<Ip>& frame, const wire::Ipv4Address destination, const core::TimePoint now) noexcept {
+            if (frame.built && !ip_.stale(frame.headers, now)) {
                 return {};
             }
-            const std::expected<net::Ipv4Prebuilt, net::SendError> built =
+            const std::expected<typename Ip::Prebuilt, net::SendError> built =
                 ip_.prebuild(destination, wire::Ipv4Protocol::Tcp, now);
             if (!built) {
                 return std::unexpected{built.error()};

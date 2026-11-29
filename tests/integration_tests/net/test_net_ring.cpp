@@ -21,7 +21,7 @@
 namespace {
 
     using Packet = aloe::ethdev::Packet;
-    using Ipv4   = aloe::net::Ipv4<aloe::ethdev::Port>;
+    using Ipv4   = aloe::net::Ipv4<aloe::ethdev::Port, aloe::net::LearnedNeighbours>;
 
     constexpr aloe::wire::Ipv4Address stack_ip{10, 0, 0, 2};
     constexpr aloe::wire::Ipv4Address peer_ip{10, 0, 0, 1};
@@ -118,7 +118,7 @@ TEST_F(NetRing, ASentSegmentComesBackThroughTheRingIntoTheUdpList) {
     Ipv4 peer{
         queue_, {.address = peer_ip, .prefix = 24}
     };
-    peer.learn(stack_ip, port_.mac(), now_);
+    ASSERT_EQ(peer.learn(stack_ip, port_.mac(), now_), aloe::net::ArpCache::Taught::Created);
     auto packet = peer.allocate();
     ASSERT_TRUE(packet.has_value());
     const auto payload = aloe::frames::pattern(16);

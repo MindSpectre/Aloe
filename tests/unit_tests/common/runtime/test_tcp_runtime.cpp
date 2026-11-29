@@ -7,11 +7,14 @@
 #include <aloe/wire>
 #include <array>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <list>
 #include <optional>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -25,12 +28,26 @@ namespace {
     using namespace std::chrono_literals;
     using aloe::wire::TcpFlag;
     using aloe::wire::TcpSequence;
-    using Stack     = aloe::runtime::TcpStack<aloe::fabric::Port>;
-    using Shard     = aloe::runtime::Shard<aloe::fabric::Port, Stack>;
-    using TimePoint = aloe::core::TimePoint;
+    using Stack       = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
+    using Shard       = aloe::runtime::Shard<aloe::fabric::Port, Stack>;
+    using TimePoint   = aloe::core::TimePoint;
+    using StaticStack = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
 
     static_assert(aloe::runtime::IsStack<Stack, aloe::fabric::Port>);
     static_assert(aloe::runtime::detail::HasOnTick<Stack> && aloe::runtime::detail::HasOnFlush<Stack>);
+    static_assert(aloe::runtime::IsStack<StaticStack, aloe::fabric::Port>);
+    static_assert(std::same_as<aloe::runtime::TcpStack<aloe::fabric::Port>,
+                               aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::Neighbours>>);
+
+    // The forwarding counters, one concept each, so a stack's lack of one is a plain `false`.
+    template <typename S>
+    concept HasForwardsDropped = requires(const S& stack) { stack.forwards_dropped(); };
+    template <typename S>
+    concept HasForwardsRejected = requires(const S& stack) { stack.forwards_rejected(); };
+
+    static_assert(HasForwardsDropped<Stack> && HasForwardsRejected<Stack>);
+    static_assert(!HasForwardsDropped<StaticStack> && !HasForwardsRejected<StaticStack>,
+                  "a static stack forwards nothing, so it counts no forward");
 
     constexpr TimePoint start{};
 
@@ -60,7 +77,9 @@ namespace {
         std::list<Shard> more_{};  ///< After the ports they use, so destroyed before them.
 
         TcpRuntime() {
-            shard_.stack().ip().learn(aloe::testing::harness_ip, aloe::testing::harness_mac, start);
+            EXPECT_EQ(shard_.stack().ip().learn(aloe::testing::harness_ip, aloe::testing::harness_mac, start),
+                      aloe::net::ArpCache::Taught::Created)
+                << "the harness's seed";
         }
 
     public:
@@ -206,7 +225,8 @@ TEST_F(TcpRuntime, ZeroWindowReopeningIsAdvertisedInTheSameTick) {
                                                     .prefix = 24
     },
                                               aloe::tcp::TcpConfig{.receive_segments = 1, .receive_window = 1460});
-    tiny.stack().ip().learn(aloe::testing::harness_ip, aloe::testing::harness_mac, start);
+    ASSERT_EQ(tiny.stack().ip().learn(aloe::testing::harness_ip, aloe::testing::harness_mac, start),
+              aloe::net::ArpCache::Taught::Created);
     int echoed = 0;
     {
         const aloe::runtime::ShardContext::Current current{tiny.context()};
@@ -255,8 +275,58 @@ TEST_F(TcpRuntime, TimerEventRunsOnNextEmptyStepAndSurvivesAReceive) {
     EXPECT_EQ(shard_.stack().tcp().table_size(), 0U) << "the failed open released its slot";
 }
 
+// Derived again by the design's "Several queues", where it stored the reply on queue 0 and on every sibling: "a sibling
+// hands a forwarded resolution to a new call of the IP brick, which fills or updates an entry it holds and otherwise
+// does nothing ... So a reply is used only by a shard that asked." A third shard, which does not ask, shows the last.
 TEST_F(TcpRuntime, ArpForwardedOnceToSiblings) {
-    // Two shards over a two-queue port, bound as siblings by hand and ticked from this thread.
+    // Three shards over a three-queue port, bound as siblings by hand and ticked from this thread.
+    constexpr aloe::wire::MacAddress pair_mac{0x02, 0, 0, 0, 0, 0x44};
+    constexpr aloe::wire::Ipv4Address pair_ip{10, 0, 0, 4};
+    aloe::fabric::Port& pair = fabric_.add_port({.mac = pair_mac, .queues = 3, .pool_size = 128});
+    const aloe::net::Ipv4Config config{.address = pair_ip, .prefix = 24, .gateway = aloe::testing::gateway_ip};
+    Shard& first  = add_shard(pair, 0, config, aloe::tcp::TcpConfig{});
+    Shard& second = add_shard(pair, 1, config, aloe::tcp::TcpConfig{});
+    Shard& third  = add_shard(pair, 2, config, aloe::tcp::TcpConfig{});
+    const std::array<aloe::runtime::ShardContext*, 2> for_first{&second.context(), &third.context()};
+    const std::array<aloe::runtime::ShardContext*, 2> for_second{&first.context(), &third.context()};
+    const std::array<aloe::runtime::ShardContext*, 2> for_third{&first.context(), &second.context()};
+    first.context().set_siblings(for_first);
+    second.context().set_siblings(for_second);
+    third.context().set_siblings(for_third);
+    EXPECT_FALSE(second.stack().ip().resolve(aloe::testing::gateway_ip, now_).has_value());
+    EXPECT_EQ(second.stack().ip().counters().arp_requests_sent, 1U) << "the second shard asks";
+    inject(aloe::frames::arp_frame(
+        aloe::frames::arp_reply(aloe::testing::gateway_mac, aloe::testing::gateway_ip, pair_mac, pair_ip),
+        pair_mac));  // ARP: queue 0
+    std::ignore = first.step(now_ += 1ms);
+    EXPECT_EQ(first.stack().ip().counters().resolutions, 1U) << "queue 0 reports the reply";
+    EXPECT_FALSE(second.context().inbox().empty()) << "one forward posted to each sibling";
+    EXPECT_FALSE(third.context().inbox().empty());
+    std::ignore = first.step(now_ += 1ms);  // an empty tick forwards nothing again
+    std::ignore = second.step(now_);
+    std::ignore = third.step(now_);
+    EXPECT_EQ(second.context().counters().inbox_received, 1U) << "forwarded once";
+    EXPECT_EQ(third.context().counters().inbox_received, 1U);
+    EXPECT_EQ(second.stack().ip().resolve(aloe::testing::gateway_ip, now_), aloe::testing::gateway_mac)
+        << "the shard that asked resolves through the forward";
+    EXPECT_EQ(second.stack().ip().counters().arp_requests_sent, 1U) << "with no request since its own";
+    EXPECT_FALSE(first.stack().ip().resolve(aloe::testing::gateway_ip, now_).has_value())
+        << "queue 0, which did not ask, stored nothing";
+    EXPECT_EQ(first.stack().ip().counters().arp_requests_sent, 1U) << "so its lookup asks";
+    EXPECT_FALSE(third.stack().ip().resolve(aloe::testing::gateway_ip, now_).has_value())
+        << "a shard that did not ask stored nothing";
+    EXPECT_EQ(third.stack().ip().counters().arp_requests_sent, 1U);
+    std::ignore = second.step(now_ += 1ms);
+    std::ignore = third.step(now_);
+    EXPECT_TRUE(first.context().inbox().empty()) << "a forwarded resolution is not reported again";
+    EXPECT_EQ(first.stack().forwards_dropped() + second.stack().forwards_dropped() + third.stack().forwards_dropped(),
+              0U);
+}
+
+// A forwarded resolution takes the design's rule 1 for a frame, "It extends the entry's life only when it answers a
+// request the brick itself has outstanding for that address", so frames that keep naming an address on queue 0 cannot
+// keep a sibling's unused entry in its table.
+TEST_F(TcpRuntime, FramesNamedAtQueueZeroDoNotKeepASiblingsUnusedEntriesAlive) {
     constexpr aloe::wire::MacAddress pair_mac{0x02, 0, 0, 0, 0, 0x44};
     constexpr aloe::wire::Ipv4Address pair_ip{10, 0, 0, 4};
     aloe::fabric::Port& pair = fabric_.add_port({.mac = pair_mac, .queues = 2, .pool_size = 128});
@@ -267,19 +337,53 @@ TEST_F(TcpRuntime, ArpForwardedOnceToSiblings) {
     const std::array<aloe::runtime::ShardContext*, 1> for_second{&first.context()};
     first.context().set_siblings(for_first);
     second.context().set_siblings(for_second);
-    inject(aloe::frames::arp_frame(
-        aloe::frames::arp_reply(aloe::testing::gateway_mac, aloe::testing::gateway_ip, pair_mac, pair_ip),
-        pair_mac));  // ARP: queue 0
-    std::ignore = first.step(now_ += 1ms);
-    EXPECT_EQ(first.stack().ip().counters().resolutions, 1U);
-    EXPECT_FALSE(second.context().inbox().empty()) << "one forward posted";
-    std::ignore = first.step(now_ += 1ms);  // an empty tick forwards nothing again
-    std::ignore = second.step(now_);
-    EXPECT_EQ(second.context().counters().inbox_received, 1U) << "forwarded once";
-    EXPECT_EQ(second.stack().ip().resolve(aloe::testing::gateway_ip, now_), aloe::testing::gateway_mac)
-        << "learned without asking";
-    EXPECT_EQ(second.stack().ip().counters().arp_requests_sent, 0U);
-    std::ignore = second.step(now_ += 1ms);
-    EXPECT_TRUE(first.context().inbox().empty()) << "learn does not echo the resolution back";
-    EXPECT_EQ(first.stack().forwards_dropped() + second.stack().forwards_dropped(), 0U);
+    const std::vector<std::byte> reply = aloe::frames::arp_frame(
+        aloe::frames::arp_reply(aloe::testing::gateway_mac, aloe::testing::gateway_ip, pair_mac, pair_ip), pair_mac);
+    const auto deliver_at = [&](const TimePoint at) {
+        now_ = at;
+        inject(reply);  // ARP: queue 0, which forwards it
+        std::ignore = first.step(now_);
+        std::ignore = second.step(now_);
+    };
+
+    EXPECT_FALSE(second.stack().ip().resolve(aloe::testing::gateway_ip, now_).has_value());
+    const TimePoint resolved_at = now_ + 1ms;
+    deliver_at(resolved_at);
+    ASSERT_EQ(second.stack().ip().resolve(aloe::testing::gateway_ip, now_), aloe::testing::gateway_mac)
+        << "resolved by the answer to its own request";
+
+    for (int round = 1; round <= 11; ++round) {  // every 10 s up to 110 s, and the entry is not used again
+        deliver_at(resolved_at + round * 10s);
+    }
+    EXPECT_EQ(second.context().counters().inbox_received, 12U) << "every frame was forwarded and applied";
+    EXPECT_EQ(first.stack().ip().counters().resolutions, 12U);
+
+    now_ = resolved_at + 120s;
+    EXPECT_FALSE(second.stack().ip().resolve(aloe::testing::gateway_ip, now_).has_value())
+        << "expired 120 s after the answer to its own request";
+    EXPECT_EQ(second.stack().ip().counters().arp_requests_sent, 2U) << "so it asks again";
+}
+
+// The design, under "What a static stack no longer compiles": "`tcp::Stack` still refuses, at construction, a brick
+// that can resolve no neighbour". So a `Runtime` over static stacks with an empty table refuses at construction, before
+// any shard thread exists.
+TEST(TcpRuntimeStatic, ARuntimeOverAStaticStackWithAnEmptyTableIsRefused) {
+    aloe::fabric::Fabric fabric;
+    aloe::fabric::Port& port = fabric.add_port({.mac = aloe::testing::stack_mac, .queues = 2, .pool_size = 128});
+    std::string message;
+    try {
+        const aloe::runtime::Runtime<aloe::fabric::Port, StaticStack> runtime{
+            aloe::runtime::RuntimeConfig{},
+            port,
+            aloe::net::Ipv4Config{.address = aloe::testing::stack_ip, .prefix = 24},
+            aloe::tcp::TcpConfig{}
+        };
+    } catch (const std::invalid_argument& error) {
+        message = error.what();
+    }
+    ASSERT_FALSE(message.empty()) << "the runtime was built";
+    EXPECT_NE(message.find("StaticNeighbours"), std::string::npos) << message;
+    for (std::uint16_t queue = 0; queue < port.queue_count(); ++queue) {
+        EXPECT_EQ(port.counters(queue), aloe::device::QueueCounters{}) << "nothing was started, so nothing was sent";
+    }
 }

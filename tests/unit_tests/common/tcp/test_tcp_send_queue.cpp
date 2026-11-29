@@ -47,16 +47,13 @@ namespace {
     class TcpRefusingNextHopGone : public aloe::testing::TcpRefusingFixture {
     protected:
         TcpRefusingNextHopGone()
-            : TcpRefusingFixture{arp_expiring()} {
+            : TcpRefusingFixture{aloe::testing::stack_config(), arp_expiring()} {
             configure_tcp({.unresolved_polls = 3});
         }
 
     private:
-        [[nodiscard]] static aloe::net::Ipv4Config arp_expiring() {
-            aloe::net::Ipv4Config config = aloe::testing::stack_config();
-            config.arp_reachable         = 50ms;
-            config.arp_expire            = 100ms;
-            return config;
+        [[nodiscard]] static aloe::net::LearnedNeighboursConfig arp_expiring() {
+            return {.reachable = 50ms, .expire = 100ms};
         }
     };
 
@@ -346,7 +343,9 @@ TEST_P(TcpRefusingNextHopGone, AFinTheDeviceRefusedLeavesAtTheNextPollOnceTheNex
     std::ignore = collect();
     advance(200ms);  // the expiry: the retry finds no next hop and asks
     ASSERT_EQ(collect().size(), 1U) << "the request";
-    ip_.learn(aloe::testing::harness_ip, aloe::testing::harness_mac, now_);  // the reply
+    ASSERT_EQ(ip_.learn(aloe::testing::harness_ip, aloe::testing::harness_mac, now_),
+              aloe::net::ArpCache::Taught::Updated)
+        << "the reply, to the entry the expiry left asking";
     advance(10ms);
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U) << "the poll sent the FIN, not the next RTO";

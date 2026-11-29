@@ -22,13 +22,15 @@
 
 // Four shards of TcpStack serve the task echo; a client runtime opens connections to them; every reply is
 // stamped with the serving shard, which must be the queue the card's hash selects. Then a connect through a
-// gateway only shard 0 can learn, and stop racing the ARP forwards. The tsan preset exists for this file.
+// gateway whose ARP reply only shard 0 receives, and stop racing the ARP forwards. The tsan preset exists for
+// this file.
 namespace {
 
     using namespace std::chrono_literals;
-    using Stack   = aloe::runtime::TcpStack<aloe::fabric::Port>;
-    using Runtime = aloe::runtime::Runtime<aloe::fabric::Port, Stack>;
-    using Stream  = Stack::StreamType;
+    using Stack         = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
+    using Runtime       = aloe::runtime::Runtime<aloe::fabric::Port, Stack>;
+    using StaticStack   = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
+    using StaticRuntime = aloe::runtime::Runtime<aloe::fabric::Port, StaticStack>;
 
     constexpr std::uint16_t queues    = 4;
     constexpr std::size_t connections = 24;
@@ -53,7 +55,8 @@ namespace {
     }
 
     /// Echoes what it reads with the serving shard's index appended, then closes.
-    aloe::runtime::task<void> echo(Stream stream, const std::uint16_t index) {
+    template <typename StreamT>
+    aloe::runtime::task<void> echo(StreamT stream, const std::uint16_t index) {
         const auto readable = co_await stream.readable(4);
         if (!readable) {
             co_return;
@@ -71,7 +74,8 @@ namespace {
     /// Counts itself in `listening` just before its first `accept`: the sender creates the listener synchronously on
     /// this shard thread, before the shard processes another frame, so once every shard is counted a SYN on any
     /// queue finds its listener.
-    aloe::runtime::task<void> serve(Stack::StreamsType* streams,
+    template <typename StreamsT>
+    aloe::runtime::task<void> serve(StreamsT* streams,
                                     aloe::runtime::Scheduler scheduler,
                                     const std::uint16_t index,
                                     std::atomic<int>* listening) {
@@ -96,7 +100,8 @@ namespace {
     }
 
     /// Opens `connections` one after another and checks each stamp against `queue_for`.
-    aloe::runtime::task<void> client(Stack::StreamsType* streams,
+    template <typename StreamsT>
+    aloe::runtime::task<void> client(StreamsT* streams,
                                      const aloe::device::RssDescription* steering,
                                      std::atomic<int>* done,
                                      std::atomic<int>* wrong) {
@@ -131,6 +136,31 @@ namespace {
         }
     }
 
+    /// Starts both runtimes, has every server shard listen, runs `client` on the client's one shard, and stops and
+    /// joins both once it is done or has failed.
+    template <typename StackT>
+    void serve_every_connection(aloe::runtime::Runtime<aloe::fabric::Port, StackT>& server,
+                                aloe::runtime::Runtime<aloe::fabric::Port, StackT>& client_runtime,
+                                const aloe::device::RssDescription& steering,
+                                std::atomic<int>& done,
+                                std::atomic<int>& wrong) {
+        server.start();
+        client_runtime.start();
+        std::atomic<int> listening{0};
+        for (std::uint16_t index = 0; index < queues; ++index) {
+            server.spawn(index,
+                         serve(&server.shard(index).stack().streams(), server.scheduler(index), index, &listening));
+        }
+        EXPECT_TRUE(eventually([&] { return listening.load(std::memory_order_acquire) == queues; }))
+            << "every shard listens before the first SYN";
+        client_runtime.spawn(0, client(&client_runtime.shard(0).stack().streams(), &steering, &done, &wrong));
+        EXPECT_TRUE(eventually([&] { return done.load() == connections || wrong.load() >= 100; }));
+        client_runtime.stop();
+        server.stop();
+        client_runtime.join();
+        server.join();
+    }
+
 }  // namespace
 
 TEST(TcpSteering, AllConnectionsStayOnTheirShard) {
@@ -151,23 +181,12 @@ TEST(TcpSteering, AllConnectionsStayOnTheirShard) {
           aloe::tcp::TcpConfig{}
     };
     for (std::uint16_t index = 0; index < queues; ++index) {
-        server.shard(index).stack().ip().learn(client_ip, client_mac, aloe::core::Clock::now());
+        ASSERT_EQ(server.shard(index).stack().ip().learn(client_ip, client_mac, aloe::core::Clock::now()),
+                  aloe::net::ArpCache::Taught::Created);
     }
-    client_runtime.shard(0).stack().ip().learn(server_ip, server_mac, aloe::core::Clock::now());
-    server.start();
-    client_runtime.start();
-    std::atomic<int> listening{0};
-    for (std::uint16_t index = 0; index < queues; ++index) {
-        server.spawn(index, serve(&server.shard(index).stack().streams(), server.scheduler(index), index, &listening));
-    }
-    ASSERT_TRUE(eventually([&] { return listening.load(std::memory_order_acquire) == queues; }))
-        << "every shard listens before the first SYN";
-    client_runtime.spawn(0, client(&client_runtime.shard(0).stack().streams(), &server_port.steering(), &done, &wrong));
-    EXPECT_TRUE(eventually([&] { return done.load() == connections || wrong.load() >= 100; }));
-    client_runtime.stop();
-    server.stop();
-    client_runtime.join();
-    server.join();
+    ASSERT_EQ(client_runtime.shard(0).stack().ip().learn(server_ip, server_mac, aloe::core::Clock::now()),
+              aloe::net::ArpCache::Taught::Created);
+    serve_every_connection(server, client_runtime, server_port.steering(), done, wrong);
     EXPECT_EQ(done.load(), connections);
     EXPECT_EQ(wrong.load(), 0) << "every reply came from the queue the hash selects";
     std::uint64_t accepted = 0;
@@ -181,7 +200,50 @@ TEST(TcpSteering, AllConnectionsStayOnTheirShard) {
     EXPECT_EQ(client_runtime.shard(0).stack().tcp().counters().dropped_no_connection, 0U);
 }
 
-TEST(TcpSteering, GatewayKnownOnlyByQueueZero) {
+// The same flows over static stacks, each table naming the other side: ARP frames would land on queue 0 and nothing is
+// forwarded, yet every shard reaches the client from its own table.
+TEST(TcpSteering, AStaticStackOnSeveralQueuesAcceptsOnEveryShard) {
+    aloe::fabric::Fabric fabric;
+    auto& server_port = fabric.add_port({.mac = server_mac, .queues = queues, .pool_size = 256});
+    auto& client_port = fabric.add_port({.mac = client_mac, .queues = 1, .pool_size = 256, .queue_depth = 4096});
+    std::atomic<int> done{0};
+    std::atomic<int> wrong{0};
+    const aloe::runtime::RuntimeConfig config{
+        .shard = {.idle = aloe::runtime::IdlePolicy::Yield, .yield_after = 10}
+    };
+    StaticRuntime server{
+        config,
+        server_port,
+        aloe::net::Ipv4Config{.address = server_ip, .prefix = 24},
+        aloe::tcp::TcpConfig{},
+        aloe::net::StaticNeighboursConfig{.entries = {{.address = client_ip, .mac = client_mac}}}
+    };
+    StaticRuntime client_runtime{
+        config,
+        client_port,
+        aloe::net::Ipv4Config{.address = client_ip, .prefix = 24},
+        aloe::tcp::TcpConfig{},
+        aloe::net::StaticNeighboursConfig{.entries = {{.address = server_ip, .mac = server_mac}}}
+    };
+    serve_every_connection(server, client_runtime, server_port.steering(), done, wrong);
+    EXPECT_EQ(done.load(), connections);
+    EXPECT_EQ(wrong.load(), 0) << "every reply came from the queue the hash selects";
+    std::uint64_t accepted = 0;
+    for (std::uint16_t index = 0; index < queues; ++index) {
+        const auto& counters  = server.shard(index).stack().ip().counters();
+        const auto& tcp       = server.shard(index).stack().tcp().counters();
+        accepted             += tcp.connections_accepted;
+        EXPECT_GT(tcp.connections_accepted, 0U) << "shard " << index;
+        EXPECT_EQ(tcp.dropped_no_route, 0U) << "shard " << index;
+        EXPECT_EQ(counters.arp_requests_sent, 0U) << "shard " << index;
+        EXPECT_EQ(counters.resolutions, 0U) << "shard " << index;
+    }
+    EXPECT_EQ(accepted, connections);
+    EXPECT_EQ(client_runtime.shard(0).stack().ip().counters().arp_requests_sent, 0U);
+    EXPECT_EQ(client_runtime.shard(0).stack().ip().counters().resolutions, 0U);
+}
+
+TEST(TcpSteering, GatewayReplyOnQueueZeroReachesTheShardThatAsked) {
     aloe::fabric::Fabric fabric;
     auto& server_port  = fabric.add_port({.mac = server_mac, .queues = queues, .pool_size = 256});
     auto& gateway_port = fabric.add_port({.mac = gateway_mac, .queues = 1, .pool_size = 128, .queue_depth = 4096});
@@ -250,16 +312,23 @@ TEST(TcpSteering, GatewayKnownOnlyByQueueZero) {
     gateway.join();
     EXPECT_TRUE(connected.load());
     EXPECT_GE(server.shard(queues - 1).stack().tcp().counters().send_unresolved, 1U) << "the first SYN waited for ARP";
-    EXPECT_EQ(server.shard(0).stack().ip().counters().resolutions, 1U) << "queue 0 learned the gateway from the wire";
+    EXPECT_EQ(server.shard(0).stack().ip().counters().resolutions, 1U) << "queue 0 reported the gateway's reply";
     EXPECT_GE(server.counters(queues - 1).inbox_received, 3U)
-        << "shard 3 learned the gateway from shard 0: its spawn, its stop and at least one forward";
+        << "shard 3 heard the reply from shard 0: its spawn, its stop and at least one forward";
+    // Derived again by the design's "Several queues", where queue 0 and every sibling stored the reply: "So a reply is
+    // used only by a shard that asked." A learned MAC moves the generation once, so it reads what each table holds.
+    EXPECT_EQ(server.shard(queues - 1).stack().ip().generation(), 1U) << "the shard that asked resolved the gateway";
+    EXPECT_EQ(server.shard(0).stack().ip().generation(), 0U) << "queue 0, which did not ask, stored nothing";
+    for (std::uint16_t index = 1; index < queues - 1; ++index) {
+        EXPECT_EQ(server.shard(index).stack().ip().generation(), 0U) << "shard " << index << " did not ask";
+    }
 }
 
 TEST(TcpSteering, StopRacesArpForward) {
-    // Shard 0 receives every ARP reply; with four queues it learns them unsolicited and forwards each resolution
-    // to the three siblings while the stop closes them. Every forward is accepted and run by a sibling, rejected
-    // and freed by shard 0, or never allocated and counted: the counters on both sides account for every one,
-    // ASan sees no leak and TSan no race between post_control and the final drain.
+    // Shard 0 receives every ARP reply; with four queues it reports them unsolicited, without storing them, and
+    // forwards each resolution to the three siblings while the stop closes them. Every forward is accepted and run by a
+    // sibling, rejected and freed by shard 0, or never allocated and counted: the counters on both sides account for
+    // every one, ASan sees no leak and TSan no race between post_control and the final drain.
     std::uint64_t attempted      = 0;
     std::uint64_t accepted       = 0;
     std::uint64_t total_rejected = 0;
