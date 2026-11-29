@@ -123,6 +123,10 @@ namespace aloe::tcp::detail {
         void connected(ControlBlock& block) noexcept {
             assert(block.state == State::SynSent && "only a SYN of ours is answered");
             establish(block);
+            // The SYN's byte, as Linux's `tcp_rcv_synsent_state_process` counts it through `tcp_ack`: an ACK of the
+            // ISS, the peer's data sent before it saw our handshake ACK, is then old rather than too old, and
+            // delivered.
+            block.send.count_acked(1);
             ++context_.counters.connections_opened;
             raise(block, stream::Event::Connected);
         }
@@ -300,12 +304,10 @@ namespace aloe::tcp::detail {
         /**
          * Established: the FIN's node set aside, the policy's first window taken from the negotiated MSS, and the sum
          * of SND.UNA's advances zeroed. Both opens come here after the handshake's own ACK moved SND.UNA
-         * (`AckProcessor::handshake_acknowledged`), so the SYN's number is not in the sum and, until the peer
-         * acknowledges data, every ACK below SND.UNA is too old (`SendSequence::ack_floor`). That is Linux's passive
+         * (`AckProcessor::handshake_acknowledged`), so the SYN's number is not in the sum: that is Linux's passive
          * open, whose child `tcp_create_openreq_child` builds with SND.UNA already past the SYN-ACK and `bytes_acked`
-         * at zero. Where this departs from Linux: its active open counts the SYN, since `tcp_rcv_synsent_state_process`
-         * takes the SYN-ACK through `tcp_ack` and `tcp_snd_una_update`, and so takes an ACK of the ISS as old rather
-         * than too old.
+         * at zero, so until the peer acknowledges data every ACK below SND.UNA is too old (`SendSequence::ack_floor`).
+         * The active open then counts the SYN (`connected`).
          */
         void establish(ControlBlock& block) noexcept {
             block.state = State::Established;

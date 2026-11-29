@@ -160,7 +160,8 @@ The TCP suite needs DPDK's tap driver, which every Aloe build links, and root. I
 the kernel at 10.78.0.1/24 and Aloe at 10.78.0.2/24, and gives the kernel end its address itself, as
 `ip addr add 10.78.0.1/24 dev aloe-tcp` and `ip link set aloe-tcp up` would. Aloe's IP brick is a learning one,
 since the tap's MAC is new on every run, and the fixture resolves the kernel's address once before any case connects, as
-a deployment that learns resolves a peer it knows: a learning brick takes no MAC from the kernel's own request. Port
+a deployment that learns resolves a peer it knows: a learning brick takes the kernel's MAC from the kernel's own request
+only as a provisional entry it confirms with a request of its own. Port
 7007 carries an echo in four scenarios: a kernel client against the brick and against the runtime, and the brick and the
 runtime as clients of a kernel listener. `TcpTapLoss` repeats the four with 50 000 bytes under loss in both directions:
 `tc qdisc replace dev aloe-tcp root netem loss 5%` makes the kernel lose 5% of what it sends the stack, and skips the

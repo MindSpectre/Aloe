@@ -37,7 +37,8 @@ namespace aloe::net {
      * configuration resolve with no frame, nothing else does, a next hop outside them is `NoRoute`, a template never
      * goes stale, and the brick has none of the learning members. With `LearnedNeighbours` `send` fails `Unresolved`
      * while a request is out or the learned table is full, `resolved` reports what frames taught the entries the table
-     * holds, `learn` and `resolve` seed the cache, and no frame creates an entry; on a multi-queue device
+     * holds, `learn` and `resolve` seed the cache, and no frame creates an entry but a provisional one for a host on
+     * the subnet that asked for our address, which the brick's own lookups may displace; on a multi-queue device
      * `LearnedNeighboursConfig::report_unsolicited_replies` also reports, without storing, a reply to us about an
      * address the table does not hold, and `apply_resolution` takes what a sibling shard reported as a frame's mapping,
      * used only by a shard that asked. Every member runs on the owning thread. Nothing here is synchronised, blocks,

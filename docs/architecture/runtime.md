@@ -114,13 +114,14 @@ per packet.
 - **`aloe::runtime::TcpStack<Device, CongestionControl = tcp::NewReno, NeighboursT = net::Neighbours>`** -- the IP
   brick, the TCP brick and the stream owner composed for one shard, with the tick glue; it models `IsStack` with both
   hooks. It is constructed by the shard from the context, the queue, a `net::Ipv4Config`, a `tcp::TcpConfig` and the
-  neighbour policy's configuration, `NeighboursT::Config` (when left out, an empty table or the learned table's
-  defaults), and names its parts `Ip` (`net::Ipv4<Device, NeighboursT>`), `Tcp` (`tcp::Stack<Ip, CongestionControl>`),
-  `StreamsType` (`Streams<Tcp>`) and `StreamType` (`Stream<Tcp>`); `ip()`, `tcp()` and `streams()` reach them. Its
-  constructor passes on what either brick's refuses with `std::invalid_argument`, the IP brick's configuration or the
-  TCP brick's IP brick that can resolve no neighbour, a static one with an empty table, so `Runtime`'s constructor
-  throws it before any thread starts. The congestion control passes through to the TCP brick unchanged:
-  `TcpStack<Device, tcp::NoCongestionControl>` runs every shard without one
+  neighbour policy's configuration, `NeighboursT::Config`, which a learning stack may leave out for the learned table's
+  defaults and a static stack must name: without it the constructor does not compile, since an empty table is one the
+  TCP brick refuses. It names its parts `Ip` (`net::Ipv4<Device, NeighboursT>`), `Tcp`
+  (`tcp::Stack<Ip, CongestionControl>`), `StreamsType` (`Streams<Tcp>`) and `StreamType` (`Stream<Tcp>`); `ip()`,
+  `tcp()` and `streams()` reach them. Its constructor passes on what either brick's refuses with
+  `std::invalid_argument`, the IP brick's configuration or the TCP brick's IP brick that can resolve no neighbour, a
+  static one with an empty table, so `Runtime`'s constructor throws it before any thread starts. The congestion control
+  passes through to the TCP brick unchanged: `TcpStack<Device, tcp::NoCongestionControl>` runs every shard without one
   (see the [TCP page](tcp.md#congestion-control)). The members are declared IP, TCP, Streams, so they are destroyed in
   the reverse order.
   **Over a learning brick** (`net::LearnedNeighbours`) it registers the ARP sink in its constructor and its destructor

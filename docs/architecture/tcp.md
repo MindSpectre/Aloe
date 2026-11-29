@@ -389,7 +389,7 @@ and in the loss state; and `recoveries` counts the episodes entered by either de
 |             | `dropped_unexpected`         | Valid segments the state does not admit: a stray answer in `SynSent`, a bad ACK in `SynReceived`, an ACK of unsent data, no ACK flag, data after the peer's FIN or past one remembered.                     |
 |             | `dropped_duplicate`          | Data entirely before `rcv_nxt`, or above a gap where held data covers every byte.                                                                                                                           |
 |             | `dropped_out_of_order`       | Data above a gap with no room for it: at the cap or with the pool empty, and above every segment held out of order.                                                                                         |
-|             | `dropped_out_of_window`      | Segments outside the window, and data at `rcv_nxt` with no room for it, whose ACK was read first.                                                                                                           |
+|             | `dropped_out_of_window`      | Segments outside the window, and data at `rcv_nxt` at a zero window, whose ACK was read first.                                                                                                              |
 |             | `dropped_no_slot`            | Data for a connection already holding `receive_segments` packets.                                                                                                                                           |
 |             | `dropped_no_node`            | Data when the shard's `receive_pool` is empty, and SYNs to a listener when `send_pool` has no node for the SYN-ACK.                                                                                         |
 |             | `dropped_table_full`         | SYNs to a listener with no free connection slot.                                                                                                                                                            |
@@ -728,10 +728,10 @@ once per open. The key is per stack, so per shard: a flow lands on one shard whi
 **The first checks of a segment, in Linux's order.** A segment on a synchronized connection meets its checks in the
 order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 5961's, and each may end it.
 
-0. In `SynReceived` only, an ACK that does not acknowledge the SYN-ACK, on any segment but a RST, is answered with
-   `<SEQ=SEG.ACK><CTL=RST>` (RFC 9293 3.5.2) and dropped as `dropped_unexpected`. The half-open connection stays as it
-   was and its SYN-ACK's timer runs on, as Linux's `tcp_check_req` hands such a segment back to the listener before it
-   checks the window.
+0. In `SynReceived` only, an ACK that does not acknowledge the SYN-ACK is dropped as `dropped_unexpected` and, on any
+   segment but a RST, answered with `<SEQ=SEG.ACK><CTL=RST>` (RFC 9293 3.5.2); a RST with such an ACK goes in silence.
+   The half-open connection stays as it was and its SYN-ACK's timer runs on, as Linux's `tcp_check_req` hands such a
+   segment back to the listener before it checks the window, and the listener discards a RST.
 1. PAWS, as the note above says.
 2. The sequence check against RCV.NXT and the offered edge, with four outcomes. *Refused*: entirely before RCV.NXT,
    starting past the edge, or above a gap with payload that ends past the edge. A RST here is dropped in silence,
@@ -739,16 +739,19 @@ order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 596
    again draws the SYN-ACK again and any other SYN an ACK, both through the limiter. Anything else is counted and
    answered with an ACK that restates the edge. *In order*, which also takes an empty segment exactly at the edge,
    where a peer that filled the window above a hole sends its ACKs and its RST from, and a bare FIN at RCV.NXT while
-   the window is zero, which a stalled reader then learns of from `PeerClosed`. *Above a gap*. *No room*: the
-   segment's first new byte is at RCV.NXT, after the old prefix is trimmed, and its payload ends past the edge, at a
-   zero window any payload; it goes on like an in-order segment and its payload is refused at the payload's check
-   below. A FIN's own number is never held against the edge, since it takes no slot, so a FIN may also stand one past
-   it.
+   the window is zero, which a stalled reader then learns of from `PeerClosed`; a segment at RCV.NXT whose payload
+   ends past the edge is in order too, its payload cut at the edge with the FIN behind it, and what the window covers is
+   taken and acknowledged at once. *Above a gap*. *No room*: the segment's first new byte is at RCV.NXT, after the old
+   prefix is trimmed, and the window is zero; it goes on like an in-order segment and its payload is refused at the
+   payload's check below. A FIN's own number is never held against the edge, since it takes no slot, so a FIN may also
+   stand one past it.
 3. RST. A RST resets the connection at RCV.NXT; at RCV.NXT - 1 in `CloseWait`, `Closing` or `LastAck`, whatever the
    sequence check said, since macOS sends its RST with the number of the FIN before it; and, on a connection that uses
    SACK, at the end of the highest range held above a gap, a remembered FIN's number included, which is where a peer
    whose segments below that range were lost resets from, its SND.NXT. Any other RST that passed the sequence check is
-   counted in `dropped_reset_challenged` and challenged. In `SynReceived` a reset frees the half-open slot in silence.
+   counted in `dropped_reset_challenged` and challenged. In `SynReceived` any RST that passed the sequence check resets,
+   as Linux's `tcp_check_req` takes every in-window RST to `embryonic_reset`, so a stray one does not hold the slot
+   through the SYN-ACK's retries; a reset there frees the half-open slot in silence, counted in `handshakes_failed`.
 4. SYN. Past `SynReceived` a SYN is counted in `dropped_syn_challenged` and challenged, wherever its sequence number
    lies and whether or not it passed PAWS: a SYN never ends a synchronized connection. In `SynReceived` a SYN at a new
    number ends the half-open connection, answered with RFC 793's reset for a segment with no connection and counted in
@@ -758,14 +761,15 @@ order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 596
    was never sent, is counted in `dropped_unexpected`, and one below `SND.UNA - min(max_wnd, bytes_acked)` in
    `dropped_old_ack` (RFC 5961 5.2, in the form of Linux's `tcp_ack`); either drops the whole segment, payload and FIN
    included, and is challenged. `max_wnd` is the largest window the peer offered, and `bytes_acked` the sum of
-   SND.UNA's advances since `Established`, where it is set to zero, so until the peer has acknowledged something every
-   ACK below SND.UNA is too old, the SYN's own number included. The bound is read only for an ACK below SND.UNA. A
+   SND.UNA's advances since `Established`, where it is set to zero on a passive open, so there until the peer has
+   acknowledged something every ACK below SND.UNA is too old. An active open counts the SYN's byte, as Linux's
+   `tcp_rcv_synsent_state_process` does, so the peer's data that acknowledges only the ISS, sent before it saw our
+   handshake ACK, is old rather than too old and taken. The bound is read only for an ACK below SND.UNA. A
    forged data or FIN segment is therefore refused unless its acknowledgement also falls in that range, and a segment
    above a gap is held only once its ACK passed, so the end of what is held, where a RST resets, is never set by one
    whose ACK failed. Anything else goes on to the acknowledgement's steps (see "Loss recovery" below).
-6. Payload. A *no room* segment, its ACK read, has its payload refused whole, as Linux trims no segment to the window
-   either: counted in `dropped_out_of_window` and answered at once with the edge restated. A FIN behind it is not
-   taken.
+6. Payload. A *no room* segment, at a zero window, its ACK read, has its payload refused: counted in
+   `dropped_out_of_window` and answered at once with the edge restated. A FIN behind it is not taken.
 7. FIN.
 
 **The challenge ACK and the limiter.** A challenge is the connection's pure ACK with the edge restated: SND.NXT,
@@ -1483,10 +1487,6 @@ Where an RFC leaves the choice and Aloe does not do what Linux does:
   acceptable ACK between them, a choice made when the brick was hardened (RFC 9293's MUST-37 asks only that the
   connection stay open while the peer answers); Linux bounds them by time, 240 seconds since the last ACK it accepted
   and since the resends began (`tcp_rtx_probe0_timed_out`).
-- **The sum of SND.UNA's advances, which bounds an old ACK, leaves out the SYN on both opens**, a choice made when the
-  brick was hardened and found while building it: right after an active open an ACK of the initial sequence number is
-  too old, dropped and challenged, where Linux, whose processing of the SYN-ACK counts the SYN in `bytes_acked`
-  (`tcp_rcv_synsent_state_process`, `tcp_snd_una_update`), takes it as old. On a passive open the two agree.
 - **The RST position at the end of what is held reads the highest range held**, a choice made when the brick was
   hardened: Linux reads the up-to-four blocks it is reporting (`tcp_validate_incoming`), so with more than four ranges
   held the two can differ. A peer resets from its SND.NXT, which is the end of the highest range held whether or not
@@ -1516,6 +1516,9 @@ Where an RFC is definite and Linux differs, Aloe follows the RFC:
   such a segment whole, its acknowledgement with it, unless its receive queue is empty (`tcp_sequence`), so a peer that
   sends into a closed window while it acknowledges what it got leaves Linux's retransmission timer to fire for segments
   it has.
+- **Payload at RCV.NXT that runs past the edge is cut there and the rest taken** (RFC 9293 3.10.7.4: "the part of the
+  segment that lies outside the window" is trimmed off), with the FIN behind it, and acknowledged at once; Linux queues
+  such a segment whole when its memory allows, and Aloe's slots and its creeping edge make the cut the safer answer.
 - **A RST below RCV.NXT is dropped in silence** (RFC 5961 3.2), a choice made when the brick was hardened; Linux, whose
   left edge is the last ACK it sent (`rcv_wup`), challenges one between that and RCV.NXT.
 - **A pure ACK below RCV.NXT that fails PAWS is answered, through the limiter** (RFC 7323 5.3: send an acknowledgement
@@ -1544,6 +1547,9 @@ Where Aloe follows Linux against the letter of RFC 5961 and RFC 9293, each a cho
   example): one stamp shared by every limited answer, and 500 ms (`__tcp_oow_rate_limited`, `tcp_invalid_ratelimit`).
 - **An empty segment exactly at the offered edge is acceptable** (RFC 9293 3.10.7.4, whose test stops below it): a peer
   that filled the window above a hole sends its ACKs and its RST from there (`tcp_sequence`).
+- **In `SynReceived` any RST in the window resets** (RFC 5961 3.2, which asks for the exact position in every state but
+  SYN-SENT): a stray RST would otherwise hold the half-open slot through the SYN-ACK's retries (`tcp_check_req`,
+  `embryonic_reset`); one whose ACK is not of the SYN-ACK is dropped in silence, as Linux's listener drops it.
 - **A FIN's number is not held against the offered edge** (RFC 9293 3.10.7.4, which holds every number against the
   window and accepts nothing that occupies sequence space at a zero window): a FIN may stand one past the edge, and a
   bare FIN at RCV.NXT is taken at a zero window, for stacks that resend one forever there (`tcp_sequence`,

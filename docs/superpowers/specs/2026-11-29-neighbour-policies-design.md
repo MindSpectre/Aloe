@@ -27,6 +27,17 @@ The branch (4876682 to 8f5418c) differs from the text below in these places; thi
 - **The whole-branch review and its fix wave ran before the four-preset gates**, so the gates certify the final
   head: `debug`, `asan`, `tsan` and `gcc-debug` from a clean build, each with the 776 script runs.
 
+## Amended on 2026-11-30
+
+From the review of pull request #45, in the round of fixes committed after this design's branch.
+
+- **`runtime::TcpStack` over a static brick takes its table.** The constructor without the policy's configuration
+  exists only over a learning brick, so a static stack built from four arguments does not compile, where the text
+  below gives it an empty table that `tcp::Stack` then refuses at run time. An empty table that is named is still
+  refused at construction.
+- **What a frame may teach a learned table changed**: a request for our address from another host on the subnet
+  creates a provisional entry. `2026-11-28-hardening-design.md` carries it in its own section of this date.
+
 ## Why
 
 The hardening gave the IP brick two ways of knowing a neighbour and put both in the same objects. `ArpCache` holds

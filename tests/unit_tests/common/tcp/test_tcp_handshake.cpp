@@ -473,24 +473,21 @@ TEST_P(TcpHandshake, ASynOutsideTheWindowInSynReceivedIsAnsweredThroughTheLimit)
     EXPECT_EQ(tcp_->counters().handshakes_failed, 0U);
 }
 
-TEST_P(TcpHandshake, ARstInSynReceivedResetsOnlyAtRcvNxt) {
+TEST_P(TcpHandshake, ARstInSynReceivedResetsAnywhereInTheWindow) {
     ASSERT_TRUE(tcp_->listen(aloe::testing::tcp_listen_port).has_value());
     receive(peer_.syn());
     const auto syn_ack = collect();
     ASSERT_EQ(syn_ack.size(), 1U);
     const TcpSequence irs        = peer_.iss();
     const TcpSequence acceptable = syn_ack[0].tcp->sequence + 1U;
-    receive(peer_.segment(TcpFlags{TcpFlag::Rst, TcpFlag::Ack}, {}, irs + 2U, acceptable));
-    const auto frames = collect();
-    ASSERT_EQ(frames.size(), 1U) << "challenged";
-    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
-    EXPECT_EQ(frames[0].tcp->sequence, acceptable);
-    EXPECT_EQ(frames[0].tcp->acknowledgement, irs + 1U);
-    EXPECT_EQ(tcp_->counters().dropped_reset_challenged, 1U);
+    // Outside the window: dropped in silence, and the half-open slot stays.
+    receive(peer_.segment(TcpFlags{TcpFlag::Rst, TcpFlag::Ack}, {}, irs, acceptable));
+    EXPECT_TRUE(collect().empty()) << "a RST outside the window goes in silence";
     EXPECT_EQ(tcp_->table_size(), 1U) << "the half-open slot stays";
-    EXPECT_EQ(tcp_->connection(0).state(), aloe::tcp::State::SynReceived);
-    receive(peer_.segment(TcpFlags{TcpFlag::Rst, TcpFlag::Ack}, {}, irs + 1U, acceptable));
-    EXPECT_TRUE(collect().empty()) << "freed in silence";
+    // Inside the window but not at RCV.NXT: the half-open connection ends, as Linux's tcp_check_req ends it.
+    receive(peer_.segment(TcpFlags{TcpFlag::Rst, TcpFlag::Ack}, {}, irs + 2U, acceptable));
+    EXPECT_TRUE(collect().empty()) << "freed in silence, no challenge";
+    EXPECT_EQ(tcp_->counters().dropped_reset_challenged, 0U);
     EXPECT_EQ(tcp_->counters().handshakes_failed, 1U);
     EXPECT_EQ(tcp_->counters().connections_reset, 0U);
     EXPECT_EQ(tcp_->table_size(), 0U);
@@ -567,24 +564,20 @@ TEST_P(TcpHandshake, ASynWithABadAckAtTheFirstSynsNumberInSynReceivedIsReset) {
     EXPECT_FALSE(poll().has_value()) << "no handshake completed";
 }
 
-TEST_P(TcpHandshake, ARstWithABadAckInSynReceivedIsChallengedAndNotReset) {
+TEST_P(TcpHandshake, ARstWithABadAckInSynReceivedIsDroppedInSilence) {
     ASSERT_TRUE(tcp_->listen(aloe::testing::tcp_listen_port).has_value());
     receive(peer_.syn());
     const auto syn_ack = collect();
     ASSERT_EQ(syn_ack.size(), 1U);
     const TcpSequence iss = syn_ack[0].tcp->sequence;
     const TcpSequence irs = peer_.iss();
-    // A RST is exempt from the check of the ACK: one inside the window at no exact position is challenged.
+    // Inside the window, but its ACK is not of the SYN-ACK: Linux hands it to the listener, which discards a RST.
     receive(peer_.segment(TcpFlags{TcpFlag::Rst, TcpFlag::Ack}, {}, irs + 2U, iss + 2U));
-    const auto frames = collect();
-    ASSERT_EQ(frames.size(), 1U) << "challenged";
-    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack}) << "no RST";
-    EXPECT_EQ(frames[0].tcp->sequence, iss + 1U);
-    EXPECT_EQ(frames[0].tcp->acknowledgement, irs + 1U);
-    EXPECT_EQ(tcp_->counters().dropped_reset_challenged, 1U);
-    EXPECT_EQ(tcp_->counters().challenge_acks_sent, 1U);
-    EXPECT_EQ(tcp_->counters().dropped_unexpected, 0U);
+    EXPECT_TRUE(collect().empty()) << "no answer: neither a RST nor a challenge";
+    EXPECT_EQ(tcp_->counters().dropped_unexpected, 1U);
+    EXPECT_EQ(tcp_->counters().dropped_reset_challenged, 0U);
     EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+    EXPECT_EQ(tcp_->counters().handshakes_failed, 0U);
     EXPECT_EQ(tcp_->table_size(), 1U) << "the half-open slot stays";
     EXPECT_EQ(tcp_->connection(0).state(), aloe::tcp::State::SynReceived);
 }

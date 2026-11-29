@@ -161,11 +161,11 @@ namespace aloe::tcp::detail {
                        ///< a SYN as `answer_syn` says; or a RST one back after the peer's FIN, which reset the
                        ///< connection.
             InOrder,   ///< At RCV.NXT, trimmed to it, with its payload inside the window and a FIN at most one past
-                       ///< the edge; or occupying no sequence space from RCV.NXT to the offered edge, the edge itself
-                       ///< included.
+                       ///< the edge, or cut at the edge when its payload ran past it (`Segment::cut_at_edge`); or
+                       ///< occupying no sequence space from RCV.NXT to the offered edge, the edge itself included.
             AboveGap,  ///< Payload or a FIN above RCV.NXT, inside the window.
-            NoRoom,    ///< At RCV.NXT, with payload the window does not cover: its RST, SYN and ACK are processed and
-                       ///< its payload refused.
+            NoRoom,    ///< At RCV.NXT with payload at a zero window: its RST, SYN and ACK are processed and its
+                       ///< payload refused.
         };
 
         /// What the receive path parsed from one datagram.
@@ -180,6 +180,8 @@ namespace aloe::tcp::detail {
             std::optional<std::uint8_t> window_scale{};  ///< From the options of a SYN, as written.
             bool sack_permitted = false;                 ///< From the options of a SYN.
             std::span<const std::byte> sack{};  ///< The SACK option's blocks, eight bytes each; empty without one.
+            /// The sequence check cut the payload at the offered edge, and the FIN behind it: answered at once.
+            bool cut_at_edge = false;
 
             /// Sequence space the segment occupies: payload, SYN and FIN.
             [[nodiscard]] std::uint32_t length() const noexcept {
@@ -354,11 +356,15 @@ namespace aloe::tcp::detail {
             // at the first SYN's number included: RFC 9293 3.5.2's reset for a non-synchronized state,
             // `<SEQ=SEG.ACK><CTL=RST>`, and the connection stays as it was, its SYN-ACK's timer running on. Before PAWS
             // and the sequence check, as Linux's tcp_check_req hands such a segment back to the listener, which resets
-            // it, before it checks the window. Not limited, as no RST is. A RST is exempt: step 3 judges it.
-            if (block.state == State::SynReceived && !rst && segment.header.flags.has(wire::TcpFlag::Ack) &&
+            // it, before it checks the window. Not limited, as no RST is. A RST with such an ACK is dropped in silence,
+            // as the listener Linux hands it to discards every RST; one with no ACK, or the right one, goes on to step
+            // 3, which ends the half-open connection when it passed the sequence check.
+            if (block.state == State::SynReceived && segment.header.flags.has(wire::TcpFlag::Ack) &&
                 segment.header.acknowledgement != block.send.nxt) {
                 ++context_.counters.dropped_unexpected;
-                transmitter_.reply_reset(datagram.source, segment.header, segment.length());
+                if (!rst) {
+                    transmitter_.reply_reset(datagram.source, segment.header, segment.length());
+                }
                 return;
             }
 
@@ -394,9 +400,12 @@ namespace aloe::tcp::detail {
 
             // 3. RST (RFC 5961 3.2): it resets only at one of the exact positions, read from SEG.SEQ as it arrived,
             // before any trim (`resets_at`); any other RST that passed the sequence check is dropped and challenged.
-            // Before TS.Recent moves, as Linux's tcp_validate_incoming discards it before tcp_replace_ts_recent.
+            // Before TS.Recent moves, as Linux's tcp_validate_incoming discards it before tcp_replace_ts_recent. In
+            // SynReceived any RST that passed the check ends the half-open connection, as Linux's tcp_check_req takes
+            // every in-window RST to `embryonic_reset`, so a stray one does not hold the slot through the SYN-ACK's
+            // retries: freed in silence and counted in `handshakes_failed`, as step 4 frees it for a SYN.
             if (rst) {
-                if (resets_at(block, arrived)) {
+                if (block.state == State::SynReceived || resets_at(block, arrived)) {
                     lifecycle_.peer_reset(block);
                     return;
                 }
@@ -441,11 +450,12 @@ namespace aloe::tcp::detail {
                 return;
             }
 
-            // 6. Payload. A segment with no room has had its ACK read, and its payload is refused here, counted as out
-            // of the window and answered at once with the edge restated: it carries data, so never through the limiter
-            // (`answer_refused`). The FIN behind it is not taken.
+            // 6. Payload. A segment with no room, at a zero window, has had its ACK read, and its payload is refused
+            // here, counted as out of the window and answered at once with the edge restated: it carries data, so never
+            // through the limiter (`answer_refused`). The FIN behind it is not taken.
             if (sequenced == Sequenced::NoRoom) {
-                assert(segment.payload_length > 0 && "only payload past the edge leaves a segment at RCV.NXT no room");
+                assert(segment.payload_length > 0 &&
+                       "only payload at a zero window leaves a segment at RCV.NXT no room");
                 ++context_.counters.dropped_out_of_window;
                 answer_refused(block, segment);
                 return;
@@ -478,10 +488,12 @@ namespace aloe::tcp::detail {
          * One that overlaps RCV.NXT loses its old prefix, a SYN with it, and reports the prefix's payload as a
          * duplicate; a RST or a SYN reports nothing, since neither reaches the payload step. One whose payload or FIN
          * starts above RCV.NXT inside the window is above a gap; a segment that occupies no sequence space never is.
-         * One that starts at RCV.NXT, trimmed or not, is in order unless its payload ends past the edge, so a bare FIN
-         * is in order at any window, for stacks that resend one forever at a zero window: then it has no room, the
-         * window being zero or too small for it, and it goes on through the RST, SYN and ACK steps before its payload
-         * is refused, its ACK read as RFC 9293 asks ("special allowance should be made to accept valid ACKs, URGs, and
+         * One that starts at RCV.NXT, trimmed or not, is in order, a bare FIN at any window, for stacks that resend
+         * one forever at a zero window. Its payload past the edge is cut there, with the FIN behind it, and what the
+         * window covers is taken (RFC 9293 3.10.7.4: "the part of the segment that lies outside the window" is trimmed
+         * off), so a segment that straddles an edge the rounding of the scaled field moved costs the peer only its
+         * tail. At a zero window it has no room: it goes on through the RST, SYN and ACK steps before its payload is
+         * refused, its ACK read as RFC 9293 asks ("special allowance should be made to accept valid ACKs, URGs, and
          * RSTs").
          */
         [[nodiscard]] Sequenced accept_sequence(ControlBlock& block, Segment& segment) noexcept {
@@ -553,11 +565,26 @@ namespace aloe::tcp::detail {
                 segment.payload_length = static_cast<std::uint16_t>(segment.payload_length - trim);
                 header.sequence        = next;
             }
-            // Payload past the edge, at a zero window any payload, has no room, and the segment's ACK is still read, as
-            // RFC 9293 3.10.7.4 asks, where Linux's `tcp_sequence` drops it whole unless its receive queue is empty. A
-            // bare FIN is in order at any window, as Linux's `tcp_data_queue` takes it, where RFC 9293's table refuses
-            // it at a zero window.
-            return data_end.after(edge) ? Sequenced::NoRoom : Sequenced::InOrder;
+            // A bare FIN is in order at any window, as Linux's `tcp_data_queue` takes it, where RFC 9293's table
+            // refuses it at a zero window.
+            if (!data_end.after(edge)) {
+                return Sequenced::InOrder;
+            }
+            // At a zero window any payload has no room, and the segment's ACK is still read, as RFC 9293 3.10.7.4
+            // asks, where Linux's `tcp_sequence` drops it whole unless its receive queue is empty.
+            // A SYN still on the header counts in `data_end`, so payload that only meets the edge can reach here: no
+            // cut for it, since step 4 ends every such segment before its payload is looked at.
+            if (window == 0 || header.flags.has(wire::TcpFlag::Syn)) {
+                return Sequenced::NoRoom;
+            }
+            // Payload past the edge is cut there, with the FIN behind it, whose number the cut no longer reaches. The
+            // payload runs past the edge, so the window, which is what is left of it, is below the payload's length.
+            assert(header.sequence == next && window < segment.payload_length);
+            segment.payload_length = static_cast<std::uint16_t>(window);
+            header.flags           = wire::TcpFlags::from_raw(
+                static_cast<std::uint8_t>(header.flags.raw() & ~std::to_underlying(wire::TcpFlag::Fin)));
+            segment.cut_at_edge = true;
+            return Sequenced::InOrder;
         }
 
         /**
@@ -646,9 +673,9 @@ namespace aloe::tcp::detail {
             }
             lifecycle_.raise(block, stream::Event::Readable);
             // A full-sized segment is the connection's `mss()`: the peer's MSS or ours, less the timestamp option.
-            acknowledge(block,
-                        block.ack_policy.on_data(
-                            segment.payload_length, block.mss(), block.receive.next(), false, context_.delay_acks));
+            const AckPolicy::Ack ack = block.ack_policy.on_data(
+                segment.payload_length, block.mss(), block.receive.next(), false, context_.delay_acks);
+            acknowledge(block, segment.cut_at_edge ? AckPolicy::Ack::Now : ack);  // the peer resends the tail sooner
             return true;
         }
 
@@ -705,7 +732,7 @@ namespace aloe::tcp::detail {
                 }
                 return true;
             }
-            acknowledge(block, ack);
+            acknowledge(block, segment.cut_at_edge ? AckPolicy::Ack::Now : ack);  // the peer resends the tail sooner
             return true;
         }
 

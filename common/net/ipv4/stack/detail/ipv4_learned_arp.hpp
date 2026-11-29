@@ -16,6 +16,7 @@
 #include <arp_cache.hpp>
 #include <arp_resolution.hpp>
 #include <detail/ipv4_arp_frames.hpp>
+#include <detail/ipv4_routing.hpp>
 #include <detail/ipv4_transmit.hpp>
 #include <ipv4_config.hpp>
 #include <ipv4_counters.hpp>
@@ -29,10 +30,11 @@ namespace aloe::net::detail {
      *
      * Private to the brick, as ARP is to a socket. It reaches the queue alone: a request or a reply leaves through
      * `transmit_built`, and the brick's other parts ask it for a MAC or hand it an ARP frame. A frame updates an entry
-     * the table holds and creates none (`ArpCache::update`): only a lookup and the program's seed create one; a request
-     * for our address is answered in every case. With `report_unsolicited_replies` a reply to us about an address the
-     * table does not hold is reported and not stored, for a sibling shard that asked; a resolution a sibling reported
-     * is applied as a frame's mapping is.
+     * the table holds and creates none (`ArpCache::update`), except a request for our address from a host on our
+     * subnet, which creates a provisional entry (`ArpCache::admit`) that the brick's own lookups may displace; a lookup
+     * and the program's seed create one too, and a request for our address is answered in every case. With
+     * `report_unsolicited_replies` a reply to us about an address the table does not hold is reported and not stored,
+     * for a sibling shard that asked; a resolution a sibling reported is applied as a frame's mapping is.
      */
     template <device::IsDevice Device>
     class LearnedArp {
@@ -82,12 +84,14 @@ namespace aloe::net::detail {
                     }
                     return;
                 }
-                // A request for our address updates an entry we hold and creates none: where this departs from RFC 826,
-                // whose merge adds the sender when we are the target, and from Linux, whose `arp_process` creates the
-                // entry at once (`neigh_event_ns`). A frame that can create an entry can fill the table. A probe (RFC
-                // 5227) is still answered, but teaches nothing.
+                // A request for our address from a host on our subnet adds the sender, as RFC 826's merge does when we
+                // are the target and Linux's `arp_process` does (`neigh_event_ns`, NUD_STALE), so the answer to what it
+                // sends next, a SYN-ACK, needs no ARP exchange of ours. The entry is provisional (`ArpCache::admit`):
+                // a new address of the brick's own may take its slot at a full table until our request confirms it, so
+                // such frames cannot fill the table; a host off the subnet, which we never reach directly, adds
+                // nothing, nor does a probe (RFC 5227), whose sender is zero.
                 if (plausible) {
-                    update_sender(*arp, now);
+                    admit_sender(*arp, now);
                 }
                 answer_arp_request(queue_, packet, *arp, config_.address, counters_);
                 return;
@@ -208,6 +212,21 @@ namespace aloe::net::detail {
          */
         void update_sender(const wire::ArpPacket& arp, const core::TimePoint now) noexcept {
             if (cache_.update(arp.sender_ip, arp.sender_mac, now) == ArpCache::Taught::Updated) {
+                report(arp.sender_ip, arp.sender_mac);
+            }
+        }
+
+        /// The sender of a request for our address: added provisionally when it is another host on our subnet
+        /// (`ArpCache::admit`), else taken as any frame's mapping (`update_sender`). A mapping stored is reported.
+        void admit_sender(const wire::ArpPacket& arp, const core::TimePoint now) noexcept {
+            const wire::Ipv4Subnet subnet{config_.address, config_.prefix};
+            if (!subnet.contains(arp.sender_ip) || !is_unicast_host(arp.sender_ip, subnet) ||
+                arp.sender_ip == config_.address) {
+                update_sender(arp, now);
+                return;
+            }
+            const ArpCache::Taught taught = cache_.admit(arp.sender_ip, arp.sender_mac, now);
+            if (taught == ArpCache::Taught::Updated || taught == ArpCache::Taught::Created) {
                 report(arp.sender_ip, arp.sender_mac);
             }
         }

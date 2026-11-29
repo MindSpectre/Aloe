@@ -1,0 +1,13 @@
+// A RST inside the window ends a half-open connection wherever it lies, not only at RCV.NXT: the slot is freed in
+// silence, with no challenge, so a stray RST does not hold it through the SYN-ACK's retries. The handshake's ACK that
+// follows finds no connection and draws a RST at its acknowledgement number. Linux does the same: tcp_check_req takes
+// every in-window RST to embryonic_reset, and the listener resets the ACK.
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>
++0 < R. 101:101(0) ack 1 win 65535
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>
++0 > R 1:1(0) win 0

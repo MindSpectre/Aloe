@@ -74,7 +74,8 @@ here names the asynchronous model, logs, or reads a clock.
 - **`aloe::net::ArpCache`** -- the learning brick's per-shard table of IPv4 address to MAC: a fixed open-addressing
   table of learned entries, aged lazily against the stamp the caller passes: reachable, then stale with a background
   refresh, then expired. `lookup` creates an entry for an absent address, `update` takes a frame's mapping and
-  creates none, and `seed` takes the program's; `confirmed(address)` is a reachable entry's confirmation stamp, and
+  creates none, `admit` takes a request for our address and creates a provisional entry, and `seed` takes the
+  program's; `confirmed(address)` is a reachable entry's confirmation stamp, and
   `generation()` counts the changes to entries' MACs. A static brick has none.
 - **`aloe::net::Ipv4Counters`** -- what happened, one counter per drop reason and per send error, among them
   `dropped_arp_static_conflict`, an ARP frame that contradicted a static brick's entry, and `arp_table_full`, a lookup
@@ -297,14 +298,17 @@ The operating rule: a static entry does not follow a MAC that changes, so it is 
    request the brick itself has outstanding for that address, the incomplete entry's or a stale entry's refresh: a
    frame nobody asked for never extends a life. A request stays outstanding until a frame about its address comes,
    however late, so an entry whose own refresh request went unanswered can be confirmed by a later frame, once per such
-   request. A frame about an address the table does not hold changes nothing and creates no entry. Only the brick's own
-   lookup, which a send, a `prebuild` or a `resolve` makes, and the program's `learn` create one. The cost: the first
-   segment to a host on the subnet that asked for our address waits for an ARP exchange of our own, where a host that
-   learns from requests already has its MAC.
-2. *No address ever takes another's place.* Any free slot serves any address, and a resolved entry leaves the table
-   only by expiring. While `capacity` entries are held, a new address may take the slot of an incomplete entry
-   whose last request is at least `request_interval` old, or failing that of an expired entry; with neither it is
-   refused: the lookup fails `Unresolved`, no request leaves, and `arp_table_full` counts it. Nothing is evicted.
+   request. A frame about an address the table does not hold changes nothing and creates no entry, with one exception:
+   a request for our address from another host on the subnet creates a *provisional* entry, reachable and already
+   stale, as Linux creates the requester's entry NUD_STALE, so the answer to what that host sends next, a SYN-ACK,
+   leaves at once, and its first lookup sends the request whose answer confirms the entry. The brick's own lookup,
+   which a send, a `prebuild` or a `resolve` makes, and the program's `learn` create the other entries.
+2. *No confirmed address ever takes another's place.* Any free slot serves any address, and a confirmed entry leaves
+   the table only by expiring. While `capacity` entries are held, a new address may take the slot of an incomplete entry
+   whose last request is at least `request_interval` old, or failing that of an expired entry, or failing that of a
+   provisional one, which only a frame vouched for; with none it is refused: the lookup fails `Unresolved`, no request
+   leaves, and `arp_table_full` counts it. No confirmed entry is evicted, so requests from forged addresses cannot fill
+   the table against the brick's own lookups.
 3. *A slot that never resolved is given up.* An entry that was asked about and never answered is not a mapping: once
    its last request is a `request_interval` old, another address may take its slot, so sends to addresses that
    do not exist cannot hold the table for the two minutes an expiry takes.
@@ -392,11 +396,13 @@ A forward costs one node per sibling per reported frame, so a flood of replies i
 - **Nothing is resolved on the wire by default.** A host as RFC 1122 describes it resolves its neighbours with ARP;
   the brick does so only when its type names `net::LearnedNeighbours`, or when a build with `USE_STATIC_ARP` off makes
   that the default. By the author's decision.
-- **A request for our address teaches nothing about a sender the table does not hold**, where RFC 826's algorithm adds
-  the sender when we are the target and Linux's `arp_process` creates the entry at once (`neigh_event_ns`): a frame that
-  can create an entry can fill the table. By the author's decision, on a proposal made when the brick was hardened.
-- **A full learned table refuses a new address and evicts nothing**, where Linux collects old entries to make room
-  (`neigh_forced_gc`). By the author's decision.
+- **A request for our address adds its sender only provisionally, and only a host on our subnet**, where RFC 826's
+  algorithm adds the sender whenever we are the target and Linux's `arp_process` creates the entry at once
+  (`neigh_event_ns`). The entry serves as Linux's stale one does, but until the brick's own request confirms it a new
+  address may take its slot at a full table, so a frame that can create an entry cannot fill the table. Changed in the
+  review of the hardening, which first had such a request teach nothing.
+- **A full learned table refuses a new address and evicts no confirmed entry**, where Linux collects old entries to
+  make room (`neigh_forced_gc`). By the author's decision.
 - **A frame nobody asked for does not extend a learned entry's life**, which is Linux's rule too, since `arp_process`
   leaves such an entry stale; but the brick's test is whether it asked, not which frame answered, so it departs from
   Linux both ways: a unicast reply nobody asked for confirms nothing here, where Linux takes it as reachable, and while
