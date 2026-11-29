@@ -35,7 +35,7 @@ namespace {
     using aloe::wire::TcpFlag;
     using aloe::wire::TcpSequence;
     using Device    = aloe::testing::TcpTestDevice;
-    using Ipv4      = aloe::net::Ipv4<Device>;
+    using Ipv4      = aloe::net::Ipv4<Device, aloe::net::LearnedNeighbours>;
     using Tcp       = aloe::tcp::Stack<Ipv4>;
     using Streams   = aloe::runtime::Streams<Tcp>;
     using Stream    = aloe::runtime::Stream<Tcp>;
@@ -323,7 +323,7 @@ TEST_F(StreamsTest, ResetCompletesWaitersWithErrors) {
 TEST_F(StreamsTest, ConnectValueAndErrors) {
     Slot<Opened> refused;
     Ipv4 bare{
-        queue_, {.address = aloe::testing::stack_ip, .prefix = 24, .arp_learning = true}
+        queue_, {.address = aloe::testing::stack_ip, .prefix = 24}
     };
     Tcp bare_tcp{bare, context_.timers(), {}};
     Streams bare_streams{bare_tcp, context_};

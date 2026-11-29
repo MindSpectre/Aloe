@@ -25,7 +25,7 @@ namespace {
     using aloe::testing::harness_mac;
     using aloe::testing::stack_ip;
     using aloe::testing::stack_mac;
-    using Brick  = aloe::net::Ipv4<aloe::fabric::Port>;
+    using Brick  = aloe::net::Ipv4<aloe::fabric::Port, aloe::net::LearnedNeighbours>;
     using Taught = aloe::net::ArpCache::Taught;
 
     constexpr aloe::wire::Ipv4Address stranger{10, 0, 0, 77};
@@ -43,11 +43,9 @@ namespace {
         return brick.send(std::move(*packet), {.destination = destination}, now);
     }
 
-    /// The fixture's configuration with the switch a multi-queue loop sets.
-    [[nodiscard]] aloe::net::Ipv4Config reporting_config() {
-        aloe::net::Ipv4Config config      = aloe::testing::stack_config();
-        config.report_unsolicited_replies = true;
-        return config;
+    /// The learned table's configuration with the switch a multi-queue loop sets.
+    [[nodiscard]] aloe::net::LearnedNeighboursConfig reporting_config() {
+        return {.report_unsolicited_replies = true};
     }
 
     class NetArp : public aloe::testing::NetFixture {};
@@ -56,7 +54,7 @@ namespace {
     class NetArpReporting : public aloe::testing::NetFixture {
     protected:
         NetArpReporting()
-            : NetFixture{reporting_config()} {
+            : BasicNetFixture{aloe::testing::stack_config(), reporting_config()} {
         }
     };
 
@@ -273,22 +271,6 @@ TEST_P(NetArp, AppliedResolutionDoesNothingOnABrickThatDidNotAsk) {
     EXPECT_EQ(*request.arp, aloe::frames::arp_request(stack_mac, stack_ip, harness_ip));
 }
 
-TEST_P(NetArp, AppliedResolutionCannotChangeAStaticEntry) {
-    aloe::net::Ipv4Config config = aloe::testing::stack_config();
-    config.static_arp            = {
-        {.address = harness_ip, .mac = harness_mac}
-    };
-    Brick brick{queue_, config};  // over the same queue: the fixture's brick stays idle meanwhile
-    brick.apply_resolution(harness_ip, stranger_mac, now_);
-
-    ASSERT_TRUE(send_to(brick, harness_ip, now_).has_value());
-    const auto frames = harness_received();
-    ASSERT_EQ(frames.size(), 1U) << "to the configured MAC: a frame to the other would land nowhere";
-    EXPECT_EQ(aloe::frames::parse_frame(frames[0]).value().ethernet.destination, harness_mac);
-    EXPECT_EQ(brick.counters().arp_requests_sent, 0U);
-    EXPECT_EQ(brick.generation(), 0U);
-}
-
 // A forwarded resolution takes the design's rule 1 for a frame: "It extends the entry's life only when it answers a
 // request the brick itself has outstanding for that address".
 TEST_P(NetArp, AnAppliedResolutionDoesNotExtendTheLifeOfAFreshEntry) {
@@ -317,7 +299,7 @@ TEST_P(NetArp, AnAnsweredRefreshKeepsTheEntryPastItsFirstExpiry) {
     ASSERT_EQ(harness_received().size(), 1U) << "its request";
     inject(aloe::frames::arp_frame(aloe::frames::arp_reply(harness_mac, harness_ip, stack_mac, stack_ip), stack_mac));
 
-    now_ = resolved_at + 61s;  // past arp_reachable
+    now_ = resolved_at + 61s;  // past the table's reachable time
     ASSERT_TRUE(send_to(ip_, harness_ip, now_).has_value()) << "stale, still usable";
     auto frames = harness_received();
     ASSERT_EQ(frames.size(), 2U) << "the refresh, then the datagram";
@@ -336,9 +318,9 @@ TEST_P(NetArp, AnAnsweredRefreshKeepsTheEntryPastItsFirstExpiry) {
 }
 
 TEST_P(NetArp, ALookupAtAFullTableIsCountedAndTheSendIsUnresolved) {
-    aloe::net::Ipv4Config config = aloe::testing::stack_config();
-    config.arp_capacity          = 8;
-    Ipv4 small{queue_, config};  // over the same queue: the fixture's brick stays idle meanwhile
+    Ipv4 small{queue_,
+               aloe::testing::stack_config(),
+               {.capacity = 8}};  // over the same queue: the fixture's brick stays idle meanwhile
     for (std::uint8_t index = 0; index < 8; ++index) {
         const aloe::wire::Ipv4Address neighbour{10, 0, 0, static_cast<std::uint8_t>(10 + index)};
         ASSERT_EQ(small.learn(neighbour, stranger_mac, now_), Taught::Created);

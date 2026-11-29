@@ -24,8 +24,8 @@ namespace aloe::tcp {
     template <typename Ip, typename CongestionControl = NewReno>
     class Stack;
 
-    /// What the brick asks of the IP layer below it: `net::Ipv4<Device>`, or anything with these members. The brick
-    /// says itself when a template it built is stale.
+    /// What the brick asks of the IP layer below it: `net::Ipv4<Device, Neighbours>` of either neighbour policy, or
+    /// anything with these members. The brick says itself when a template it built is stale.
     template <typename Ip>
     concept IsIp =
         device::IsDevice<typename Ip::Device> && std::same_as<typename Ip::Packet, typename Ip::Device::Packet> &&

@@ -27,7 +27,7 @@ namespace {
 
     using namespace std::chrono_literals;
     using Packet    = aloe::ethdev::Packet;
-    using Ipv4      = aloe::net::Ipv4<aloe::ethdev::Port>;
+    using Ipv4      = aloe::net::Ipv4<aloe::ethdev::Port, aloe::net::LearnedNeighbours>;
     using Tcp       = aloe::tcp::Stack<Ipv4>;
     using TimePoint = aloe::core::TimePoint;
     using aloe::wire::TcpFlag;
@@ -48,7 +48,7 @@ namespace {
         aloe::loop::ShardQueueCounters counters_;
         aloe::loop::ShardQueue<aloe::ethdev::Port> queue_{port_, 0, 16, counters_};
         Ipv4 ip_{
-            queue_, {.address = stack_ip, .prefix = 24, .arp_learning = true}
+            queue_, {.address = stack_ip, .prefix = 24}
         };
         aloe::loop::TimerWheel wheel_{1ms, TimePoint{}};
         Tcp tcp_{ip_, wheel_, {}};

@@ -107,11 +107,11 @@ namespace {
     using namespace std::chrono_literals;
     using Port = aloe::ethdev::Port;
     template <typename Device>
-    using Ipv4T = aloe::net::Ipv4<Device>;
+    using Ipv4T = aloe::net::Ipv4<Device, aloe::net::LearnedNeighbours>;
     template <typename Device>
     using TcpT = aloe::tcp::Stack<Ipv4T<Device>>;
     template <typename Device>
-    using StackT = aloe::runtime::TcpStack<Device>;
+    using StackT = aloe::runtime::TcpStack<Device, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
     template <typename Device>
     using RuntimeT = aloe::runtime::Runtime<Device, StackT<Device>>;
 
@@ -503,7 +503,7 @@ namespace {
             aloe::loop::ShardQueueCounters shard_counters;
             aloe::loop::ShardQueue<Device> queue{port, 0, 64, shard_counters};
             Ipv4 ip{
-                queue, {.address = stack_ip, .prefix = 24, .arp_learning = true}
+                queue, {.address = stack_ip, .prefix = 24}
             };
             aloe::loop::TimerWheel wheel{1ms, aloe::core::Clock::now()};
             Tcp tcp{ip, wheel, {}};
@@ -941,7 +941,7 @@ namespace {
         RuntimeT<Device> runtime{
             {.shard = {}, .threads = {}, .thread_hook = aloe::ethdev::register_thread},
             device,
-            aloe::net::Ipv4Config{.address = stack_ip, .prefix = 24, .arp_learning = true},
+            aloe::net::Ipv4Config{.address = stack_ip, .prefix = 24},
             aloe::tcp::TcpConfig{}
         };
         // On this thread, before the shard's does: as `Streams::ensure_listener` may, the stack is set up first.
@@ -978,7 +978,7 @@ namespace {
         RuntimeT<Device> runtime{
             {.shard = {}, .threads = {}, .thread_hook = aloe::ethdev::register_thread},
             device,
-            aloe::net::Ipv4Config{.address = stack_ip, .prefix = 24, .arp_learning = true},
+            aloe::net::Ipv4Config{.address = stack_ip, .prefix = 24},
             aloe::tcp::TcpConfig{}
         };
         // On this thread, before the shard's does: as `Streams::ensure_listener` may, the stack is set up first.
@@ -1115,8 +1115,8 @@ namespace {
             : queue_{
                   port, 0, 64, shard_counters_
         },
-              ip_{queue_, {.address = stack_ip, .prefix = 24, .arp_learning = true}},
-              wheel_{1ms, aloe::core::Clock::now()}, tcp_{ip_, wheel_, {}}, burst_(Port::max_burst) {
+              ip_{queue_, {.address = stack_ip, .prefix = 24}}, wheel_{1ms, aloe::core::Clock::now()},
+              tcp_{ip_, wheel_, {}}, burst_(Port::max_burst) {
             EXPECT_TRUE(resolve_kernel(ip_))
                 << "the stack did not resolve the kernel's address within " << patience().count() << " ms";
             if (listen) {
@@ -1574,8 +1574,8 @@ namespace {
             : queue_{
                   device, 0, 64, shard_counters_
         },
-              ip_{queue_, {.address = stack_ip, .prefix = 24, .arp_learning = true}},
-              wheel_{1ms, aloe::core::Clock::now()}, tcp_{ip_, wheel_, {}}, burst_(Port::max_burst) {
+              ip_{queue_, {.address = stack_ip, .prefix = 24}}, wheel_{1ms, aloe::core::Clock::now()},
+              tcp_{ip_, wheel_, {}}, burst_(Port::max_burst) {
             EXPECT_TRUE(resolve_kernel(ip_))
                 << "the stack did not resolve the kernel's address within " << patience().count() << " ms";
             EXPECT_TRUE(tcp_.listen(echo_port).has_value()) << "the stack's listen on " << echo_port;

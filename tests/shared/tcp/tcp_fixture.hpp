@@ -159,13 +159,16 @@ namespace aloe::testing {
      *
      * `receive` injects through IP and TCP without flushing; `advance` moves the stamp, steps the
      * fabric, runs a receive pass over what it delivered and advances the wheel; `collect` flushes TCP and the queue
-     * and returns what the harness port received. No fatal assertion lives in a helper that returns a value.
+     * and returns what the harness port received. No fatal assertion lives in a helper that returns a value. A learning
+     * brick is seeded with the harness's address; a static one names it in the neighbour configuration it is given.
      */
-    template <device::IsDevice Device, typename CongestionControl = tcp::NewReno>
+    template <device::IsDevice Device,
+              typename CongestionControl    = tcp::NewReno,
+              net::IsNeighbours NeighboursT = net::LearnedNeighbours>
     class TcpHarness {
     public:
         using Packet     = typename Device::Packet;
-        using Ipv4       = net::Ipv4<Device>;
+        using Ipv4       = net::Ipv4<Device, NeighboursT>;
         using Tcp        = tcp::Stack<Ipv4, CongestionControl>;
         using Connection = typename Tcp::ConnectionType;
         using Event      = typename Tcp::EventType;
@@ -176,18 +179,20 @@ namespace aloe::testing {
         TcpHarness(fabric::Fabric& fabric,
                    fabric::Port& harness,
                    Device& device,
-                   const tcp::TcpConfig& config     = {},
-                   const net::Ipv4Config& ip_config = stack_config(),
-                   const std::size_t ring_capacity  = 16)
+                   const tcp::TcpConfig& config                   = {},
+                   const net::Ipv4Config& ip_config               = stack_config(),
+                   const std::size_t ring_capacity                = 16,
+                   const typename NeighboursT::Config& neighbours = {})
             : fabric_{&fabric},
               harness_{&harness},
               queue_{device, 0, ring_capacity, counters_},
-              ip_{queue_, ip_config},
+              ip_{queue_, ip_config, neighbours},
               tcp_{std::make_unique<Tcp>(ip_, wheel_, config)} {
             // Every test relies on the harness resolving: a learned entry made here, or a static one already.
-            const net::ArpCache::Taught seeded = ip_.learn(harness_ip, harness_mac, now_);
-            EXPECT_TRUE(seeded == net::ArpCache::Taught::Created || seeded == net::ArpCache::Taught::Static)
-                << "the harness's ARP seed did not take";
+            if constexpr (Ipv4::learns_neighbours) {
+                EXPECT_EQ(ip_.learn(harness_ip, harness_mac, now_), net::ArpCache::Taught::Created)
+                    << "the harness's ARP seed did not take";
+            }
         }
 
         /// The next connection the stack opens takes `isn` as its initial sequence number.
@@ -336,21 +341,28 @@ namespace aloe::testing {
         }
     };
 
-    /// The brick over a fabric port: the fixture most TCP tests use.
-    class TcpFixture : public ::testing::TestWithParam<fabric::EmulatedOffloads>,
-                       protected detail::FabricPair,
-                       protected TcpHarness<fabric::Port> {
+    /// The brick over a fabric port, with the neighbour policy `NeighboursT`.
+    template <net::IsNeighbours NeighboursT>
+    class BasicTcpFixture : public ::testing::TestWithParam<fabric::EmulatedOffloads>,
+                            protected detail::FabricPair,
+                            protected TcpHarness<fabric::Port, tcp::NewReno, NeighboursT> {
     protected:
-        /// `ip_config` lets a derived fixture build the IP brick another way: its static table, or no gateway.
-        explicit TcpFixture(const net::Ipv4Config& ip_config = stack_config())
+        /// `ip_config` and `neighbours` let a derived fixture build the IP brick another way: no gateway, or a static
+        /// table.
+        explicit BasicTcpFixture(const net::Ipv4Config& ip_config               = stack_config(),
+                                 const typename NeighboursT::Config& neighbours = {})
             : FabricPair{GetParam()},
-              TcpHarness{fabric, harness, port, {}, ip_config} {
+              TcpHarness<fabric::Port, tcp::NewReno, NeighboursT>{
+                  fabric, harness, port, {}, ip_config, 16, neighbours} {
         }
 
         [[nodiscard]] static bool offloads() {
             return GetParam() == fabric::EmulatedOffloads::Checksums;
         }
     };
+
+    /// The fixture most TCP tests use: a brick that resolves its neighbours on the wire, seeded with the harness.
+    using TcpFixture = BasicTcpFixture<net::LearnedNeighbours>;
 
     /// As `TcpFixture`, over a stack port whose driver never lets go of a lent packet until told: the fixture for
     /// packets kept past their transmit.
@@ -382,12 +394,13 @@ namespace aloe::testing {
                                protected detail::TestDeviceHolder,
                                protected TcpHarness<TcpTestDevice> {
     protected:
-        /// `ip_config` lets a derived fixture shorten the ARP cache's times; the stack is reconfigured with
+        /// `neighbours` lets a derived fixture shorten the ARP cache's times; the stack is reconfigured with
         /// `configure_tcp`.
-        explicit TcpRefusingFixture(const net::Ipv4Config& ip_config = stack_config())
+        explicit TcpRefusingFixture(const net::Ipv4Config& ip_config               = stack_config(),
+                                    const net::LearnedNeighboursConfig& neighbours = {})
             : FabricPair{GetParam()},
               TestDeviceHolder{port},
-              TcpHarness{fabric, harness, device, {}, ip_config, 1} {
+              TcpHarness{fabric, harness, device, {}, ip_config, 1, neighbours} {
         }
 
         /// From now on every send is refused: the device takes nothing, and an empty packet fills the one-slot ring

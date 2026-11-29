@@ -256,11 +256,10 @@ TEST_P(NetReceive, AnAddressThatIsNotAUnicastHostThrows) {
 }
 
 TEST_P(NetReceive, AGatewayThatIsNotAUnicastNeighbourThrows) {
-    // Learning on: with it off, a gateway with no static entry is refused whatever it is (the design's new refusal),
-    // so these rows would pass without the rule they name; and a static entry would not do, since one for our own
-    // address is refused by the static table's rule instead.
+    // A learning brick: a static one refuses a gateway with no entry whatever it is, so these rows would pass without
+    // the rule they name; and an entry would not do, since one for our own address is refused by the table's rule.
     const auto config = [](const aloe::wire::Ipv4Address gateway) {
-        return aloe::net::Ipv4Config{.address = stack_ip, .prefix = 24, .gateway = gateway, .arp_learning = true};
+        return aloe::net::Ipv4Config{.address = stack_ip, .prefix = 24, .gateway = gateway};
     };
     EXPECT_THROW((Ipv4{queue_, config(stack_ip)}), std::invalid_argument) << "ourselves";
     EXPECT_THROW((Ipv4{queue_, config({10, 0, 0, 0})}), std::invalid_argument) << "the network";
@@ -274,12 +273,11 @@ TEST_P(NetReceive, ABadConfigThrows) {
                      queue_, {.address = stack_ip, .prefix = 33}
     }),
                  std::invalid_argument);
-    // Learning on, as above: with it off, the refusal of a gateway with no static entry would pass this row alone.
-    EXPECT_THROW(
-        (Ipv4{
-            queue_, {.address = stack_ip, .prefix = 24, .gateway = aloe::testing::far_ip, .arp_learning = true}
+    // A learning brick, as above: a static one's refusal of a gateway with no entry would pass this row alone.
+    EXPECT_THROW((Ipv4{
+                     queue_, {.address = stack_ip, .prefix = 24, .gateway = aloe::testing::far_ip}
     }),
-        std::invalid_argument)
+                 std::invalid_argument)
         << "the gateway must be on the subnet";
     EXPECT_THROW((Ipv4{
                      queue_, {.address = stack_ip, .ttl = 0}
@@ -289,16 +287,13 @@ TEST_P(NetReceive, ABadConfigThrows) {
                      queue_, {.address = stack_ip, .burst_capacity = 0}
     }),
                  std::invalid_argument);
-    // The learned table's settings are read, and refused, only with learning on (the design's configuration table:
-    // "read only with learning on", refused "as today, with learning on"). A capacity need only be positive now, as
-    // rule 2 makes the table "an ordinary fixed table of `arp_capacity` entries", so the row refuses zero.
-    EXPECT_THROW((Ipv4{
-                     queue_, {.address = stack_ip, .arp_learning = true, .arp_capacity = 0}
-    }),
-                 std::invalid_argument)
+    // The learned table's settings, refused "as today". A capacity need only be positive, as rule 2 makes the table
+    // "an ordinary fixed table of `capacity` entries", so the row refuses zero.
+    EXPECT_THROW((Ipv4{queue_, {.address = stack_ip}, {.capacity = 0}}), std::invalid_argument)
         << "ArpCache's check reaches the caller";
     EXPECT_THROW((Ipv4{
-                     queue_, {.address = stack_ip, .arp_learning = true, .arp_reachable = 2min, .arp_expire = 1min}
+                     queue_, {.address = stack_ip},
+                      {.reachable = 2min, .expire = 1min}
     }),
                  std::invalid_argument);
     EXPECT_NO_THROW((Ipv4{

@@ -164,7 +164,7 @@ namespace aloe::net::detail {
         }
 
         /// The route question, with no side effect; the contract is on `Ipv4::next_hop`. `Routing` gives the hop, and
-        /// with learning off a unicast hop the static table does not hold is nowhere.
+        /// with `StaticNeighbours` a unicast hop the table does not hold is nowhere.
         [[nodiscard]] std::optional<wire::Ipv4Address> next_hop(const wire::Ipv4Address destination) const noexcept {
             const std::optional<wire::Ipv4Address> hop = routing_.next_hop(destination);
             if (!hop || routing_.is_broadcast(*hop) || hop->is_multicast() || arp_.may_reach(*hop)) {

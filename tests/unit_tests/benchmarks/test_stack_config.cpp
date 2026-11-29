@@ -36,25 +36,21 @@ namespace {
 
 }  // namespace
 
-// The venue's entry becomes static at both levels, and --arp-on-wire switches learning on with the lifetimes that keep
-// a refresh out of a measured run (the design, "Who changes, mechanically").
+// The venue's entry is the static brick's one entry at both levels, and --arp-on-wire takes the learning brick with the
+// lifetimes that keep a refresh out of a measured run (the neighbour-policies design, "Who changes": the benchmark).
 TEST(StackConfig, ArpNeverGoesStaleDuringARun) {
     const aloe::benchmarks::PeerConfig peer{};
-    const aloe::net::Ipv4Config fixed = aloe::benchmarks::stack_ip_config(peer, false);
-    EXPECT_EQ(fixed.address, peer.stack_ip);
-    EXPECT_EQ(fixed.prefix, 24U);
-    EXPECT_FALSE(fixed.arp_learning) << "nothing is resolved, so nothing ages";
-    ASSERT_EQ(fixed.static_arp.size(), 1U);
-    EXPECT_EQ(fixed.static_arp[0], (aloe::net::ArpResolution{.address = peer.peer_ip, .mac = peer.peer_mac}));
+    const aloe::net::Ipv4Config ip = aloe::benchmarks::stack_ip_config(peer);
+    EXPECT_EQ(ip.address, peer.stack_ip);
+    EXPECT_EQ(ip.prefix, 24U);
 
-    const aloe::net::Ipv4Config on_wire = aloe::benchmarks::stack_ip_config(peer, true);
-    EXPECT_EQ(on_wire.address, peer.stack_ip);
-    EXPECT_EQ(on_wire.prefix, 24U);
-    EXPECT_TRUE(on_wire.arp_learning);
-    EXPECT_TRUE(on_wire.static_arp.empty()) << "the venue is resolved on the wire";
-    EXPECT_GE(on_wire.arp_reachable, std::chrono::hours{24})
-        << "a gapped run can last minutes; no refresh on the hot path";
-    EXPECT_GT(on_wire.arp_expire, on_wire.arp_reachable);
+    const aloe::net::StaticNeighboursConfig fixed = aloe::benchmarks::static_venue(peer);
+    ASSERT_EQ(fixed.entries.size(), 1U) << "nothing is resolved, so nothing ages";
+    EXPECT_EQ(fixed.entries[0], (aloe::net::ArpResolution{.address = peer.peer_ip, .mac = peer.peer_mac}));
+
+    const aloe::net::LearnedNeighboursConfig on_wire = aloe::benchmarks::learned_venue();
+    EXPECT_GE(on_wire.reachable, std::chrono::hours{24}) << "a gapped run can last minutes; no refresh on the hot path";
+    EXPECT_GT(on_wire.expire, on_wire.reachable);
 }
 
 TEST(StackConfig, ALoneOrderIsProbedNoEarlierThanTheRetransmissionTimeout) {

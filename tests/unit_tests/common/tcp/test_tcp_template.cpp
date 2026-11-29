@@ -38,7 +38,7 @@ TEST_P(TcpTemplate, AStaleEntryIsRefreshedOnceAndTheFrameStillGoes) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     const auto requests = ip_.counters().arp_requests_sent;
-    advance(61s);  // past arp_reachable; nothing is armed on an idle connection in this task
+    advance(61s);  // past the table's reachable time; nothing is armed on an idle connection in this task
     ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
     EXPECT_EQ(ip_.counters().arp_requests_sent, requests + 1) << "the rebuild asked for a refresh";
     const auto frames = collect();
@@ -48,7 +48,8 @@ TEST_P(TcpTemplate, AStaleEntryIsRefreshedOnceAndTheFrameStillGoes) {
 TEST_P(TcpTemplate, ARebuildThatFindsNoNextHopRefusesTheCommitAndRecovers) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    advance(121s);  // past arp_expire: the entry keeps its slot and resolves nothing until it is confirmed again
+    advance(
+        121s);  // past the table's expiry: the entry keeps its slot and resolves nothing until it is confirmed again
     const auto room = c->prepare(10);
     ASSERT_TRUE(room.has_value());
     EXPECT_FALSE(c->commit(10));

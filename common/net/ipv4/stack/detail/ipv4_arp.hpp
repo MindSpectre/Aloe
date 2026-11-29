@@ -14,6 +14,7 @@
 
 #include <arp_cache.hpp>
 #include <arp_resolution.hpp>
+#include <detail/ipv4_arp_settings.hpp>
 #include <detail/ipv4_transmit.hpp>
 #include <ipv4_config.hpp>
 #include <ipv4_counters.hpp>
@@ -31,25 +32,24 @@ namespace aloe::net::detail {
      * is answered in every case. With learning on a frame updates an entry the table holds and creates none
      * (`ArpCache::update`): only a lookup and the program's seed create one. With `report_unsolicited_replies` a reply
      * to us about an address the table does not hold is reported and not stored, for a sibling shard that asked; a
-     * resolution a sibling reported is applied as a frame's mapping is.
+     * resolution a sibling reported is applied as a frame's mapping is. The brick's neighbour policy chooses the
+     * settings (`arp_settings`): a static brick's entries with learning off, or a learning brick's table.
      */
     template <device::IsDevice Device>
     class Arp {
     public:
         using Packet = Device::Packet;
 
-        Arp(loop::ShardQueue<Device>& owner, const Ipv4Config& config, Ipv4Counters& counters)
-            : queue_{
-                  owner
-        },
+        /// `settings` are the brick's, validated, and outlive this part.
+        Arp(loop::ShardQueue<Device>& owner,
+            const Ipv4Config& config,
+            const ArpSettings& settings,
+            Ipv4Counters& counters)
+            : queue_{owner},
               config_{config},
+              settings_{settings},
               counters_{counters},
-              cache_{ArpCacheConfig{.capacity         = config.arp_capacity,
-                                    .reachable        = config.arp_reachable,
-                                    .expire           = config.arp_expire,
-                                    .request_interval = config.arp_request_interval,
-                                    .learning         = config.arp_learning},
-                     config.static_arp} {
+              cache_{settings.cache, settings.entries} {
             resolved_.reserve(config.burst_capacity);
         }
 
@@ -114,8 +114,8 @@ namespace aloe::net::detail {
                 // switch on a reply addressed to us is reported for the loop to forward, and still not stored. Linux's
                 // `arp_process` drops it too unless `arp_accept` is set, and then creates the entry; Linux keeps one
                 // table per device and has no sibling to tell.
-                if (config_.arp_learning && config_.report_unsolicited_replies && arp->target_ip == config_.address &&
-                    plausible_sender(*arp)) {
+                if (settings_.cache.learning && settings_.report_unsolicited_replies &&
+                    arp->target_ip == config_.address && plausible_sender(*arp)) {
                     report(arp->sender_ip, arp->sender_mac);
                 } else {
                     ++counters_.dropped_arp_unsolicited;
@@ -149,7 +149,7 @@ namespace aloe::net::detail {
         /// ARP's half of the route question: whether a frame may go to the unicast `hop` at all. With learning on any
         /// neighbour may be resolved, with it off only a static one.
         [[nodiscard]] bool may_reach(const wire::Ipv4Address hop) const noexcept {
-            return config_.arp_learning || cache_.is_static(hop);
+            return settings_.cache.learning || cache_.is_static(hop);
         }
 
         /// The program's seed of the learned table, and what it did (`ArpCache::seed`): creates the entry when absent,
@@ -188,8 +188,9 @@ namespace aloe::net::detail {
             LearnedValidity answer{.valid_until = core::TimePoint::max(), .generation = cache_.generation()};
             if (hop && !cache_.is_static(*hop)) {
                 const std::optional<core::TimePoint> confirmed = cache_.confirmed(*hop);
-                const bool fresh   = confirmed.has_value() && now - *confirmed < config_.arp_reachable;
-                answer.valid_until = fresh ? *confirmed + config_.arp_reachable : now + config_.arp_request_interval;
+                const bool fresh = confirmed.has_value() && now - *confirmed < settings_.cache.reachable;
+                answer.valid_until =
+                    fresh ? *confirmed + settings_.cache.reachable : now + settings_.cache.request_interval;
             }
             return answer;
         }
@@ -283,6 +284,7 @@ namespace aloe::net::detail {
 
         loop::ShardQueue<Device>& queue_;
         const Ipv4Config& config_;
+        const ArpSettings& settings_;
         Ipv4Counters& counters_;
         ArpCache cache_;
         std::vector<ArpResolution> resolved_;

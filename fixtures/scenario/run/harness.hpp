@@ -28,9 +28,10 @@ namespace aloe::scenario {
         wire::TcpSequence peer_isn{1'000'000};  ///< Not zero, so a stack that assumed zero would fail.
         fabric::EmulatedOffloads offloads = fabric::EmulatedOffloads::None;
         tcp::TcpConfig tcp{};
-        core::Duration resolution   = std::chrono::milliseconds{1};  ///< The wheel's, and the runner's step.
-        std::size_t pool_size       = 256;
-        core::Duration arp_lifetime = std::chrono::hours{1};  ///< `arp_reachable`; `arp_expire` is twice it.
+        core::Duration resolution = std::chrono::milliseconds{1};  ///< The wheel's, and the runner's step.
+        std::size_t pool_size     = 256;
+        core::Duration arp_lifetime =
+            std::chrono::hours{1};  ///< The learned table's `reachable`; `expire` is twice it.
     };
 
     /// One frame the peer's port received, parsed, with the verdict on each checksum the stack wrote.
@@ -43,18 +44,19 @@ namespace aloe::scenario {
     /**
      * @brief The TCP brick over queue 0 of a fabric port, and the peer's port on the same fabric.
      *
-     * Both MACs are learned, so no ARP is needed. The runner composes `inject`, `step`, `flush` and `collect`.
+     * The IP brick learns its neighbours and is seeded with the peer's MAC, so no ARP is needed. The runner composes
+     * `inject`, `step`, `flush` and `collect`.
      */
     template <typename CongestionControl>
     class BasicHarness {
     public:
         using Packet     = fabric::Packet;
-        using Ip         = net::Ipv4<fabric::Port>;
+        using Ip         = net::Ipv4<fabric::Port, net::LearnedNeighbours>;
         using Tcp        = tcp::Stack<Ip, CongestionControl>;
         using Connection = Tcp::ConnectionType;
         using Event      = Tcp::EventType;
 
-        /// Both MACs learned; nothing listening.
+        /// The peer's MAC seeded; nothing listening.
         explicit BasicHarness(const HarnessConfig& config);
 
         [[nodiscard]] const HarnessConfig& config() const noexcept {

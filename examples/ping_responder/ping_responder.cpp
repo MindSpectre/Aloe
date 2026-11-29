@@ -1,6 +1,6 @@
 // Answers ARP and ping on one queue of a DPDK port with a hand-written loop over the bricks, until interrupted.
 //
-//     ping_responder <port> <address>/<prefix> [<gateway>] [--static <address>=<mac>]... [--learn-arp]
+//     ping_responder <port> <address>/<prefix> [<gateway>] [--static <address>=<mac>... | --learn-arp]
 //                    [-- <EAL arguments...>]
 //
 //     sudo ping_responder net_tap0 10.77.0.2/24 --learn-arp -- --vdev=net_tap0,iface=aloe0
@@ -8,10 +8,11 @@
 //     ping_responder 0000:03:00.0 192.168.1.50/24 192.168.1.1 --static 192.168.1.1=00:11:22:33:44:55
 //         -- -l 0 --file-prefix ping    # a real card, its router known from the static table
 //
-// No runtime and no thread but this one: the loop is the one docs/architecture/net.md leads with. The brick knows
-// its neighbours from `--static` alone unless `--learn-arp` lets it resolve them on the wire, as a tap interface,
-// whose MAC is new on every run, needs; without learning a gateway needs a static entry. With a gateway given and
-// learning on, its MAC is asked for at start, so the first off-subnet send would find it.
+// No runtime and no thread but this one: the loop is the one docs/architecture/net.md leads with. The brick is a
+// static one, which knows its neighbours from `--static` alone and needs an entry for a gateway, unless `--learn-arp`
+// builds a learning one, which resolves them on the wire, as a tap interface, whose MAC is new on every run, needs.
+// The two options exclude each other. With a gateway given the learning brick asks for its MAC at start, so the first
+// off-subnet send would find it, and prints what the wire resolved.
 
 #include <aloe/core>
 #include <aloe/ethdev>
@@ -45,11 +46,14 @@ namespace {
     struct Arguments {
         std::string port;
         aloe::net::Ipv4Config config;
+        std::vector<aloe::net::ArpResolution> neighbours;  ///< `--static`'s entries, for the static brick.
+        bool learn = false;                                ///< `--learn-arp`: the learning brick.
         std::vector<std::string> eal;
     };
 
     constexpr std::string_view usage = "usage: ping_responder <port> <address>/<prefix> [<gateway>] "
-                                       "[--static <address>=<mac>]... [--learn-arp] [-- <EAL arguments...>]";
+                                       "[--static <address>=<mac>... | --learn-arp] [-- <EAL arguments...>]\n"
+                                       "       --static and --learn-arp exclude each other";
 
     /// `--static`'s value, `<address>=<mac>`: a neighbour the brick knows without ARP.
     [[nodiscard]] std::optional<aloe::net::ArpResolution> parse_static(const std::string_view text) {
@@ -66,7 +70,7 @@ namespace {
     }
 
     /// The arguments in their order: the port and the address, a gateway when the next one is not an option, then
-    /// `--static` and `--learn-arp` until `--`. Anything out of place is a usage error.
+    /// `--static` or `--learn-arp` until `--`. Anything out of place, or both options, is a usage error.
     [[nodiscard]] std::optional<Arguments> parse(const std::span<char*> argv) {
         if (argv.size() < 3) {
             return std::nullopt;
@@ -100,15 +104,15 @@ namespace {
         }
         while (next < argv.size() && std::string_view{argv[next]} != "--") {
             const std::string_view option{argv[next]};
-            if (option == "--static" && next + 1 < argv.size()) {
+            if (option == "--static" && next + 1 < argv.size() && !arguments.learn) {
                 const auto entry = parse_static(argv[next + 1]);
                 if (!entry) {
                     return std::nullopt;
                 }
-                arguments.config.static_arp.push_back(*entry);
+                arguments.neighbours.push_back(*entry);
                 next += 2;
-            } else if (option == "--learn-arp" && !arguments.config.arp_learning) {
-                arguments.config.arp_learning = true;  // once: a second is a usage error
+            } else if (option == "--learn-arp" && !arguments.learn && arguments.neighbours.empty()) {
+                arguments.learn = true;  // once, and never beside --static: either is a usage error
                 ++next;
             } else {
                 return std::nullopt;
@@ -129,6 +133,71 @@ namespace {
         return arguments;
     }
 
+    /**
+     * The loop over a brick whose neighbours are `NeighboursT`, until interrupted. A refusal of the brick, a gateway
+     * the static table does not hold for instance, is a usage error.
+     */
+    template <aloe::net::IsNeighbours NeighboursT>
+    [[nodiscard]] int respond(const Arguments& arguments, aloe::ethdev::Port& port) {
+        typename NeighboursT::Config neighbours{};
+        if constexpr (!NeighboursT::learns) {
+            neighbours.entries = arguments.neighbours;
+        }
+        aloe::loop::ShardQueueCounters counters;
+        aloe::loop::ShardQueue<aloe::ethdev::Port> queue{port, 0, 64, counters};
+        std::optional<aloe::net::Ipv4<aloe::ethdev::Port, NeighboursT>> brick;
+        try {
+            brick.emplace(queue, arguments.config, neighbours);
+        } catch (const std::invalid_argument& error) {
+            std::println(stderr, "{}\n{}", error.what(), usage);
+            return EXIT_FAILURE;
+        }
+        aloe::net::Ipv4<aloe::ethdev::Port, NeighboursT>& ip = *brick;
+        std::vector<aloe::ethdev::Packet> burst(64);
+        std::println("{} ({}) MAC {}: answering ARP and ping for {}/{}; interrupt to stop",
+                     arguments.port,
+                     port.driver_name(),
+                     port.mac(),
+                     ip.address(),
+                     ip.prefix());
+        if constexpr (NeighboursT::learns) {
+            if (ip.gateway()) {
+                std::ignore = ip.resolve(*ip.gateway(), aloe::core::Clock::now());  // the request leaves now
+                std::ignore = queue.flush();
+            }
+        }
+
+        while (!interrupted.load()) {
+            const auto now             = aloe::core::Clock::now();
+            const std::size_t received = queue.receive(burst);
+            ip.process(std::span{burst}.first(received), now);
+            if constexpr (NeighboursT::learns) {
+                for (const auto& [address, mac] : ip.resolved()) {  // a few lines a minute, never per packet
+                    std::println("resolved {} at {}", address, mac);
+                }
+            }
+            std::ignore = queue.flush();
+        }
+        queue.discard();
+
+        const aloe::net::Ipv4Counters& c = ip.counters();
+        // A frame that contradicts a static entry is how a router whose MAC changed shows: it is counted on its own.
+        std::println("{} frames: {} ARP requests answered, {} echoes answered, {} resolutions; dropped: {} not for us, "
+                     "{} other ethertypes, {} bad checksums, {} contradicting a static entry, {} other",
+                     c.frames,
+                     c.arp_replies_sent,
+                     c.echo_replies_sent,
+                     c.resolutions,
+                     c.dropped_not_for_us,
+                     c.dropped_ethertype,
+                     c.dropped_bad_checksum,
+                     c.dropped_arp_static_conflict,
+                     c.dropped_short + c.dropped_arp_malformed + c.dropped_arp_conflict + c.dropped_arp_unsolicited +
+                         c.dropped_bad_header + c.dropped_fragment + c.dropped_protocol + c.dropped_icmp +
+                         c.dropped_martian + c.dropped_tcp_broadcast);
+        return EXIT_SUCCESS;
+    }
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -145,56 +214,6 @@ int main(int argc, char** argv) {
     aloe::ethdev::Port port{
         {.name = arguments->port, .queues = 1}
     };
-    aloe::loop::ShardQueueCounters counters;
-    aloe::loop::ShardQueue<aloe::ethdev::Port> queue{port, 0, 64, counters};
-    // The brick checks what the arguments configured: a refusal, a gateway with neither a static entry nor
-    // learning for instance, is a usage error.
-    std::optional<aloe::net::Ipv4<aloe::ethdev::Port>> brick;
-    try {
-        brick.emplace(queue, arguments->config);
-    } catch (const std::invalid_argument& error) {
-        std::println(stderr, "{}\n{}", error.what(), usage);
-        return EXIT_FAILURE;
-    }
-    aloe::net::Ipv4<aloe::ethdev::Port>& ip = *brick;
-    std::vector<aloe::ethdev::Packet> burst(64);
-    std::println("{} ({}) MAC {}: answering ARP and ping for {}/{}; interrupt to stop",
-                 arguments->port,
-                 port.driver_name(),
-                 port.mac(),
-                 ip.address(),
-                 ip.prefix());
-    if (ip.gateway()) {
-        // With learning on the request leaves now; a static gateway is known already and asks for none.
-        std::ignore = ip.resolve(*ip.gateway(), aloe::core::Clock::now());
-        std::ignore = queue.flush();
-    }
-
-    while (!interrupted.load()) {
-        const auto now             = aloe::core::Clock::now();
-        const std::size_t received = queue.receive(burst);
-        ip.process(std::span{burst}.first(received), now);
-        for (const auto& [address, mac] : ip.resolved()) {  // a few lines a minute, never per packet
-            std::println("resolved {} at {}", address, mac);
-        }
-        std::ignore = queue.flush();
-    }
-    queue.discard();
-
-    const aloe::net::Ipv4Counters& c = ip.counters();
-    // A frame that contradicts a static entry is how a router whose MAC changed shows: it is counted on its own.
-    std::println("{} frames: {} ARP requests answered, {} echoes answered, {} resolutions; dropped: {} not for us, "
-                 "{} other ethertypes, {} bad checksums, {} contradicting a static entry, {} other",
-                 c.frames,
-                 c.arp_replies_sent,
-                 c.echo_replies_sent,
-                 c.resolutions,
-                 c.dropped_not_for_us,
-                 c.dropped_ethertype,
-                 c.dropped_bad_checksum,
-                 c.dropped_arp_static_conflict,
-                 c.dropped_short + c.dropped_arp_malformed + c.dropped_arp_conflict + c.dropped_arp_unsolicited +
-                     c.dropped_bad_header + c.dropped_fragment + c.dropped_protocol + c.dropped_icmp +
-                     c.dropped_martian + c.dropped_tcp_broadcast);
-    return EXIT_SUCCESS;
+    return arguments->learn ? respond<aloe::net::LearnedNeighbours>(*arguments, port)
+                            : respond<aloe::net::StaticNeighbours>(*arguments, port);
 }

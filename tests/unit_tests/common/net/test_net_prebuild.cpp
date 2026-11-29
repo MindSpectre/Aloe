@@ -83,7 +83,7 @@ TEST_P(NetPrebuild, PrebuildWritesBothHeadersWithThePerDatagramFieldsZero) {
     EXPECT_EQ(ipv4->ttl, 64U);
     EXPECT_EQ(ipv4->identification, 0U);
     EXPECT_EQ(ipv4->checksum, 0U);
-    EXPECT_EQ(prebuilt->validity.valid_until, now_ + 60s) << "confirmed now, reachable for arp_reachable";
+    EXPECT_EQ(prebuilt->validity.valid_until, now_ + 60s) << "confirmed now, fresh for the table's reachable time";
     EXPECT_EQ(prebuilt->validity.generation, ip_.generation());
 }
 
@@ -95,7 +95,7 @@ TEST_P(NetPrebuild, PrebuildOffSubnetUsesTheGatewayAndStaleEntriesRebuildPerRequ
     now_             += 61s;  // stale: a refresh request leaves, the MAC still serves
     const auto stale  = ip_.prebuild(aloe::testing::far_ip, Ipv4Protocol::Tcp, now_);
     ASSERT_TRUE(stale.has_value());
-    EXPECT_EQ(stale->validity.valid_until, now_ + 1s) << "arp_request_interval";
+    EXPECT_EQ(stale->validity.valid_until, now_ + 1s) << "the table's request interval";
     EXPECT_EQ(ip_.counters().arp_requests_sent, 1U);
 }
 
@@ -105,7 +105,8 @@ TEST_P(NetPrebuild, TheBrickSaysWhenATemplateIsStale) {
     ASSERT_TRUE(prebuilt.has_value());
     EXPECT_FALSE(ip_.stale(*prebuilt, now_));
     EXPECT_FALSE(ip_.stale(*prebuilt, now_ + 60s - 1ns)) << "still reachable";
-    EXPECT_TRUE(ip_.stale(*prebuilt, now_ + 60s)) << "arp_reachable from the confirmation: the entry wants a refresh";
+    EXPECT_TRUE(ip_.stale(*prebuilt, now_ + 60s))
+        << "the reachable time from the confirmation: the entry wants a refresh";
     ASSERT_EQ(ip_.learn(aloe::testing::harness_ip, aloe::testing::gateway_mac, now_), Taught::Updated);
     EXPECT_TRUE(ip_.stale(*prebuilt, now_)) << "the MAC changed, so the generation moved";
 }
@@ -126,7 +127,7 @@ TEST_P(NetPrebuild, PrebuildFailsUnresolvedWithOneRequestAndNoRoute) {
     EXPECT_EQ(ip_.counters().send_unresolved, 1U);
     EXPECT_EQ(ip_.counters().arp_requests_sent, 1U);
     Ipv4 no_gateway{
-        queue_, {.address = aloe::testing::stack_ip, .prefix = 24, .arp_learning = true}
+        queue_, {.address = aloe::testing::stack_ip, .prefix = 24}
     };
     const auto no_route = no_gateway.prebuild(aloe::testing::far_ip, Ipv4Protocol::Tcp, now_);
     ASSERT_FALSE(no_route.has_value());
@@ -173,7 +174,7 @@ TEST_P(NetPrebuild, ARefusedSendFrameReturnsTheLoanAndLeavesTheFrameAsBuilt) {
     aloe::testing::StuckPort stuck{port_};
     aloe::loop::ShardQueueCounters counters;
     aloe::loop::ShardQueue<aloe::testing::StuckPort> queue{stuck, 0, 1, counters};
-    aloe::net::Ipv4<aloe::testing::StuckPort> ip{queue, aloe::testing::stack_config()};
+    aloe::net::Ipv4<aloe::testing::StuckPort, aloe::net::LearnedNeighbours> ip{queue, aloe::testing::stack_config()};
     ASSERT_EQ(ip.learn(aloe::testing::harness_ip, aloe::testing::harness_mac, now_), Taught::Created);
     const auto prebuilt = ip.prebuild(aloe::testing::harness_ip, Ipv4Protocol::Tcp, now_);
     ASSERT_TRUE(prebuilt.has_value());

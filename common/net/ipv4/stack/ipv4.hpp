@@ -17,12 +17,14 @@
 #include <arp_cache.hpp>
 #include <arp_resolution.hpp>
 #include <detail/ipv4_arp.hpp>
+#include <detail/ipv4_arp_settings.hpp>
 #include <detail/ipv4_input.hpp>
 #include <detail/ipv4_output.hpp>
 #include <detail/ipv4_routing.hpp>
 #include <ipv4_config.hpp>
 #include <ipv4_counters.hpp>
 #include <ipv4_datagram.hpp>
+#include <ipv4_neighbours.hpp>
 #include <ipv4_prebuilt.hpp>
 
 namespace aloe::net {
@@ -33,31 +35,41 @@ namespace aloe::net {
      * One object per shard, between `loop::ShardQueue` and the transports. `process` consumes a burst and
      * leaves every slot empty; `received` and `resolved` are the lists the caller drains until the next
      * `process`; `send` prepends the headers and fills the checksums by the device's offload or in software.
-     * ARP is private: the neighbours in `Ipv4Config::static_arp` resolve with no frame, and nothing else does
-     * unless `Ipv4Config::arp_learning` is on; then `send` fails `Unresolved` while a request is out or the learned
-     * table is full, `resolved` reports what frames taught the entries the table holds, `learn` and `resolve` seed
-     * the cache, and no frame creates an entry. On a multi-queue device `Ipv4Config::report_unsolicited_replies` also
-     * reports, without storing, a reply to us about an address the table does not hold, and `apply_resolution` takes
-     * what a sibling shard reported as a frame's mapping, used only by a shard that asked. With learning off a next hop
-     * outside the static table is `NoRoute`. Every member runs on the owning thread. Nothing here
+     * ARP is private, and the neighbour policy says how a next hop gets its MAC. With `StaticNeighbours` the entries of
+     * its configuration resolve with no frame, nothing else does, a next hop outside them is `NoRoute`, and the brick
+     * has none of the learning members. With `LearnedNeighbours` `send` fails `Unresolved` while a request is out or
+     * the learned table is full, `resolved` reports what frames taught the entries the table holds, `learn` and
+     * `resolve` seed the cache, and no frame creates an entry; on a multi-queue device
+     * `LearnedNeighboursConfig::report_unsolicited_replies` also reports, without storing, a reply to us about an
+     * address the table does not hold, and `apply_resolution` takes what a sibling shard reported as a frame's mapping,
+     * used only by a shard that asked. Every member runs on the owning thread. Nothing here
      * is synchronised, blocks, throws after construction, logs, reads a clock, or allocates after
      * construction except packets.
      */
-    template <device::IsDevice DeviceT>
+    template <device::IsDevice DeviceT, IsNeighbours NeighboursT = Neighbours>
     class Ipv4 {
     public:
-        using Device   = DeviceT;
-        using Packet   = Device::Packet;
-        using Prebuilt = Ipv4Prebuilt<LearnedValidity>;  ///< A template from `prebuild`, whose age `stale` reads.
+        using Device          = DeviceT;
+        using Packet          = Device::Packet;
+        using NeighbourPolicy = NeighboursT;
+        /// A template from `prebuild`, whose age `stale` reads.
+        using Prebuilt        = Ipv4Prebuilt<typename NeighboursT::Validity>;
+
+        /// Whether the brick resolves its neighbours on the wire and has the learning members.
+        static constexpr bool learns_neighbours = NeighboursT::learns;
 
         static constexpr std::size_t headers_size = detail::Output<Device>::headers_size;
 
-        /// Validates and throws std::invalid_argument; transmits nothing.
-        Ipv4(loop::ShardQueue<Device>& owner, const Ipv4Config& config)
+        /// Validates and throws std::invalid_argument; transmits nothing. With no neighbour configuration a static
+        /// brick has an empty table, and a learning one the defaults.
+        Ipv4(loop::ShardQueue<Device>& owner,
+             const Ipv4Config& config,
+             const typename NeighboursT::Config& neighbours = {})
             : queue_{owner},
               config_{validated(config)},
+              settings_{validated(config_, detail::arp_settings(neighbours))},
               routing_{config_.address, config_.prefix, config_.gateway},
-              arp_{owner, config_, counters_},
+              arp_{owner, config_, settings_, counters_},
               output_{owner, arp_, routing_, config_, counters_},
               input_{owner, arp_, output_, routing_, config_, counters_} {
         }
@@ -91,8 +103,11 @@ namespace aloe::net {
         }
 
         /// The mappings ARP frames gave entries the table holds in the last `process`, until the next one, and with
-        /// `Ipv4Config::report_unsolicited_replies` the replies to us about addresses it does not hold, not stored.
-        [[nodiscard]] std::span<const ArpResolution> resolved() const noexcept {
+        /// `LearnedNeighboursConfig::report_unsolicited_replies` the replies to us about addresses it does not hold,
+        /// not stored.
+        [[nodiscard]] std::span<const ArpResolution> resolved() const noexcept
+            requires NeighboursT::learns
+        {
             return arp_.resolved();
         }
 
@@ -120,7 +135,7 @@ namespace aloe::net {
          * Routes and looks the hop up as `send` does, counting `send_no_route` and `send_unresolved` and sending the
          * ARP request when the cache asks. The template's `validity.valid_until` is the end of the entry's reachable
          * time while it is fresh, a request interval from `now` while it is stale, and never for a broadcast or
-         * multicast destination or a static next hop; its `validity.generation` is `generation()` as it stands.
+         * multicast destination or a static next hop; its `validity.generation` is the learned table's as it stands.
          */
         [[nodiscard]] std::expected<Prebuilt, SendError> prebuild(const wire::Ipv4Address destination,
                                                                   const wire::Ipv4Protocol protocol,
@@ -129,14 +144,16 @@ namespace aloe::net {
         }
 
         /// Whether a template this brick built must be built again before the next send: at or past its
-        /// `valid_until`, or `generation()` moved since it was built.
+        /// `valid_until`, or the learned table's generation moved since it was built. A static brick's never is.
         [[nodiscard]] bool stale(const Prebuilt& prebuilt, const core::TimePoint now) const noexcept {
             return arp_.stale(prebuilt.validity, now);
         }
 
         /// Moves when a learned MAC changes or goes: a template of an older generation may name a stale next hop, and
-        /// `stale` says so. The static table never moves it, and with learning off nothing does.
-        [[nodiscard]] std::uint64_t generation() const noexcept {
+        /// `stale` says so.
+        [[nodiscard]] std::uint64_t generation() const noexcept
+            requires NeighboursT::learns
+        {
             return arp_.generation();
         }
 
@@ -155,9 +172,11 @@ namespace aloe::net {
         }
 
         /// The next hop's MAC from the cache, or nothing with a request on its way: how a program pre-resolves its
-        /// router. With learning off, the static table's answer alone, and never a request.
+        /// router.
         [[nodiscard]] std::optional<wire::MacAddress> resolve(const wire::Ipv4Address hop,
-                                                              const core::TimePoint now) noexcept {
+                                                              const core::TimePoint now) noexcept
+            requires NeighboursT::learns
+        {
             return arp_.resolve(hop, now);
         }
 
@@ -166,20 +185,21 @@ namespace aloe::net {
          *
          * `Created` for a new entry and `Updated` for one the table held, either way confirmed at `now` with `mac`.
          * Otherwise nothing is stored: `Full` when the table has no slot for a new address, counted in
-         * `arp_table_full`; `Static` or `Conflict` for an address of the static table; and `Off` with learning off,
-         * where a neighbour is named in `Ipv4Config::static_arp` instead. Appends nothing to `resolved()`. A
-         * resolution another shard reported goes to `apply_resolution`, which creates nothing.
+         * `arp_table_full`. Appends nothing to `resolved()`. A resolution another shard reported goes to
+         * `apply_resolution`, which creates nothing.
          */
         [[nodiscard]] ArpCache::Taught
-        learn(const wire::Ipv4Address address, const wire::MacAddress mac, const core::TimePoint now) noexcept {
+        learn(const wire::Ipv4Address address, const wire::MacAddress mac, const core::TimePoint now) noexcept
+            requires NeighboursT::learns
+        {
             return arp_.learn(address, mac, now);
         }
 
-        /// Whether a unicast next hop can ever have a MAC: learning is on, or the static table holds an entry. When
+        /// Whether a unicast next hop can ever have a MAC: the brick learns, or its static table holds an entry. When
         /// false, every unicast `send` and `prebuild` fails `NoRoute`, while ARP and echo requests are still answered
         /// at the frame's source MAC; `tcp::Stack` refuses such a brick.
         [[nodiscard]] bool resolves_neighbours() const noexcept {
-            return config_.arp_learning || !config_.static_arp.empty();
+            return settings_.cache.learning || !settings_.entries.empty();
         }
 
         /// A resolution another shard reported: fills, refreshes or changes an entry this brick holds, and otherwise
@@ -187,7 +207,9 @@ namespace aloe::net {
         /// extends the entry's life only when it answers a request this brick has outstanding (`ArpCache::update`).
         void apply_resolution(const wire::Ipv4Address address,
                               const wire::MacAddress mac,
-                              const core::TimePoint now) noexcept {
+                              const core::TimePoint now) noexcept
+            requires NeighboursT::learns
+        {
             arp_.apply_resolution(address, mac, now);
         }
 
@@ -202,8 +224,8 @@ namespace aloe::net {
 
         /**
          * @brief Where a unicast datagram to `destination` would be sent: the destination itself on the
-         * subnet, the gateway off it, or nothing when there is none, or, with learning off, when that hop has no
-         * static entry.
+         * subnet, the gateway off it, or nothing when there is none, or, with `StaticNeighbours`, when that hop has no
+         * entry.
          *
          * A route question with no side effect: no ARP lookup, no request, no counter. `send` decides
          * the same way. Broadcast and multicast destinations are not routed and answer with themselves.
@@ -270,30 +292,40 @@ namespace aloe::net {
                     throw std::invalid_argument{"Ipv4Config::gateway must be another unicast host"};
                 }
             }
-            const std::span<const ArpResolution> table{config.static_arp};
+            return config;
+        }
+
+        /// The static entries checked against `config`, which is valid: the learned table's capacity and durations are
+        /// `ArpCache`'s to check.
+        [[nodiscard]] static const detail::ArpSettings& validated(const Ipv4Config& config,
+                                                                  const detail::ArpSettings& settings) {
+            const wire::Ipv4Subnet subnet{config.address, config.prefix};
+            const std::span<const ArpResolution> table{settings.entries};
             for (std::size_t index = 0; index < table.size(); ++index) {
                 const auto& [address, mac] = table[index];
                 if (!subnet.contains(address) || !unicast_host(address, subnet) || address == config.address) {
                     throw std::invalid_argument{
-                        "Ipv4Config::static_arp: every address must be another unicast host on the subnet"};
+                        "StaticNeighbours::Config::entries: every address must be another unicast host on the subnet"};
                 }
                 if (mac == wire::MacAddress{} || mac.is_multicast()) {
-                    throw std::invalid_argument{"Ipv4Config::static_arp: every MAC must be unicast and not zero"};
+                    throw std::invalid_argument{
+                        "StaticNeighbours::Config::entries: every MAC must be unicast and not zero"};
                 }
                 const std::span<const ArpResolution> earlier = table.first(index);
                 if (std::ranges::find(earlier, address, &ArpResolution::address) != earlier.end()) {
-                    throw std::invalid_argument{"Ipv4Config::static_arp lists an address twice"};
+                    throw std::invalid_argument{"StaticNeighbours::Config::entries lists an address twice"};
                 }
             }
-            if (!config.arp_learning && config.gateway.has_value() &&
+            if (!settings.cache.learning && config.gateway.has_value() &&
                 std::ranges::find(table, *config.gateway, &ArpResolution::address) == table.end()) {
-                throw std::invalid_argument{"Ipv4Config::gateway needs a static_arp entry while arp_learning is off"};
+                throw std::invalid_argument{"Ipv4Config::gateway needs an entry in StaticNeighbours::Config::entries"};
             }
-            return config;  // the ARP capacity and durations are ArpCache's to check, with learning on
+            return settings;
         }
 
         loop::ShardQueue<Device>& queue_;
         Ipv4Config config_;
+        detail::ArpSettings settings_;  ///< What the policy's configuration gave `arp_`, which reads it.
         detail::Routing routing_;
         Ipv4Counters counters_{};
         detail::Arp<Device> arp_;

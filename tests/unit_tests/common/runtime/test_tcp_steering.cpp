@@ -27,9 +27,10 @@
 namespace {
 
     using namespace std::chrono_literals;
-    using Stack   = aloe::runtime::TcpStack<aloe::fabric::Port>;
-    using Runtime = aloe::runtime::Runtime<aloe::fabric::Port, Stack>;
-    using Stream  = Stack::StreamType;
+    using Stack         = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
+    using Runtime       = aloe::runtime::Runtime<aloe::fabric::Port, Stack>;
+    using StaticStack   = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
+    using StaticRuntime = aloe::runtime::Runtime<aloe::fabric::Port, StaticStack>;
 
     constexpr std::uint16_t queues    = 4;
     constexpr std::size_t connections = 24;
@@ -54,7 +55,8 @@ namespace {
     }
 
     /// Echoes what it reads with the serving shard's index appended, then closes.
-    aloe::runtime::task<void> echo(Stream stream, const std::uint16_t index) {
+    template <typename StreamT>
+    aloe::runtime::task<void> echo(StreamT stream, const std::uint16_t index) {
         const auto readable = co_await stream.readable(4);
         if (!readable) {
             co_return;
@@ -72,7 +74,8 @@ namespace {
     /// Counts itself in `listening` just before its first `accept`: the sender creates the listener synchronously on
     /// this shard thread, before the shard processes another frame, so once every shard is counted a SYN on any
     /// queue finds its listener.
-    aloe::runtime::task<void> serve(Stack::StreamsType* streams,
+    template <typename StreamsT>
+    aloe::runtime::task<void> serve(StreamsT* streams,
                                     aloe::runtime::Scheduler scheduler,
                                     const std::uint16_t index,
                                     std::atomic<int>* listening) {
@@ -97,7 +100,8 @@ namespace {
     }
 
     /// Opens `connections` one after another and checks each stamp against `queue_for`.
-    aloe::runtime::task<void> client(Stack::StreamsType* streams,
+    template <typename StreamsT>
+    aloe::runtime::task<void> client(StreamsT* streams,
                                      const aloe::device::RssDescription* steering,
                                      std::atomic<int>* done,
                                      std::atomic<int>* wrong) {
@@ -132,6 +136,31 @@ namespace {
         }
     }
 
+    /// Starts both runtimes, has every server shard listen, runs `client` on the client's one shard, and stops and
+    /// joins both once it is done or has failed.
+    template <typename StackT>
+    void serve_every_connection(aloe::runtime::Runtime<aloe::fabric::Port, StackT>& server,
+                                aloe::runtime::Runtime<aloe::fabric::Port, StackT>& client_runtime,
+                                const aloe::device::RssDescription& steering,
+                                std::atomic<int>& done,
+                                std::atomic<int>& wrong) {
+        server.start();
+        client_runtime.start();
+        std::atomic<int> listening{0};
+        for (std::uint16_t index = 0; index < queues; ++index) {
+            server.spawn(index,
+                         serve(&server.shard(index).stack().streams(), server.scheduler(index), index, &listening));
+        }
+        EXPECT_TRUE(eventually([&] { return listening.load(std::memory_order_acquire) == queues; }))
+            << "every shard listens before the first SYN";
+        client_runtime.spawn(0, client(&client_runtime.shard(0).stack().streams(), &steering, &done, &wrong));
+        EXPECT_TRUE(eventually([&] { return done.load() == connections || wrong.load() >= 100; }));
+        client_runtime.stop();
+        server.stop();
+        client_runtime.join();
+        server.join();
+    }
+
 }  // namespace
 
 TEST(TcpSteering, AllConnectionsStayOnTheirShard) {
@@ -144,16 +173,12 @@ TEST(TcpSteering, AllConnectionsStayOnTheirShard) {
         .shard = {.idle = aloe::runtime::IdlePolicy::Yield, .yield_after = 10}
     };
     Runtime server{
-        config,
-        server_port,
-        aloe::net::Ipv4Config{.address = server_ip, .prefix = 24, .arp_learning = true},
-        aloe::tcp::TcpConfig{}
+        config, server_port, aloe::net::Ipv4Config{.address = server_ip, .prefix = 24},
+          aloe::tcp::TcpConfig{}
     };
     Runtime client_runtime{
-        config,
-        client_port,
-        aloe::net::Ipv4Config{.address = client_ip, .prefix = 24, .arp_learning = true},
-        aloe::tcp::TcpConfig{}
+        config, client_port, aloe::net::Ipv4Config{.address = client_ip, .prefix = 24},
+          aloe::tcp::TcpConfig{}
     };
     for (std::uint16_t index = 0; index < queues; ++index) {
         ASSERT_EQ(server.shard(index).stack().ip().learn(client_ip, client_mac, aloe::core::Clock::now()),
@@ -161,20 +186,7 @@ TEST(TcpSteering, AllConnectionsStayOnTheirShard) {
     }
     ASSERT_EQ(client_runtime.shard(0).stack().ip().learn(server_ip, server_mac, aloe::core::Clock::now()),
               aloe::net::ArpCache::Taught::Created);
-    server.start();
-    client_runtime.start();
-    std::atomic<int> listening{0};
-    for (std::uint16_t index = 0; index < queues; ++index) {
-        server.spawn(index, serve(&server.shard(index).stack().streams(), server.scheduler(index), index, &listening));
-    }
-    ASSERT_TRUE(eventually([&] { return listening.load(std::memory_order_acquire) == queues; }))
-        << "every shard listens before the first SYN";
-    client_runtime.spawn(0, client(&client_runtime.shard(0).stack().streams(), &server_port.steering(), &done, &wrong));
-    EXPECT_TRUE(eventually([&] { return done.load() == connections || wrong.load() >= 100; }));
-    client_runtime.stop();
-    server.stop();
-    client_runtime.join();
-    server.join();
+    serve_every_connection(server, client_runtime, server_port.steering(), done, wrong);
     EXPECT_EQ(done.load(), connections);
     EXPECT_EQ(wrong.load(), 0) << "every reply came from the queue the hash selects";
     std::uint64_t accepted = 0;
@@ -186,6 +198,43 @@ TEST(TcpSteering, AllConnectionsStayOnTheirShard) {
     }
     EXPECT_EQ(accepted, connections);
     EXPECT_EQ(client_runtime.shard(0).stack().tcp().counters().dropped_no_connection, 0U);
+}
+
+// The same flows over static stacks, each table naming the other side: ARP frames would land on queue 0 and nothing is
+// forwarded, yet every shard reaches the client from its own table.
+TEST(TcpSteering, AStaticStackOnSeveralQueuesAcceptsOnEveryShard) {
+    aloe::fabric::Fabric fabric;
+    auto& server_port = fabric.add_port({.mac = server_mac, .queues = queues, .pool_size = 256});
+    auto& client_port = fabric.add_port({.mac = client_mac, .queues = 1, .pool_size = 256, .queue_depth = 4096});
+    std::atomic<int> done{0};
+    std::atomic<int> wrong{0};
+    const aloe::runtime::RuntimeConfig config{
+        .shard = {.idle = aloe::runtime::IdlePolicy::Yield, .yield_after = 10}
+    };
+    StaticRuntime server{
+        config,
+        server_port,
+        aloe::net::Ipv4Config{.address = server_ip, .prefix = 24},
+        aloe::tcp::TcpConfig{},
+        aloe::net::StaticNeighboursConfig{.entries = {{.address = client_ip, .mac = client_mac}}}
+    };
+    StaticRuntime client_runtime{
+        config,
+        client_port,
+        aloe::net::Ipv4Config{.address = client_ip, .prefix = 24},
+        aloe::tcp::TcpConfig{},
+        aloe::net::StaticNeighboursConfig{.entries = {{.address = server_ip, .mac = server_mac}}}
+    };
+    serve_every_connection(server, client_runtime, server_port.steering(), done, wrong);
+    EXPECT_EQ(done.load(), connections);
+    EXPECT_EQ(wrong.load(), 0) << "every reply came from the queue the hash selects";
+    for (std::uint16_t index = 0; index < queues; ++index) {
+        const auto& counters = server.shard(index).stack().ip().counters();
+        EXPECT_EQ(counters.arp_requests_sent, 0U) << "shard " << index;
+        EXPECT_EQ(counters.resolutions, 0U) << "shard " << index;
+    }
+    EXPECT_EQ(client_runtime.shard(0).stack().ip().counters().arp_requests_sent, 0U);
+    EXPECT_EQ(client_runtime.shard(0).stack().ip().counters().resolutions, 0U);
 }
 
 TEST(TcpSteering, GatewayReplyOnQueueZeroReachesTheShardThatAsked) {
@@ -201,7 +250,7 @@ TEST(TcpSteering, GatewayReplyOnQueueZeroReachesTheShardThatAsked) {
     Runtime server{
         config,
         server_port,
-        aloe::net::Ipv4Config{.address = server_ip, .prefix = 24, .gateway = gateway_ip, .arp_learning = true},
+        aloe::net::Ipv4Config{.address = server_ip, .prefix = 24, .gateway = gateway_ip},
         aloe::tcp::TcpConfig{}
     };
     // The gateway, scripted on this thread: answers the ARP request (which lands on queue 0 of the server, being
@@ -285,10 +334,8 @@ TEST(TcpSteering, StopRacesArpForward) {
             .shard = {.idle = aloe::runtime::IdlePolicy::Yield, .yield_after = 1}
         };
         Runtime server{
-            config,
-            server_port,
-            aloe::net::Ipv4Config{.address = server_ip, .prefix = 24, .arp_learning = true},
-            aloe::tcp::TcpConfig{}
+            config, server_port, aloe::net::Ipv4Config{.address = server_ip, .prefix = 24},
+              aloe::tcp::TcpConfig{}
         };
         server.start();
         std::jthread replies{[&] {

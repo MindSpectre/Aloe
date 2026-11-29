@@ -17,12 +17,15 @@ namespace aloe::benchmarks {
 
     namespace {
 
-        using Device  = StampedDevice<ethdev::Port>;
-        using Stack   = runtime::TcpStack<Device>;
-        using Runtime = runtime::Runtime<Device, Stack>;
+        using Device = StampedDevice<ethdev::Port>;
+
+        /// The runtime's stack over an IP brick whose neighbours are `NeighboursT`.
+        template <net::IsNeighbours NeighboursT>
+        using Stack = runtime::TcpStack<Device, tcp::NewReno, NeighboursT>;
 
         /// The tick-to-trade application as a task.
-        runtime::task<void> trade(Stack::StreamsType* streams,
+        template <typename StreamsT>
+        runtime::task<void> trade(StreamsT* streams,
                                   const runtime::Scheduler scheduler,
                                   Device* device,
                                   RunState* state,
@@ -66,7 +69,8 @@ namespace aloe::benchmarks {
         }
 
         /// The gateway application as a task.
-        runtime::task<void> orders(Stack::StreamsType* streams,
+        template <typename StreamsT>
+        runtime::task<void> orders(StreamsT* streams,
                                    const runtime::Scheduler scheduler,
                                    Device* device,
                                    RunState* state,
@@ -106,6 +110,52 @@ namespace aloe::benchmarks {
             state->finish();
         }
 
+        /// Level 1 over stacks whose IP brick's neighbours are `NeighboursT`.
+        template <net::IsNeighbours NeighboursT>
+        void run_runtime_over(RunState& state,
+                              Device& device,
+                              const PeerConfig& peer_config,
+                              const std::optional<unsigned> stack_core) {
+            runtime::Runtime<Device, Stack<NeighboursT>> runtime{
+                {.shard       = {.idle = runtime::IdlePolicy::Spin},
+                 .threads     = {{.cpu = stack_core, .name = "aloe-bench-shard"}},
+                 .thread_hook = ethdev::register_thread},
+                device,
+                stack_ip_config(peer_config),
+                stack_tcp_config(),
+                venue_neighbours<NeighboursT>(peer_config)
+            };
+            auto* streams = &runtime.shard(0).stack().streams();
+            if (state.config.round == Round::Tick) {
+                // The peer's SYN may already wait in the ring, and a step receives before it runs the task whose accept
+                // would listen, so the brick would reset it. The listener opens here, before the first step, as level
+                // 0's does before its loop; the task's accept finds it.
+                if (const auto listening = streams->ensure_listener(peer_config.stack_port); !listening) {
+                    state.fail(
+                        std::format("level 1: listen refused, stream error {}", static_cast<int>(listening.error())));
+                    return;
+                }
+            }
+            runtime.start();
+            if (state.config.round == Round::Tick) {
+                runtime.spawn(0, trade(streams, runtime.scheduler(0), &device, &state, peer_config.stack_port));
+            } else {
+                runtime.spawn(0,
+                              orders(streams,
+                                     runtime.scheduler(0),
+                                     &device,
+                                     &state,
+                                     {.address = peer_config.peer_ip, .port = peer_config.peer_port}));
+            }
+            state.stop.wait(false);
+            runtime.stop();
+            runtime.join();
+            check_stack_counters(state,
+                                 runtime.shard(0).stack().tcp().counters(),
+                                 runtime.shard(0).stack().ip().counters(),
+                                 runtime.counters(0).queue);
+        }
+
     }  // namespace
 
     void run_runtime(RunState& state,
@@ -113,43 +163,11 @@ namespace aloe::benchmarks {
                      const PeerConfig& peer_config,
                      const bool arp_on_wire,
                      const std::optional<unsigned> stack_core) {
-        Runtime runtime{
-            {.shard       = {.idle = runtime::IdlePolicy::Spin},
-             .threads     = {{.cpu = stack_core, .name = "aloe-bench-shard"}},
-             .thread_hook = ethdev::register_thread},
-            device,
-            stack_ip_config(peer_config, arp_on_wire),
-            stack_tcp_config()
-        };
-        Stack::StreamsType* streams = &runtime.shard(0).stack().streams();
-        if (state.config.round == Round::Tick) {
-            // The peer's SYN may already wait in the ring, and a step receives before it runs the task whose accept
-            // would listen, so the brick would reset it. The listener opens here, before the first step, as level 0's
-            // does before its loop; the task's accept finds it.
-            if (const auto listening = streams->ensure_listener(peer_config.stack_port); !listening) {
-                state.fail(
-                    std::format("level 1: listen refused, stream error {}", static_cast<int>(listening.error())));
-                return;
-            }
-        }
-        runtime.start();
-        if (state.config.round == Round::Tick) {
-            runtime.spawn(0, trade(streams, runtime.scheduler(0), &device, &state, peer_config.stack_port));
+        if (arp_on_wire) {
+            run_runtime_over<net::LearnedNeighbours>(state, device, peer_config, stack_core);
         } else {
-            runtime.spawn(0,
-                          orders(streams,
-                                 runtime.scheduler(0),
-                                 &device,
-                                 &state,
-                                 {.address = peer_config.peer_ip, .port = peer_config.peer_port}));
+            run_runtime_over<net::StaticNeighbours>(state, device, peer_config, stack_core);
         }
-        state.stop.wait(false);
-        runtime.stop();
-        runtime.join();
-        check_stack_counters(state,
-                             runtime.shard(0).stack().tcp().counters(),
-                             runtime.shard(0).stack().ip().counters(),
-                             runtime.counters(0).queue);
     }
 
 }  // namespace aloe::benchmarks

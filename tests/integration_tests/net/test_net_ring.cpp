@@ -21,7 +21,7 @@
 namespace {
 
     using Packet = aloe::ethdev::Packet;
-    using Ipv4   = aloe::net::Ipv4<aloe::ethdev::Port>;
+    using Ipv4   = aloe::net::Ipv4<aloe::ethdev::Port, aloe::net::LearnedNeighbours>;
 
     constexpr aloe::wire::Ipv4Address stack_ip{10, 0, 0, 2};
     constexpr aloe::wire::Ipv4Address peer_ip{10, 0, 0, 1};
@@ -37,7 +37,7 @@ namespace {
         aloe::loop::ShardQueueCounters counters_;
         aloe::loop::ShardQueue<aloe::ethdev::Port> queue_{port_, 0, 16, counters_};
         Ipv4 ip_{
-            queue_, {.address = stack_ip, .prefix = 24, .arp_learning = true}
+            queue_, {.address = stack_ip, .prefix = 24}
         };
         aloe::core::TimePoint now_{};
         std::vector<Packet> burst_ = std::vector<Packet>(64);
@@ -116,7 +116,7 @@ TEST_F(NetRing, AnEchoRequestIsAnsweredOnRealMbufs) {
 TEST_F(NetRing, ASentSegmentComesBackThroughTheRingIntoTheUdpList) {
     // A second brick on the same queue plays the peer: our own address as a source would be martian.
     Ipv4 peer{
-        queue_, {.address = peer_ip, .prefix = 24, .arp_learning = true}
+        queue_, {.address = peer_ip, .prefix = 24}
     };
     ASSERT_EQ(peer.learn(stack_ip, port_.mac(), now_), aloe::net::ArpCache::Taught::Created);
     auto packet = peer.allocate();

@@ -22,6 +22,7 @@ target_link_libraries(${NET}.Arp PUBLIC
 ##############################################################################
 add_library(${NET}.Stack INTERFACE
         ipv4/stack/detail/ipv4_arp.hpp
+        ipv4/stack/detail/ipv4_arp_settings.hpp
         ipv4/stack/detail/ipv4_input.hpp
         ipv4/stack/detail/ipv4_output.hpp
         ipv4/stack/detail/ipv4_routing.hpp
@@ -30,6 +31,7 @@ add_library(${NET}.Stack INTERFACE
         ipv4/stack/ipv4_config.hpp
         ipv4/stack/ipv4_counters.hpp
         ipv4/stack/ipv4_datagram.hpp
+        ipv4/stack/ipv4_neighbours.hpp
         ipv4/stack/ipv4_prebuilt.hpp
 )
 target_include_directories(${NET}.Stack INTERFACE

@@ -47,16 +47,13 @@ namespace {
     class TcpRefusingNextHopGone : public aloe::testing::TcpRefusingFixture {
     protected:
         TcpRefusingNextHopGone()
-            : TcpRefusingFixture{arp_expiring()} {
+            : TcpRefusingFixture{aloe::testing::stack_config(), arp_expiring()} {
             configure_tcp({.unresolved_polls = 3});
         }
 
     private:
-        [[nodiscard]] static aloe::net::Ipv4Config arp_expiring() {
-            aloe::net::Ipv4Config config = aloe::testing::stack_config();
-            config.arp_reachable         = 50ms;
-            config.arp_expire            = 100ms;
-            return config;
+        [[nodiscard]] static aloe::net::LearnedNeighboursConfig arp_expiring() {
+            return {.reachable = 50ms, .expire = 100ms};
         }
     };
 

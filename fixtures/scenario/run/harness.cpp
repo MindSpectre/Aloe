@@ -37,11 +37,8 @@ namespace aloe::scenario {
               fabric_.add_port({.mac = config.stack_mac, .pool_size = config.pool_size, .offloads = config.offloads})},
           queue_{stack_port_, 0, ring_capacity, counters_},
           ip_{queue_,
-              net::Ipv4Config{.address       = config.stack_address,
-                              .prefix        = config.prefix,
-                              .arp_learning  = true,
-                              .arp_reachable = config.arp_lifetime,
-                              .arp_expire    = 2 * config.arp_lifetime}},
+              net::Ipv4Config{.address = config.stack_address, .prefix = config.prefix},
+              net::LearnedNeighboursConfig{.reachable = config.arp_lifetime, .expire = 2 * config.arp_lifetime}},
           wheel_{config.resolution, core::TimePoint{}}, tcp_{ip_, wheel_, config.tcp}, burst_(burst_size) {
         if (ip_.learn(config.peer_address, config.peer_mac, core::TimePoint{}) != net::ArpCache::Taught::Created) {
             throw std::runtime_error{"the harness could not seed the peer's ARP entry"};

@@ -51,7 +51,7 @@ namespace aloe::tcp {
      */
     template <typename Ip, typename CongestionControl>
     class Stack {
-        static_assert(IsIp<Ip>, "tcp::Stack needs net::Ipv4<Device>, or an IP brick with the same members");
+        static_assert(IsIp<Ip>, "tcp::Stack needs net::Ipv4<Device, Neighbours>, or an IP brick with the same members");
         static_assert(IsCongestionControl<CongestionControl>,
                       "tcp::Stack needs a congestion control: a State and the reset, window, target and on_* hooks");
         static_assert(Ip::Prebuilt::size + wire::TcpHeader::max_size <= device::packet_headroom,
@@ -85,8 +85,9 @@ namespace aloe::tcp {
             if (!ip.resolves_neighbours()) {
                 // Every SYN would be dropped unanswered as dropped_no_route and every connect would return NoRoute: a
                 // start that fails instead, as the IP brick refuses a gateway it could not reach.
-                throw std::invalid_argument{"tcp::Stack: the IP brick can resolve no neighbour: name them in "
-                                            "Ipv4Config::static_arp or switch arp_learning on"};
+                throw std::invalid_argument{
+                    "tcp::Stack: the IP brick can resolve no neighbour: give net::StaticNeighbours "
+                    "its entries, or build the brick with net::LearnedNeighbours"};
             }
             for (ControlBlock& block : context_.blocks) {
                 connections_.emplace_back(typename ConnectionType::PrivateTag{}, block);

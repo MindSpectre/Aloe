@@ -72,7 +72,8 @@ namespace {
                                                aloe::fabric::EmulatedOffloads::Checksums),
                              aloe::testing::offloads_name);
 
-    static_assert(std::same_as<aloe::net::Ipv4<aloe::fabric::Port>::Device, aloe::fabric::Port>);
+    static_assert(
+        std::same_as<aloe::net::Ipv4<aloe::fabric::Port, aloe::net::LearnedNeighbours>::Device, aloe::fabric::Port>);
 
 }  // namespace
 
@@ -180,7 +181,7 @@ TEST_P(NetSend, AnUnresolvedSendHandsThePacketBackAndRateLimitsRequests) {
 
 TEST_P(NetSend, NoGatewayMeansNoRoute) {
     Ipv4 lone{
-        queue_, {.address = stack_ip, .prefix = 24, .arp_learning = true}
+        queue_, {.address = stack_ip, .prefix = 24}
     };
     const auto result = lone.send(udp_segment(aloe::frames::pattern(8)), udp_to(far_ip), now_);
     ASSERT_FALSE(result.has_value());
@@ -223,7 +224,7 @@ TEST_P(NetSend, ARefusedSendReturnsThePacketExactlyAsBuilt) {
     aloe::testing::StuckPort stuck{port_};
     aloe::loop::ShardQueueCounters counters;
     aloe::loop::ShardQueue<aloe::testing::StuckPort> queue{stuck, 0, 1, counters};  // a ring of one
-    aloe::net::Ipv4<aloe::testing::StuckPort> ip{queue, aloe::testing::stack_config()};
+    aloe::net::Ipv4<aloe::testing::StuckPort, aloe::net::LearnedNeighbours> ip{queue, aloe::testing::stack_config()};
     ASSERT_EQ(ip.learn(harness_ip, harness_mac, now_), Taught::Created);
 
     ASSERT_TRUE(ip.send(udp_segment(aloe::frames::pattern(4)), udp_to(harness_ip), now_).has_value())
@@ -255,7 +256,7 @@ TEST_P(NetSend, RouteQueryHasNoSideEffects) {
     EXPECT_EQ(ip_.next_hop(harness_ip), harness_ip) << "on the subnet: the destination itself";
     EXPECT_EQ(ip_.next_hop(far_ip), gateway_ip) << "off the subnet: the gateway";
     const Ipv4 without_gateway{
-        queue_, {.address = stack_ip, .prefix = 24, .arp_learning = true}
+        queue_, {.address = stack_ip, .prefix = 24}
     };
     EXPECT_FALSE(without_gateway.next_hop(far_ip).has_value());
     EXPECT_EQ(without_gateway.next_hop(harness_ip), harness_ip);

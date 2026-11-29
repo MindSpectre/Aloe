@@ -25,6 +25,11 @@ namespace {
     using aloe::wire::TcpFlags;
     using aloe::wire::TcpSequence;
     using TcpHandshake = aloe::testing::TcpFixture;
+    using StaticIp     = aloe::net::Ipv4<aloe::fabric::Port, aloe::net::StaticNeighbours>;
+    using LearnedIp    = aloe::net::Ipv4<aloe::fabric::Port, aloe::net::LearnedNeighbours>;
+
+    static_assert(aloe::tcp::IsIp<StaticIp>);
+    static_assert(aloe::tcp::IsIp<LearnedIp>);
 
     INSTANTIATE_TEST_SUITE_P(Offloads,
                              TcpHandshake,
@@ -150,16 +155,14 @@ namespace {
 
     constexpr aloe::wire::Ipv4Address outside_the_table{10, 0, 0, 77};  ///< On the subnet, in no static entry.
 
-    /// A stack whose IP brick has learning off and a static entry for the harness alone: the default a deployment
-    /// gets, where a neighbour outside the table has no next hop.
-    class TcpHandshakeStatic : public aloe::testing::TcpFixture {
+    /// A stack whose IP brick is static with an entry for the harness alone: the default a deployment gets, where a
+    /// neighbour outside the table has no next hop.
+    class TcpHandshakeStatic : public aloe::testing::BasicTcpFixture<aloe::net::StaticNeighbours> {
     protected:
         TcpHandshakeStatic()
-            : TcpFixture{
-                  aloe::net::Ipv4Config{
-                                        .address    = aloe::testing::stack_ip,
-                                        .prefix     = 24,
-                                        .static_arp = {{.address = aloe::testing::harness_ip, .mac = aloe::testing::harness_mac}}}
+            : BasicTcpFixture{
+                  {.address = aloe::testing::stack_ip, .prefix = 24},
+                  {.entries = {{.address = aloe::testing::harness_ip, .mac = aloe::testing::harness_mac}}}
         } {
         }
 
@@ -181,8 +184,8 @@ namespace {
     class TcpHandshakeNoGateway : public aloe::testing::TcpFixture {
     protected:
         TcpHandshakeNoGateway()
-            : TcpFixture{
-                  aloe::net::Ipv4Config{.address = aloe::testing::stack_ip, .prefix = 24, .arp_learning = true}
+            : BasicTcpFixture{
+                  aloe::net::Ipv4Config{.address = aloe::testing::stack_ip, .prefix = 24}
         } {
         }
     };
@@ -909,7 +912,7 @@ TEST_P(TcpHandshake, UnresolvedSynAckFreesTheUnownedSlotSilently) {
 TEST_P(TcpHandshake, UnresolvedFinClosesAnEstablishedConnection) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    advance(121s);  // past arp_expire: the harness's MAC is forgotten and nobody answers for it again
+    advance(121s);  // past the table's expiry: the harness's MAC is forgotten and nobody answers for it again
     c->close();
     EXPECT_EQ(c->state(), aloe::tcp::State::FinWait1);
     EXPECT_EQ(tcp_->counters().send_unresolved, 1U) << "the FIN waits for ARP";
@@ -942,7 +945,7 @@ TEST_P(TcpHandshake, AbortInSynSentSendsNoReset) {
 
 TEST_P(TcpHandshake, NoRouteTakesNoSlot) {
     Ipv4 bare{
-        queue_, {.address = aloe::testing::stack_ip, .prefix = 24, .arp_learning = true}
+        queue_, {.address = aloe::testing::stack_ip, .prefix = 24}
     };
     Tcp tcp{bare, wheel_, {.connections = 1}};
     const auto failed = tcp.connect({.address = aloe::testing::far_ip, .port = 7}, now_);
@@ -1131,28 +1134,35 @@ TEST_P(TcpHandshake, ConfigValidation) {
 }
 
 TEST_P(TcpHandshake, AStackOverABrickThatResolvesNoNeighbourIsRefused) {
-    // Learning off and an empty static table: every SYN would be dropped as having no next hop and every connect would
+    // A static brick with an empty table: every SYN would be dropped as having no next hop and every connect would
     // find no route, so the stack refuses to start and says what to do.
-    const aloe::net::Ipv4Config config{.address = aloe::testing::stack_ip, .prefix = 24};
-    Ipv4 bare{queue_, config};  // over the fixture's queue: its own brick stays idle meanwhile
+    StaticIp bare{
+        queue_,
+        {.address = aloe::testing::stack_ip,
+          .prefix  = 24}
+    };  // over the fixture's queue: its own brick stays idle meanwhile
     ASSERT_FALSE(bare.resolves_neighbours());
     std::string message;
     try {
-        const Tcp refused{bare, wheel_, {}};
+        const aloe::tcp::Stack<StaticIp> refused{bare, wheel_, {}};
     } catch (const std::invalid_argument& error) {
         message = error.what();
     }
     ASSERT_FALSE(message.empty()) << "the stack was built";
-    EXPECT_NE(message.find("Ipv4Config::static_arp"), std::string::npos) << message;
-    EXPECT_NE(message.find("arp_learning"), std::string::npos) << message;
+    EXPECT_NE(message.find("StaticNeighbours"), std::string::npos) << message;
+    EXPECT_NE(message.find("LearnedNeighbours"), std::string::npos) << message;
 }
 
-TEST_P(TcpHandshake, AStackOverABrickWithOneStaticNeighbourAndLearningOffIsBuilt) {
-    aloe::net::Ipv4Config config{.address = aloe::testing::stack_ip, .prefix = 24};
-    config.static_arp.push_back({.address = aloe::testing::harness_ip, .mac = aloe::testing::harness_mac});
-    Ipv4 one{queue_, config};  // over the fixture's queue: its own brick stays idle meanwhile
+TEST_P(TcpHandshake, AStackOverAStaticBrickWithOneNeighbourIsBuilt) {
+    StaticIp one{
+        queue_,
+        {.address = aloe::testing::stack_ip, .prefix = 24},
+        {.entries = {
+             {.address = aloe::testing::harness_ip,
+              .mac = aloe::testing::harness_mac}}}
+    };  // over the fixture's queue: its own brick stays idle meanwhile
     ASSERT_TRUE(one.resolves_neighbours());
-    EXPECT_NO_THROW((std::ignore = Tcp{one, wheel_, {}}));
+    EXPECT_NO_THROW((std::ignore = aloe::tcp::Stack<StaticIp>{one, wheel_, {}}));
 }
 
 TEST_P(TcpHandshake, TheFloorsBoundsAreValidated) {

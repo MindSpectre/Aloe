@@ -11,23 +11,31 @@
 
 namespace aloe::benchmarks {
 
-    /**
-     * The IP brick's configuration at every level: the stack's address and the venue. Without `arp_on_wire` the venue
-     * is a static entry and learning stays off, the default, so nothing is resolved and nothing ages. With it learning
-     * is on and the venue is resolved on the wire, into entries that outlive any run, so no refresh request lands on
-     * the hot path.
-     */
-    [[nodiscard]] inline net::Ipv4Config stack_ip_config(const PeerConfig& peer, const bool arp_on_wire) {
-        if (!arp_on_wire) {
-            return {.address    = peer.stack_ip,
-                    .prefix     = 24,
-                    .static_arp = {{.address = peer.peer_ip, .mac = peer.peer_mac}}};
+    /// The IP brick's configuration at every level, whichever its neighbours: the stack's address, on a /24.
+    [[nodiscard]] inline net::Ipv4Config stack_ip_config(const PeerConfig& peer) noexcept {
+        return {.address = peer.stack_ip, .prefix = 24};
+    }
+
+    /// The static brick's neighbours, without `--arp-on-wire`: the venue's one entry, so nothing is resolved and
+    /// nothing ages.
+    [[nodiscard]] inline net::StaticNeighboursConfig static_venue(const PeerConfig& peer) {
+        return {.entries = {{.address = peer.peer_ip, .mac = peer.peer_mac}}};
+    }
+
+    /// The learning brick's table, with `--arp-on-wire`: the venue is resolved on the wire, into an entry that outlives
+    /// any run, so no refresh request lands on the hot path.
+    [[nodiscard]] inline net::LearnedNeighboursConfig learned_venue() noexcept {
+        return {.reachable = std::chrono::hours{24}, .expire = std::chrono::hours{48}};
+    }
+
+    /// The venue's neighbour configuration for a brick of `NeighboursT`: `static_venue` or `learned_venue`.
+    template <net::IsNeighbours NeighboursT>
+    [[nodiscard]] typename NeighboursT::Config venue_neighbours(const PeerConfig& peer) {
+        if constexpr (NeighboursT::learns) {
+            return learned_venue();
+        } else {
+            return static_venue(peer);
         }
-        return {.address       = peer.stack_ip,
-                .prefix        = 24,
-                .arp_learning  = true,
-                .arp_reachable = std::chrono::hours{24},
-                .arp_expire    = std::chrono::hours{48}};
     }
 
     /**
@@ -54,7 +62,8 @@ namespace aloe::benchmarks {
      * phases of the tick round (`Phase`); the gateway round records the Application and TcpFlush phases only. Runs on
      * the calling thread until every round is stamped or `state` stops, then checks the counters. With `inline_peer`
      * the peer's side runs inline between steps (same-core); ARP on the wire needs the peer on its own thread, since
-     * the peer answers a request only while it waits for a frame.
+     * the peer answers a request only while it waits for a frame. The IP brick is a static one naming the venue, or,
+     * with `arp_on_wire`, a learning one.
      */
     void run_bricks(RunState& state,
                     StampedDevice<ethdev::Port>& device,

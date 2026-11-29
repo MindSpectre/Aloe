@@ -22,8 +22,8 @@ namespace aloe::net {
         /// At most one request per entry per interval; at most a quarter of `core::Duration`.
         core::Duration request_interval = std::chrono::seconds{1};
         /// Resolve on the wire and keep what is learned. Off, the learned table is neither allocated nor read, the
-        /// settings above are not checked, and only the static entries resolve. The brick passes
-        /// `Ipv4Config::arp_learning`; both are off by default.
+        /// settings above are not checked, and only the static entries resolve. A brick with `LearnedNeighbours` turns
+        /// it on, one with `StaticNeighbours` leaves it off.
         bool learning                   = false;
     };
 
@@ -93,7 +93,7 @@ namespace aloe::net {
         /// With learning on, throws std::invalid_argument for a capacity that is zero or above 2^30, a non-positive
         /// duration, a duration above a quarter of `core::Duration`, or `reachable` not below `expire`.
         /// `static_entries` are taken as the brick validated them
-        /// (`Ipv4Config::static_arp`): unicast neighbours, each listed once, at unicast MACs.
+        /// (`StaticNeighboursConfig::entries`): unicast neighbours, each listed once, at unicast MACs.
         explicit ArpCache(const ArpCacheConfig& config, std::vector<ArpResolution> static_entries = {});
         ArpCache(const ArpCache&)            = delete;
         ArpCache& operator=(const ArpCache&) = delete;

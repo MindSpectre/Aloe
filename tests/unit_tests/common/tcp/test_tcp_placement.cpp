@@ -29,7 +29,7 @@ namespace {
     using namespace std::chrono_literals;
     using aloe::wire::TcpFlag;
     using aloe::wire::TcpSequence;
-    using Ipv4      = aloe::net::Ipv4<aloe::fabric::Port>;
+    using Ipv4      = aloe::net::Ipv4<aloe::fabric::Port, aloe::net::LearnedNeighbours>;
     using Tcp       = aloe::tcp::Stack<Ipv4>;
     using TimePoint = aloe::core::TimePoint;
     using Taught    = aloe::net::ArpCache::Taught;
@@ -46,7 +46,7 @@ namespace {
             : queue{
                   port, index, 64, counters
         },
-              ip{queue, {.address = stack_ip, .prefix = 24, .arp_learning = true}}, tcp{ip, wheel, {}} {
+              ip{queue, {.address = stack_ip, .prefix = 24}}, tcp{ip, wheel, {}} {
             EXPECT_EQ(ip.learn(peer_ip, peer_mac, TimePoint{}), Taught::Created) << "the peer's seed";
         }
 
@@ -219,20 +219,21 @@ TEST_F(TcpPlacement, AddressesOnlyRssIsUnplaceableOffItsQueue) {
     const auto other = static_cast<std::uint16_t>((picked + 1) % queues);
     aloe::loop::ShardQueueCounters counters;
     aloe::loop::ShardQueue<aloe::testing::TcpTestDevice> queue{device, other, 16, counters};
-    aloe::net::Ipv4<aloe::testing::TcpTestDevice> ip{
-        queue, {.address = stack_ip, .prefix = 24, .arp_learning = true}
+    aloe::net::Ipv4<aloe::testing::TcpTestDevice, aloe::net::LearnedNeighbours> ip{
+        queue, {.address = stack_ip, .prefix = 24}
     };
     aloe::loop::TimerWheel wheel{1ms, TimePoint{}};
-    aloe::tcp::Stack<aloe::net::Ipv4<aloe::testing::TcpTestDevice>> tcp{ip, wheel, {}};
+    aloe::tcp::Stack<aloe::net::Ipv4<aloe::testing::TcpTestDevice, aloe::net::LearnedNeighbours>> tcp{ip, wheel, {}};
     const auto failed = tcp.connect({.address = peer_ip, .port = 7}, now_);
     ASSERT_FALSE(failed.has_value());
     EXPECT_EQ(failed.error(), aloe::tcp::ConnectError::Unplaceable);
     EXPECT_EQ(tcp.table_size(), 0U);
     aloe::loop::ShardQueue<aloe::testing::TcpTestDevice> right_queue{device, picked, 16, counters};
-    aloe::net::Ipv4<aloe::testing::TcpTestDevice> right_ip{
-        right_queue, {.address = stack_ip, .prefix = 24, .arp_learning = true}
+    aloe::net::Ipv4<aloe::testing::TcpTestDevice, aloe::net::LearnedNeighbours> right_ip{
+        right_queue, {.address = stack_ip, .prefix = 24}
     };
-    aloe::tcp::Stack<aloe::net::Ipv4<aloe::testing::TcpTestDevice>> right{right_ip, wheel, {}};
+    aloe::tcp::Stack<aloe::net::Ipv4<aloe::testing::TcpTestDevice, aloe::net::LearnedNeighbours>> right{
+        right_ip, wheel, {}};
     ASSERT_EQ(right_ip.learn(peer_ip, peer_mac, now_), Taught::Created);
     EXPECT_TRUE(right.connect({.address = peer_ip, .port = 7}, now_).has_value())
         << "on the picked queue any port does";
@@ -243,19 +244,21 @@ TEST_F(TcpPlacement, DisabledSteeringCannotReachNonzeroQueue) {
     device.steering_override = aloe::device::RssDescription{};  // off: every frame lands on queue 0
     aloe::loop::ShardQueueCounters counters;
     aloe::loop::ShardQueue<aloe::testing::TcpTestDevice> queue1{device, 1, 16, counters};
-    aloe::net::Ipv4<aloe::testing::TcpTestDevice> ip1{
-        queue1, {.address = stack_ip, .prefix = 24, .arp_learning = true}
+    aloe::net::Ipv4<aloe::testing::TcpTestDevice, aloe::net::LearnedNeighbours> ip1{
+        queue1, {.address = stack_ip, .prefix = 24}
     };
     aloe::loop::TimerWheel wheel{1ms, TimePoint{}};
-    aloe::tcp::Stack<aloe::net::Ipv4<aloe::testing::TcpTestDevice>> on_one{ip1, wheel, {}};
+    aloe::tcp::Stack<aloe::net::Ipv4<aloe::testing::TcpTestDevice, aloe::net::LearnedNeighbours>> on_one{
+        ip1, wheel, {}};
     const auto failed = on_one.connect({.address = peer_ip, .port = 7}, now_);
     ASSERT_FALSE(failed.has_value());
     EXPECT_EQ(failed.error(), aloe::tcp::ConnectError::Unplaceable);
     aloe::loop::ShardQueue<aloe::testing::TcpTestDevice> queue0{device, 0, 16, counters};
-    aloe::net::Ipv4<aloe::testing::TcpTestDevice> ip0{
-        queue0, {.address = stack_ip, .prefix = 24, .arp_learning = true}
+    aloe::net::Ipv4<aloe::testing::TcpTestDevice, aloe::net::LearnedNeighbours> ip0{
+        queue0, {.address = stack_ip, .prefix = 24}
     };
-    aloe::tcp::Stack<aloe::net::Ipv4<aloe::testing::TcpTestDevice>> on_zero{ip0, wheel, {}};
+    aloe::tcp::Stack<aloe::net::Ipv4<aloe::testing::TcpTestDevice, aloe::net::LearnedNeighbours>> on_zero{
+        ip0, wheel, {}};
     ASSERT_EQ(ip0.learn(peer_ip, peer_mac, now_), Taught::Created);
     EXPECT_TRUE(on_zero.connect({.address = peer_ip, .port = 7}, now_).has_value());
 }
@@ -268,7 +271,7 @@ TEST_F(TcpPlacement, CursorWrapsSkipsListenersAndOccupiedTuplesThenNoPort) {
     aloe::loop::ShardQueueCounters counters;
     aloe::loop::ShardQueue<aloe::fabric::Port> queue{single, 0, 16, counters};
     Ipv4 ip{
-        queue, {.address = {10, 0, 0, 3}, .prefix = 24, .arp_learning = true}
+        queue, {.address = {10, 0, 0, 3}, .prefix = 24}
     };
     ASSERT_EQ(ip.learn(peer_ip, peer_mac, now_), Taught::Created);
     aloe::loop::TimerWheel wheel{1ms, TimePoint{}};
