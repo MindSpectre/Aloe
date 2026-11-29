@@ -6,6 +6,27 @@ at 28e12db. It replaces the structure of the section "Neighbours: a
 static table, and learning that is off by default" of `2026-11-28-hardening-design.md` and keeps that section's
 rules about what a frame may teach. Private, like every file under `docs/superpowers/`.
 
+## Amended on 2026-11-29, after the branch review
+
+The branch (4876682 to 8f5418c) differs from the text below in these places; this section wins where they disagree.
+
+- **"Two objects built with different defaults name different types and fail at link time"** (Approaches, the
+  third) is true of functions and templates over the brick only. A consumer's own class that holds an
+  `Ipv4<Device>` member, compiled under the other setting, is a silent layout mismatch. The net page says the
+  narrower thing.
+- **The option reaches Aloe's own targets only.** `add_compile_definitions` is directory-scoped, so a translation
+  unit outside Aloe's tree sees no `ALOE_USE_STATIC_ARP` and gets the learning brick by default, the opposite of
+  the documented default. `USE_TSC_CLOCK` has the same exposure, and the repository has no install or export. Not
+  changed; for the author: an INTERFACE definition on the `Net` target, or a macro whose absence means static.
+- **The test fixtures.** `TcpHarness` and `TcpFixture` became templates over the policy; `TcpHeldFixture` and
+  `TcpRefusingFixture` stay classes over the learning brick, since no static suite uses them.
+- **The verification's search for `static_arp`** uses a pattern that does not match the file name
+  `ipv4_static_arp.hpp`, which this design's plan chose.
+- **The tick path is not verified.** The machine had no hugepages reserved and no passwordless `sudo`, so the
+  `tick_to_trade` rerun is owed.
+- **The whole-branch review and its fix wave ran before the four-preset gates**, so the gates certify the final
+  head: `debug`, `asan`, `tsan` and `gcc-debug` from a clean build, each with the 776 script runs.
+
 ## Why
 
 The hardening gave the IP brick two ways of knowing a neighbour and put both in the same objects. `ArpCache` holds
@@ -398,6 +419,26 @@ This design's, listed for the author to overrule:
 - Delivery in #45, in the order above; the order was recut after the review of this document showed the first
   one could not keep every commit green.
 - The gate on `learns_neighbours` covers `common/` alone (from the same review).
+
+The build's, each a ruling made while the plan ran, listed for the author to overrule:
+
+- The work ran in place on `tcp/hardening`, with no linked worktree; this document and the plan were committed
+  before the first task.
+- The surface landed before the parts beneath it (the plan's cut), with a transitional header that lived for one
+  commit.
+- `LearnedArp::validity` keeps one table probe on a rebuild; reaching none would put the stamp into
+  `ArpCache::Lookup` and change the cache tests' equality.
+- `StaticArp::mac_of` is `const`.
+- In `docs/benchmarks/tick-to-trade.md` the dated recorded runs keep their wording, old field names included.
+- `runtime::TcpStack` reads the mode through `learns_neighbours` alone; its two overloads on the configuration
+  types went in the fix wave. `tcp::IsIp` requires the constant to be a constant, and `Ipv4` asserts that its part's
+  `Config` and `Validity` are the policy's.
+- `tcp_echo_tasks`' comment said a SYN waits for ARP without a time-out; the connection ends `Unresolved` after
+  about three seconds, and the comment now says so.
+- Left as they are, each a possible follow-up: `StaticArp::find` is a linear search with no bound on the table;
+  `ControlBlock::unresolved_polls` stays in a static stack; the examples' exclusive flags have no automated test;
+  a learning brick asked to send to its own address looks it up; `LearnedNeighboursConfig` and `ArpCacheConfig`
+  state the same four defaults twice.
 
 ## Left to the builder
 
