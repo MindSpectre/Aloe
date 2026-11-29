@@ -32,6 +32,29 @@ this section wins where they disagree.
   known from the start seeds it with `learn`, and that entry ages like any other. `ArpCache::Taught` loses `Static`,
   `Conflict` and `Off`.
 
+## Amended on 2026-11-30
+
+From the review of pull request #45, in the round of fixes committed after the neighbour policies. The branch differs
+from the text below, and from "Its rules stand" above, in these places; this section wins where they disagree.
+
+- **A request for our address creates an entry** (the learned table's rule 1, and "Where this departs"). When its
+  sender is another host on the brick's subnet the request adds it as a provisional entry (`ArpCache::admit`):
+  reachable and already stale, as Linux's `neigh_event_ns` makes it, so the SYN-ACK to a host that asked leaves with
+  no ARP exchange of the brick's own, and the entry's first lookup sends the request whose answer confirms it. A
+  host off the subnet and a probe still add nothing.
+- **A provisional entry may lose its slot** (rule 2). At a full table a new address takes the slot of a lapsed
+  request, else of an expired entry, else of a provisional one. No confirmed entry is evicted, so requests from
+  forged addresses cannot fill the table against the brick's own lookups.
+- **In `SynReceived` any RST that passed the sequence check ends the half-open connection** (step 3 of the first
+  checks), as Linux's `tcp_check_req` does, where the text below challenges one that is not at RCV.NXT: a stray RST
+  no longer holds the slot through the SYN-ACK's retries. A RST whose ACK is not of the SYN-ACK is dropped in silence
+  at step 0 and counted in `dropped_unexpected`, where the text below sends it on to step 3.
+- **Payload at RCV.NXT that runs past the edge is cut there** (step 2, step 6 and "The window's leftovers"), with
+  the FIN behind it, and what the window covers is taken and acknowledged at once, as RFC 9293 3.10.7.4 trims it.
+  The *no room* outcome is left to a zero window.
+- **An active open counts the SYN's byte in `bytes_acked`** (step 5), as Linux does, so the peer's data that
+  acknowledges only the ISS is old and taken, and one below the ISS is too old. The passive open is as below.
+
 ## Goal
 
 The stack is about to meet the internet as a client to trading venues, and it is not yet built for anyone but a
