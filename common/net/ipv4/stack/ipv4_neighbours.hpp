@@ -52,8 +52,13 @@ namespace aloe::net {
         typename std::bool_constant<N::learns>;
     } && std::default_initializable<typename N::Config> && std::default_initializable<typename N::Validity>;
 
-    /// The policy a brick takes when its type names none.
+#if defined(ALOE_USE_STATIC_ARP)
+    /// The policy a brick takes when its type names none: `StaticNeighbours`, the default.
     using Neighbours = StaticNeighbours;
+#else
+    /// The policy a brick takes when its type names none: `LearnedNeighbours`, in a build with USE_STATIC_ARP=OFF.
+    using Neighbours = LearnedNeighbours;
+#endif
 
     static_assert(IsNeighbours<StaticNeighbours>);
     static_assert(IsNeighbours<LearnedNeighbours>);

@@ -209,3 +209,9 @@ TEST_F(NetNeighbours, AGroupDestinationNeedsNoNeighbour) {
         reach_the_groups(ip);
     }
 }
+
+// USE_STATIC_ARP reaches the code as ALOE_USE_STATIC_ARP; CMake hands the test the same option as a value.
+TEST_F(NetNeighbours, TheDefaultIsTheOneTheBuildChose) {
+    EXPECT_EQ((std::is_same_v<aloe::net::Neighbours, aloe::net::StaticNeighbours>), ALOE_EXPECTED_STATIC_ARP != 0);
+    EXPECT_EQ((std::is_same_v<aloe::net::Neighbours, aloe::net::LearnedNeighbours>), ALOE_EXPECTED_STATIC_ARP == 0);
+}

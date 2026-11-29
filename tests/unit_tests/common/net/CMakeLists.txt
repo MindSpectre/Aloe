@@ -11,6 +11,10 @@ add_unit_test(${UNIT_TESTING_TARGET}.Net
         test_net_static.cpp
         test_net_neighbours.cpp
 )
+target_compile_definitions(${UNIT_TESTING_TARGET}.Net
+        PRIVATE
+        ALOE_EXPECTED_STATIC_ARP=$<BOOL:${USE_STATIC_ARP}>
+)
 target_link_libraries(${UNIT_TESTING_TARGET}.Net
         PRIVATE
         Aloe::Common::Net
