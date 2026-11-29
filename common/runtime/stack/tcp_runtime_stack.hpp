@@ -19,28 +19,6 @@ namespace aloe::runtime {
 
     namespace detail {
 
-        /**
-         * The learned table a shard's learning brick is built with. On a multi-queue device every shard shares one
-         * address, and the reply to a request a sibling sent lands on queue 0, so the brick there reports replies it
-         * did not solicit, without storing them, for the loop to forward.
-         */
-        template <device::IsDevice Device>
-        [[nodiscard]] net::LearnedNeighboursConfig shard_neighbours(const loop::ShardQueue<Device>& queue,
-                                                                    const net::LearnedNeighboursConfig& config) {
-            net::LearnedNeighboursConfig copy = config;
-            if (queue.queue_count() > 1) {
-                copy.report_unsolicited_replies = true;
-            }
-            return copy;
-        }
-
-        /// A static brick's table, as configured: nothing is reported, so nothing is forwarded.
-        template <device::IsDevice Device>
-        [[nodiscard]] const net::StaticNeighboursConfig& shard_neighbours(const loop::ShardQueue<Device>& /*queue*/,
-                                                                          const net::StaticNeighboursConfig& config) {
-            return config;
-        }
-
         /// The forwards a learning stack counts: those that could not be allocated, and those a sibling refused.
         struct ForwardCounts {
             std::uint64_t dropped  = 0;
@@ -83,7 +61,7 @@ namespace aloe::runtime {
                  const tcp::TcpConfig& tcp_config,
                  const typename NeighboursT::Config& neighbours = {})
             : context_{context},
-              ip_{queue, ip_config, detail::shard_neighbours(queue, neighbours)},
+              ip_{queue, ip_config, shard_neighbours(queue, neighbours)},
               tcp_{ip_, context.timers(), tcp_config},
               streams_{tcp_, context} {
             if constexpr (Ip::learns_neighbours) {
@@ -151,6 +129,23 @@ namespace aloe::runtime {
         }
 
     private:
+        /**
+         * The learned table a shard's learning brick is built with. On a multi-queue device every shard shares one
+         * address, and the reply to a request a sibling sent lands on queue 0, so the brick there reports replies it
+         * did not solicit, without storing them, for the loop to forward. A static brick's table is returned as
+         * configured: nothing is reported, so nothing is forwarded.
+         */
+        [[nodiscard]] static typename NeighboursT::Config
+        shard_neighbours(const loop::ShardQueue<Device>& queue, const typename NeighboursT::Config& neighbours) {
+            typename NeighboursT::Config copy = neighbours;
+            if constexpr (Ip::learns_neighbours) {
+                if (queue.queue_count() > 1) {
+                    copy.report_unsolicited_replies = true;
+                }
+            }
+            return copy;
+        }
+
         /// The ARP sink of a learning stack: a resolution a sibling reported, taken only by an entry this shard holds.
         /// Reports nothing, so shards never echo each other.
         static void apply_resolution(void* object,

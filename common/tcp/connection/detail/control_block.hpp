@@ -37,7 +37,8 @@ namespace aloe::tcp::detail {
     enum class TimerKind : std::uint8_t {
         None,        ///< Not armed.
         Retransmit,  ///< The RTO: what is out is marked lost and the head of the retransmission queue goes again.
-        ArpPoll,     ///< A SYN, SYN-ACK or FIN whose first send found no next hop: the send is tried again.
+        ArpPoll,     ///< A SYN, SYN-ACK or FIN whose first send found no next hop: the send is tried again; armed
+                     ///< only over an IP brick that learns its neighbours.
         Probe,       ///< The peer's window is zero and nothing is in flight: a zero-window probe goes.
         Reorder,     ///< RACK left entries waiting: detection runs again, and what it marks is resent (RFC 8985).
         TailProbe,   ///< The tail of what is out may be lost: the last segment sent goes again (RFC 8985 7.3).

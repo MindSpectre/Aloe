@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 namespace aloe::tcp {
@@ -51,7 +52,7 @@ namespace aloe::tcp {
                 ip.prebuild(address, protocol, now)
             } -> std::same_as<std::expected<typename Ip::Prebuilt, net::SendError>>;
             { const_ip.stale(prebuilt, now) } -> std::same_as<bool>;
-            { Ip::learns_neighbours } -> std::convertible_to<bool>;
+            typename std::bool_constant<Ip::learns_neighbours>;
             { ip.send_frame(packet_ref, request, now) } -> std::same_as<std::expected<void, net::SendError>>;
         };
 

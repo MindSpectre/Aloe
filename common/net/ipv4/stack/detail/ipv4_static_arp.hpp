@@ -146,9 +146,8 @@ namespace aloe::net::detail {
          * Whether the frame's sender address is in the table, so the frame is a neighbour's. A sender MAC other than
          * the configured one is counted as a conflict and changes nothing else: the entry stays as configured, and a
          * request for our address is still answered. Where this departs from Linux, whose `arp_process` hands such a
-         * frame to
-         * `__neigh_update`, which refuses to change a NUD_PERMANENT entry and counts nothing: the counter is what shows
-         * a router whose MAC changed (#23).
+         * frame to `__neigh_update`, which refuses to change a NUD_PERMANENT entry and counts nothing: the counter is
+         * what shows a router whose MAC changed (#23).
          */
         [[nodiscard]] bool from_table(const wire::ArpPacket& arp) noexcept {
             const ArpResolution* const entry = find(arp.sender_ip);

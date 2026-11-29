@@ -5,6 +5,7 @@
 #include <aloe/loop>
 #include <aloe/wire>
 #include <cassert>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -54,11 +55,7 @@ namespace aloe::net {
         /// Whether the brick resolves its neighbours on the wire and has the learning members.
         static constexpr bool learns_neighbours = NeighboursT::learns;
 
-    private:
-        using Part = NeighboursT::template Part<DeviceT>;  ///< The neighbour part: one mode's table, and nothing else.
-
-    public:
-        static constexpr std::size_t headers_size = detail::Output<Device, Part>::headers_size;
+        static constexpr std::size_t headers_size = Prebuilt::size;
 
         /// Validates and throws std::invalid_argument; transmits nothing. With no neighbour configuration a static
         /// brick has an empty table, and a learning one the defaults. The neighbour part validates and keeps its own.
@@ -262,6 +259,12 @@ namespace aloe::net {
         }
 
     private:
+        using Part = NeighboursT::template Part<DeviceT>;  ///< The neighbour part: one mode's table, and nothing else.
+
+        static_assert(std::same_as<typename Part::Config, typename NeighboursT::Config> &&
+                          std::same_as<typename Part::Validity, typename NeighboursT::Validity>,
+                      "a neighbour policy's Part must take the policy's Config and keep the policy's Validity");
+
         /// `config` checked, and copied for the brick to keep. The neighbour part checks its own configuration.
         [[nodiscard]] static Ipv4Config validated(const Ipv4Config& config) {
             if (config.prefix > wire::Ipv4Subnet::max_prefix) {
