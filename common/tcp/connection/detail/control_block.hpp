@@ -170,7 +170,7 @@ namespace aloe::tcp::detail {
         Endpoint remote{};
         FlowKey key{};
         std::uint32_t base_hash = 0;
-        FrameTemplate frame{};  ///< The link and network headers of every segment to the peer.
+        FrameTemplate<Ip> frame{};  ///< The link and network headers of every segment to the peer.
 
         // Events and the stack's lists; being on the ACK list is having an ordinary ACK wait for flush.
         stream::Events events{};

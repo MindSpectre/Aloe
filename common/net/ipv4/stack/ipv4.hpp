@@ -46,8 +46,9 @@ namespace aloe::net {
     template <device::IsDevice DeviceT>
     class Ipv4 {
     public:
-        using Device = DeviceT;
-        using Packet = Device::Packet;
+        using Device   = DeviceT;
+        using Packet   = Device::Packet;
+        using Prebuilt = Ipv4Prebuilt<LearnedValidity>;  ///< A template from `prebuild`, whose age `stale` reads.
 
         static constexpr std::size_t headers_size = detail::Output<Device>::headers_size;
 
@@ -114,30 +115,35 @@ namespace aloe::net {
         }
 
         /**
-         * @brief The headers of a frame to `destination`, to build once and reuse until `valid_until` or a new
-         * generation.
+         * @brief The headers of a frame to `destination`, to build once and reuse until `stale` says otherwise.
          *
          * Routes and looks the hop up as `send` does, counting `send_no_route` and `send_unresolved` and sending the
-         * ARP request when the cache asks. `valid_until` is the end of the entry's reachable time while it is fresh, a
-         * request interval from `now` while it is stale, and never for a broadcast or multicast destination or a
-         * static next hop.
+         * ARP request when the cache asks. The template's `validity.valid_until` is the end of the entry's reachable
+         * time while it is fresh, a request interval from `now` while it is stale, and never for a broadcast or
+         * multicast destination or a static next hop; its `validity.generation` is `generation()` as it stands.
          */
-        [[nodiscard]] std::expected<Ipv4Prebuilt, SendError> prebuild(const wire::Ipv4Address destination,
-                                                                      const wire::Ipv4Protocol protocol,
-                                                                      const core::TimePoint now) noexcept {
+        [[nodiscard]] std::expected<Prebuilt, SendError> prebuild(const wire::Ipv4Address destination,
+                                                                  const wire::Ipv4Protocol protocol,
+                                                                  const core::TimePoint now) noexcept {
             return output_.prebuild(destination, protocol, now);
         }
 
-        /// Moves when a learned MAC changes or goes: an `Ipv4Prebuilt` of an older generation may name a stale next
-        /// hop. The static table never moves it, and with learning off nothing does.
+        /// Whether a template this brick built must be built again before the next send: at or past its
+        /// `valid_until`, or `generation()` moved since it was built.
+        [[nodiscard]] bool stale(const Prebuilt& prebuilt, const core::TimePoint now) const noexcept {
+            return arp_.stale(prebuilt.validity, now);
+        }
+
+        /// Moves when a learned MAC changes or goes: a template of an older generation may name a stale next hop, and
+        /// `stale` says so. The static table never moves it, and with learning off nothing does.
         [[nodiscard]] std::uint64_t generation() const noexcept {
             return arp_.generation();
         }
 
         /**
-         * @brief Finishes and transmits a frame the caller built from an `Ipv4Prebuilt`, and keeps the packet.
+         * @brief Finishes and transmits a frame the caller built from a `Prebuilt`, and keeps the packet.
          *
-         * `packet` holds a whole frame: the first `Ipv4Prebuilt::size` bytes from `prebuild`, then the segment, whose
+         * `packet` holds a whole frame: the first `Prebuilt::size` bytes from `prebuild`, then the segment, whose
          * checksum field is zero when one is requested. The brick writes the total length, a fresh identification
          * and the checksums, lends the packet to the device and transmits the loan, so `packet` stays with the
          * caller for a later resend once `lent()` is false. On `Refused` the frame is as the caller built it (the

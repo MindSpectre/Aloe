@@ -54,7 +54,7 @@ namespace aloe::tcp {
         static_assert(IsIp<Ip>, "tcp::Stack needs net::Ipv4<Device>, or an IP brick with the same members");
         static_assert(IsCongestionControl<CongestionControl>,
                       "tcp::Stack needs a congestion control: a State and the reset, window, target and on_* hooks");
-        static_assert(net::Ipv4Prebuilt::size + wire::TcpHeader::max_size <= device::packet_headroom,
+        static_assert(Ip::Prebuilt::size + wire::TcpHeader::max_size <= device::packet_headroom,
                       "every frame's headers, with any option block, fit in front of the payload of a packet from "
                       "allocate()");
         // The connection and its view are templates over the IP brick: checked here, where they first have one.

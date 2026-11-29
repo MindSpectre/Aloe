@@ -22,7 +22,7 @@ namespace aloe::net {
             if (config.reachable <= core::Duration::zero() || config.request_interval <= core::Duration::zero()) {
                 throw std::invalid_argument{"ArpCacheConfig durations must be positive"};
             }
-            // A stamp plus a lifetime, or plus the request interval (`Output::prebuild`'s `valid_until`), cannot
+            // A stamp plus a lifetime, or plus the request interval (`Arp::validity`'s `valid_until`), cannot
             // overflow, as TcpConfig bounds its own.
             if (config.reachable > core::Duration::max() / 4) {
                 throw std::invalid_argument{"ArpCacheConfig::reachable must fit a quarter of core::Duration"};

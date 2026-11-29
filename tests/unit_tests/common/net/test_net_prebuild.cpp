@@ -19,7 +19,7 @@
 namespace {
     using namespace std::chrono_literals;
     using aloe::device::L4Checksum;
-    using aloe::net::Ipv4Prebuilt;
+    using Ipv4Prebuilt = aloe::net::Ipv4Prebuilt<aloe::net::LearnedValidity>;
     using aloe::net::SendError;
     using aloe::wire::Ipv4Protocol;
     using Taught = aloe::net::ArpCache::Taught;
@@ -83,8 +83,8 @@ TEST_P(NetPrebuild, PrebuildWritesBothHeadersWithThePerDatagramFieldsZero) {
     EXPECT_EQ(ipv4->ttl, 64U);
     EXPECT_EQ(ipv4->identification, 0U);
     EXPECT_EQ(ipv4->checksum, 0U);
-    EXPECT_EQ(prebuilt->valid_until, now_ + 60s) << "confirmed now, reachable for arp_reachable";
-    EXPECT_EQ(prebuilt->generation, ip_.generation());
+    EXPECT_EQ(prebuilt->validity.valid_until, now_ + 60s) << "confirmed now, reachable for arp_reachable";
+    EXPECT_EQ(prebuilt->validity.generation, ip_.generation());
 }
 
 TEST_P(NetPrebuild, PrebuildOffSubnetUsesTheGatewayAndStaleEntriesRebuildPerRequestInterval) {
@@ -95,8 +95,28 @@ TEST_P(NetPrebuild, PrebuildOffSubnetUsesTheGatewayAndStaleEntriesRebuildPerRequ
     now_             += 61s;  // stale: a refresh request leaves, the MAC still serves
     const auto stale  = ip_.prebuild(aloe::testing::far_ip, Ipv4Protocol::Tcp, now_);
     ASSERT_TRUE(stale.has_value());
-    EXPECT_EQ(stale->valid_until, now_ + 1s) << "arp_request_interval";
+    EXPECT_EQ(stale->validity.valid_until, now_ + 1s) << "arp_request_interval";
     EXPECT_EQ(ip_.counters().arp_requests_sent, 1U);
+}
+
+TEST_P(NetPrebuild, TheBrickSaysWhenATemplateIsStale) {
+    ASSERT_EQ(ip_.learn(aloe::testing::harness_ip, aloe::testing::harness_mac, now_), Taught::Created);
+    const auto prebuilt = ip_.prebuild(aloe::testing::harness_ip, Ipv4Protocol::Tcp, now_);
+    ASSERT_TRUE(prebuilt.has_value());
+    EXPECT_FALSE(ip_.stale(*prebuilt, now_));
+    EXPECT_FALSE(ip_.stale(*prebuilt, now_ + 60s - 1ns)) << "still reachable";
+    EXPECT_TRUE(ip_.stale(*prebuilt, now_ + 60s)) << "arp_reachable from the confirmation: the entry wants a refresh";
+    ASSERT_EQ(ip_.learn(aloe::testing::harness_ip, aloe::testing::gateway_mac, now_), Taught::Updated);
+    EXPECT_TRUE(ip_.stale(*prebuilt, now_)) << "the MAC changed, so the generation moved";
+}
+
+TEST_P(NetPrebuild, ATemplateToABroadcastGoesStaleOnlyWithTheGeneration) {
+    const aloe::wire::Ipv4Address subnet_broadcast{10, 0, 0, 255};
+    const auto prebuilt = ip_.prebuild(subnet_broadcast, Ipv4Protocol::Udp, now_);
+    ASSERT_TRUE(prebuilt.has_value());
+    EXPECT_FALSE(ip_.stale(*prebuilt, now_ + 24h * 36500)) << "no entry ages under a broadcast";
+    ASSERT_EQ(ip_.learn(aloe::testing::harness_ip, aloe::testing::harness_mac, now_), Taught::Created);
+    EXPECT_TRUE(ip_.stale(*prebuilt, now_)) << "the generation moved";
 }
 
 TEST_P(NetPrebuild, PrebuildFailsUnresolvedWithOneRequestAndNoRoute) {

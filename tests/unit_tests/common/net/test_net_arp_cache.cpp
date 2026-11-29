@@ -400,7 +400,7 @@ TEST(ArpCache, ABadConfigThrows) {
     const std::string reachable =
         refusal({.reachable = quarter + 1ns, .expire = aloe::core::Duration::max() / 2, .learning = true});
     const std::string expire   = refusal({.expire = quarter + 1ns, .learning = true});
-    // `Output::prebuild` adds the request interval to a stale entry's stamp.
+    // `Arp::validity` adds the request interval to a stale entry's stamp.
     const std::string interval = refusal({.request_interval = quarter + 1ns, .learning = true});
     EXPECT_NE(reachable.find("quarter"), std::string::npos) << reachable;
     EXPECT_NE(expire.find("quarter"), std::string::npos) << expire;

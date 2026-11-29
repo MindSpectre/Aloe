@@ -22,6 +22,7 @@
 
 namespace {
 
+    using namespace std::chrono_literals;
     using aloe::device::L4Checksum;
     using aloe::net::ArpResolution;
     using aloe::net::SendError;
@@ -165,8 +166,8 @@ TEST_P(NetStatic, ATemplateOfAStaticHopNeverGoesStale) {
     const std::uint64_t before = ip_.generation();
     const auto prebuilt        = ip_.prebuild(far_ip, Ipv4Protocol::Tcp, now_);
     ASSERT_TRUE(prebuilt.has_value());
-    EXPECT_EQ(prebuilt->valid_until, aloe::core::TimePoint::max()) << "the end of time, as for a broadcast destination";
-    EXPECT_EQ(prebuilt->generation, before);
+    EXPECT_FALSE(ip_.stale(*prebuilt, now_ + 24h * 36500)) << "a static entry never ages";
+    EXPECT_EQ(prebuilt->validity.generation, before);
     EXPECT_EQ(ip_.generation(), before);
     const auto ethernet = aloe::wire::EthernetHeader::parse(prebuilt->headers);
     ASSERT_TRUE(ethernet.has_value());

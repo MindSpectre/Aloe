@@ -17,6 +17,7 @@
 #include <detail/ipv4_transmit.hpp>
 #include <ipv4_config.hpp>
 #include <ipv4_counters.hpp>
+#include <ipv4_prebuilt.hpp>
 
 namespace aloe::net::detail {
 
@@ -172,14 +173,31 @@ namespace aloe::net::detail {
             std::ignore = cache_.update(address, mac, now);
         }
 
-        /// The stamp a reachable or stale entry was last confirmed at (`ArpCache::confirmed`).
-        [[nodiscard]] std::optional<core::TimePoint> confirmed(const wire::Ipv4Address hop) const noexcept {
-            return cache_.confirmed(hop);
-        }
-
         /// The cache's count of MAC changes (`ArpCache::generation`).
         [[nodiscard]] std::uint64_t generation() const noexcept {
             return cache_.generation();
+        }
+
+        /**
+         * The age of a template built at `now` over `hop`, the generation as it stands now included: until the end of
+         * the entry's reachable time while it is fresh, a request interval from `now` while it is stale, and
+         * `core::TimePoint::max()` with no hop (a broadcast or multicast destination) or a static one.
+         */
+        [[nodiscard]] LearnedValidity validity(const std::optional<wire::Ipv4Address> hop,
+                                               const core::TimePoint now) const noexcept {
+            LearnedValidity answer{.valid_until = core::TimePoint::max(), .generation = cache_.generation()};
+            if (hop && !cache_.is_static(*hop)) {
+                const std::optional<core::TimePoint> confirmed = cache_.confirmed(*hop);
+                const bool fresh   = confirmed.has_value() && now - *confirmed < config_.arp_reachable;
+                answer.valid_until = fresh ? *confirmed + config_.arp_reachable : now + config_.arp_request_interval;
+            }
+            return answer;
+        }
+
+        /// Whether a template whose validity is `built` must be built again at `now`: past its stamp, or the generation
+        /// moved.
+        [[nodiscard]] bool stale(const LearnedValidity& built, const core::TimePoint now) const noexcept {
+            return now >= built.valid_until || built.generation != cache_.generation();
         }
 
         /// The mappings reported since `clear_resolved`: those frames gave entries the table holds, and with
