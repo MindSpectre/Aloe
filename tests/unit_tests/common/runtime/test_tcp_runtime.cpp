@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <aloe/fabric>
 #include <aloe/frames>
+#include <aloe/loop>
+#include <aloe/net>
 #include <aloe/runtime>
 #include <aloe/stream>
 #include <aloe/tcp>
@@ -38,6 +40,25 @@ namespace {
     static_assert(aloe::runtime::IsStack<StaticStack, aloe::fabric::Port>);
     static_assert(std::same_as<aloe::runtime::TcpStack<aloe::fabric::Port>,
                                aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::Neighbours>>);
+
+    // A learning stack may start from the default table; a static one names its table, since the default has no entry
+    // and the TCP brick refuses a static brick with none: the four arguments fail to compile rather than throw.
+    static_assert(std::constructible_from<Stack,
+                                          aloe::runtime::ShardContext&,
+                                          aloe::loop::ShardQueue<aloe::fabric::Port>&,
+                                          const aloe::net::Ipv4Config&,
+                                          const aloe::tcp::TcpConfig&>);
+    static_assert(!std::constructible_from<StaticStack,
+                                           aloe::runtime::ShardContext&,
+                                           aloe::loop::ShardQueue<aloe::fabric::Port>&,
+                                           const aloe::net::Ipv4Config&,
+                                           const aloe::tcp::TcpConfig&>);
+    static_assert(std::constructible_from<StaticStack,
+                                          aloe::runtime::ShardContext&,
+                                          aloe::loop::ShardQueue<aloe::fabric::Port>&,
+                                          const aloe::net::Ipv4Config&,
+                                          const aloe::tcp::TcpConfig&,
+                                          const aloe::net::StaticNeighboursConfig&>);
 
     // The forwarding counters, one concept each, so a stack's lack of one is a plain `false`.
     template <typename S>
@@ -366,7 +387,7 @@ TEST_F(TcpRuntime, FramesNamedAtQueueZeroDoNotKeepASiblingsUnusedEntriesAlive) {
 
 // The design, under "What a static stack no longer compiles": "`tcp::Stack` still refuses, at construction, a brick
 // that can resolve no neighbour". So a `Runtime` over static stacks with an empty table refuses at construction, before
-// any shard thread exists.
+// any shard thread exists. The table is named, empty: the four arguments without it do not compile for a static stack.
 TEST(TcpRuntimeStatic, ARuntimeOverAStaticStackWithAnEmptyTableIsRefused) {
     aloe::fabric::Fabric fabric;
     aloe::fabric::Port& port = fabric.add_port({.mac = aloe::testing::stack_mac, .queues = 2, .pool_size = 128});
@@ -376,7 +397,8 @@ TEST(TcpRuntimeStatic, ARuntimeOverAStaticStackWithAnEmptyTableIsRefused) {
             aloe::runtime::RuntimeConfig{},
             port,
             aloe::net::Ipv4Config{.address = aloe::testing::stack_ip, .prefix = 24},
-            aloe::tcp::TcpConfig{}
+            aloe::tcp::TcpConfig{},
+            aloe::net::StaticNeighboursConfig{}
         };
     } catch (const std::invalid_argument& error) {
         message = error.what();

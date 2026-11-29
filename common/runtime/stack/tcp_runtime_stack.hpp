@@ -49,17 +49,27 @@ namespace aloe::runtime {
               net::IsNeighbours NeighboursT = net::Neighbours>
     class TcpStack {
     public:
-        using Packet      = typename Device::Packet;
+        using Packet      = Device::Packet;
         using Ip          = net::Ipv4<Device, NeighboursT>;
         using Tcp         = tcp::Stack<Ip, CongestionControl>;
         using StreamsType = Streams<Tcp>;
         using StreamType  = Stream<Tcp>;
 
+        /// A learning brick may start from the default table. A static brick names its table: one built from the
+        /// default has no entry, which `tcp::Stack` refuses, so the four arguments do not compile for it.
+        TcpStack(ShardContext& context,
+                 loop::ShardQueue<Device>& queue,
+                 const net::Ipv4Config& ip_config,
+                 const tcp::TcpConfig& tcp_config)
+            requires Ip::learns_neighbours
+            : TcpStack{context, queue, ip_config, tcp_config, typename NeighboursT::Config{}} {
+        }
+
         TcpStack(ShardContext& context,
                  loop::ShardQueue<Device>& queue,
                  const net::Ipv4Config& ip_config,
                  const tcp::TcpConfig& tcp_config,
-                 const typename NeighboursT::Config& neighbours = {})
+                 const NeighboursT::Config& neighbours)
             : context_{context},
               ip_{queue, ip_config, shard_neighbours(queue, neighbours)},
               tcp_{ip_, context.timers(), tcp_config},
@@ -88,10 +98,10 @@ namespace aloe::runtime {
             tcp_.process(ip_.received(wire::Ipv4Protocol::Tcp), now);
             if constexpr (Ip::learns_neighbours) {
                 for (const net::ArpResolution& resolution : ip_.resolved()) {
-                    const detail::ForwardOutcome outcome =
+                    const auto [dropped, rejected] =
                         detail::forward_resolution(context_.siblings(), resolution.address, resolution.mac);
-                    forwards_.dropped  += outcome.dropped;
-                    forwards_.rejected += outcome.rejected;
+                    forwards_.dropped  += dropped;
+                    forwards_.rejected += rejected;
                 }
             }
         }
@@ -135,8 +145,8 @@ namespace aloe::runtime {
          * did not solicit, without storing them, for the loop to forward. A static brick's table is returned as
          * configured: nothing is reported, so nothing is forwarded.
          */
-        [[nodiscard]] static typename NeighboursT::Config
-        shard_neighbours(const loop::ShardQueue<Device>& queue, const typename NeighboursT::Config& neighbours) {
+        [[nodiscard]] static NeighboursT::Config shard_neighbours(const loop::ShardQueue<Device>& queue,
+                                                                  const NeighboursT::Config& neighbours) {
             typename NeighboursT::Config copy = neighbours;
             if constexpr (Ip::learns_neighbours) {
                 if (queue.queue_count() > 1) {
