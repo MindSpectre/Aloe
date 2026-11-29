@@ -132,7 +132,8 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    its neighbours from a static table that nothing changes, and resolves nothing on the wire unless its type names the
    learning policy: the neighbours are a compile-time policy of the brick, static by default, and a static brick has
    none of the learning code, nor `tcp` and the runtime above it their ARP poll and forwarding; a learned table is
-   fixed, no frame creates an entry in it, no address takes another's place, and every entry expires. On the
+   fixed, no frame creates an entry in it but a request for our address, whose entry stays provisional until our own
+   request confirms it, no confirmed address takes another's place, and every entry expires. On the
    tick-to-trade benchmark the 64-byte tick at level 0, cross-core, kept its p50 against `main` at the step's base,
    490 ns both, and in a second rerun its p99 too, 720 against 740 ns: the 50 ns at p99 the first rerun's headline runs
    gave did not recur, as its page records. The net and TCP tap suites both changed, and

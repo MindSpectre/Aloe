@@ -418,10 +418,10 @@ namespace {
 
     /**
      * Resolves the kernel's address on `ip`, receiving on its queue until the kernel's reply has come or the patience
-     * runs out; true when it came. A learning brick no longer takes the kernel's MAC from the kernel's own request (the
-     * design's rule 1: no frame creates an entry), so without this the first SYN-ACK to a kernel that connects would
-     * wait for the stack's own exchange and a 10 ms ARP poll, and under netem a lost reply for a request interval, one
-     * second, the kernel's SYN timeout. A deployment that learns resolves a peer it knows the same way. Runs on the
+     * runs out; true when it came. A learning brick takes the kernel's MAC from the kernel's own request only as a
+     * provisional, stale entry (`ArpCache::admit`), whose first use sends a request of its own, and a kernel that
+     * already knows our MAC asks nothing; so the cases do not depend on the kernel asking first, and under netem on
+     * a lost frame of that exchange. A deployment that learns resolves a peer it knows the same way. Runs on the
      * thread that owns `ip`, before any case connects: nothing listens yet, so whatever else arrives is dropped.
      */
     template <typename Ip>

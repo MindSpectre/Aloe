@@ -41,11 +41,14 @@ namespace aloe::net {
      *
      * The table is fixed: open addressing with linear probing and backward-shift deletion, as
      * `tcp::FlowTable`, over the next power of two at or above twice `capacity` slots, so it is never more than half
-     * full and any free slot serves any address. Only the brick's own `lookup` and the program's `seed` create an
-     * entry; a frame calls `update`, which changes an entry the table holds and creates none. No address takes
-     * another's place: a new one takes a free slot while fewer than `capacity` entries are held, and then only the
-     * slot of an incomplete one whose last request is at least `request_interval` old, else of an expired entry. A
-     * resolved entry that has not expired is never removed; with no such slot the table refuses the address. One
+     * full and any free slot serves any address. The brick's own `lookup` and the program's `seed` create an entry;
+     * a frame calls `update`, which changes an entry the table holds and creates none, except a request for our own
+     * address, which calls `admit`: that creates a provisional entry, one any new address may displace, so frames
+     * cannot fill the table against the brick's own lookups. No address takes another's place otherwise: a new one
+     * takes a free slot while fewer than `capacity` entries are held, and then only the slot of an incomplete one
+     * whose last request is at least `request_interval` old, else of an expired entry, else of a provisional one. A
+     * resolved entry that has not expired and is not provisional is never removed; with no such slot the table
+     * refuses the address. One
      * thread uses a cache; nothing in it is synchronised, and nothing allocates after construction.
      *
      * An entry is incomplete (asked about, not answered) or reachable (confirmed at some stamp).
@@ -54,7 +57,9 @@ namespace aloe::net {
      * per `request_interval` per entry. Only an answer to such a request, or a `seed`, confirms an entry: a frame
      * nobody asked for may give a resolved entry another MAC, but never extends its life. A request stays outstanding
      * until a frame about its address comes, however late, so an entry whose own refresh request went unanswered can be
-     * confirmed by a later frame, once per such request.
+     * confirmed by a later frame, once per such request. A provisional entry is reachable and already stale, as Linux
+     * creates a requester's entry NUD_STALE: its MAC serves at once, and its first lookup asks for the request whose
+     * answer confirms it and makes it permanent like any other.
      */
     class ArpCache {
     public:
@@ -69,9 +74,9 @@ namespace aloe::net {
         /// What a frame's or the program's mapping did to the table.
         enum class Taught : std::uint8_t {
             Updated,  ///< An entry was filled, refreshed or given another MAC, or named with the MAC it has.
-            Created,  ///< `seed` made a new entry.
+            Created,  ///< `seed` or `admit` made a new entry.
             Unknown,  ///< `update`: the table holds no entry for the address; nothing was stored.
-            Full,     ///< `seed`: no free slot, no expired entry and no lapsed request; nothing was stored.
+            Full,     ///< `seed` or `admit`: no slot the address could take; nothing was stored.
         };
 
         /// Throws std::invalid_argument for a capacity that is zero or above 2^30, a non-positive duration, a duration
@@ -91,6 +96,11 @@ namespace aloe::net {
         /// incomplete entry's or a stale one's refresh; otherwise it gives a resolved entry another MAC, or changes
         /// nothing, and leaves its confirmation where it was.
         [[nodiscard]] Taught update(wire::Ipv4Address address, wire::MacAddress mac, core::TimePoint now) noexcept;
+        /// The mapping of a request for our own address (RFC 826's merge, where we are the target): an entry the table
+        /// holds is updated as by `update`; an absent address takes a slot as a lookup's would and becomes a
+        /// provisional entry, reachable with `mac` and stale at `now`, which its first lookup refreshes and any new
+        /// address at a full table may displace until an answer confirms it.
+        [[nodiscard]] Taught admit(wire::Ipv4Address address, wire::MacAddress mac, core::TimePoint now) noexcept;
         /// The program's mapping: confirms the entry the table holds for `address` at `now` with `mac`, whatever it
         /// was, and creates the entry when the table does not hold it.
         [[nodiscard]] Taught seed(wire::Ipv4Address address, wire::MacAddress mac, core::TimePoint now) noexcept;
@@ -129,6 +139,7 @@ namespace aloe::net {
             State state = State::Free;
             core::TimePoint confirmed{};  ///< Meaningful when reachable; the epoch otherwise.
             std::optional<core::TimePoint> requested = std::nullopt;  ///< The last request; none yet when absent.
+            bool provisional = false;  ///< Made by `admit` and not confirmed since: its slot may be taken.
         };
 
         [[nodiscard]] std::size_t home(wire::Ipv4Address address) const noexcept;

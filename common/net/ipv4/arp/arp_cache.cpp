@@ -79,10 +79,11 @@ namespace aloe::net {
     ArpCache::Entry* ArpCache::insert(const wire::Ipv4Address address, const core::TimePoint now) noexcept {
         if (held_ == config_.capacity) {
             // Linux's neigh_alloc makes room by a forced collection (neigh_forced_gc); here a full table refuses, and
-            // only a slot no mapping needs is taken: a lapsed one first, whose leaving takes no MAC and moves no
-            // generation, else an expired one. The scan reads every slot, and only a new address at a full table makes
-            // it.
-            Entry* taken = nullptr;
+            // only a slot no confirmed mapping needs is taken: a lapsed one first, whose leaving takes no MAC and moves
+            // no generation, else an expired one, else a provisional one, which only a frame vouched for. The scan
+            // reads every slot, and only a new address at a full table makes it.
+            Entry* taken       = nullptr;
+            Entry* provisional = nullptr;
             for (Entry& entry : slots_) {
                 if (lapsed(entry, now)) {
                     taken = &entry;
@@ -91,6 +92,12 @@ namespace aloe::net {
                 if (taken == nullptr && expired(entry, now)) {
                     taken = &entry;
                 }
+                if (provisional == nullptr && entry.state == State::Reachable && entry.provisional) {
+                    provisional = &entry;
+                }
+            }
+            if (taken == nullptr) {
+                taken = provisional;
             }
             if (taken == nullptr) {
                 return nullptr;
@@ -138,9 +145,10 @@ namespace aloe::net {
         if (entry.state != State::Reachable || entry.mac != mac) {
             ++generation_;
         }
-        entry.mac       = mac;
-        entry.state     = State::Reachable;
-        entry.confirmed = now;
+        entry.mac         = mac;
+        entry.state       = State::Reachable;
+        entry.confirmed   = now;
+        entry.provisional = false;
         entry.requested.reset();
     }
 
@@ -162,9 +170,10 @@ namespace aloe::net {
         if (age < config_.expire) {
             return {.mac = entry->mac, .send_request = request_due(*entry, now)};
         }
-        entry->state     = State::Incomplete;  // expiry observed: the MAC goes
-        entry->mac       = {};
-        entry->confirmed = {};
+        entry->state       = State::Incomplete;  // expiry observed: the MAC goes
+        entry->mac         = {};
+        entry->confirmed   = {};
+        entry->provisional = false;
         ++generation_;
         return {.mac = std::nullopt, .send_request = request_due(*entry, now)};
     }
@@ -191,6 +200,23 @@ namespace aloe::net {
             ++generation_;
         }
         return Taught::Updated;
+    }
+
+    ArpCache::Taught
+    ArpCache::admit(const wire::Ipv4Address address, const wire::MacAddress mac, const core::TimePoint now) noexcept {
+        if (find(address) != nullptr) {
+            return update(address, mac, now);
+        }
+        Entry* entry = insert(address, now);
+        if (entry == nullptr) {
+            return Taught::Full;
+        }
+        // Stale at once, as Linux's `neigh_event_ns` creates the entry NUD_STALE: the MAC serves now, and the first
+        // lookup asks for the request whose answer confirms it. A frame vouches for nothing more, so until then the
+        // entry is provisional and a new address at a full table may take its slot.
+        confirm(*entry, mac, now - config_.reachable);
+        entry->provisional = true;
+        return Taught::Created;
     }
 
     ArpCache::Taught

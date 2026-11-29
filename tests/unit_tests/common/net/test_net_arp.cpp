@@ -72,7 +72,7 @@ namespace {
 
 }  // namespace
 
-TEST_P(NetArp, ARequestForOurAddressFromAnUnknownSenderIsAnsweredAndTeachesNothing) {
+TEST_P(NetArp, ARequestForOurAddressFromAnUnknownSenderIsAnsweredAndAdmitsIt) {
     inject(aloe::frames::arp_frame(aloe::frames::arp_request(harness_mac, harness_ip, stack_ip), broadcast));
 
     const auto frames = harness_received();
@@ -84,18 +84,27 @@ TEST_P(NetArp, ARequestForOurAddressFromAnUnknownSenderIsAnsweredAndTeachesNothi
     ASSERT_TRUE(reply.arp.has_value());
     EXPECT_EQ(*reply.arp, aloe::frames::arp_reply(stack_mac, stack_ip, harness_mac, harness_ip));
     EXPECT_TRUE(burst_empty());
-    EXPECT_TRUE(ip_.resolved().empty());
+    ASSERT_EQ(ip_.resolved().size(), 1);
+    EXPECT_EQ(ip_.resolved()[0], (aloe::net::ArpResolution{.address = harness_ip, .mac = harness_mac}));
     EXPECT_EQ(ip_.counters().arp_requests_received, 1);
     EXPECT_EQ(ip_.counters().arp_replies_sent, 1);
-    EXPECT_EQ(ip_.counters().resolutions, 0);
+    EXPECT_EQ(ip_.counters().resolutions, 1);
 
-    EXPECT_FALSE(ip_.resolve(harness_ip, now_).has_value()) << "the sender was not stored";
+    EXPECT_EQ(ip_.resolve(harness_ip, now_), harness_mac) << "the sender was admitted: its MAC serves at once";
     const auto asked = harness_received();
-    ASSERT_EQ(asked.size(), 1) << "so the next lookup asks for it";
+    ASSERT_EQ(asked.size(), 1) << "and the provisional entry asks to be confirmed";
     const auto request = aloe::frames::parse_frame(asked[0]).value();
-    EXPECT_EQ(request.ethernet.destination, broadcast);
+    EXPECT_EQ(request.ethernet.destination, harness_mac) << "a stale entry's refresh is unicast";
     ASSERT_TRUE(request.arp.has_value());
     EXPECT_EQ(*request.arp, aloe::frames::arp_request(stack_mac, stack_ip, harness_ip));
+}
+
+TEST_P(NetArp, ARequestForOurAddressFromOffTheSubnetTeachesNothing) {
+    constexpr aloe::wire::Ipv4Address far{192, 168, 7, 7};
+    inject(aloe::frames::arp_frame(aloe::frames::arp_request(harness_mac, far, stack_ip), broadcast));
+    EXPECT_EQ(harness_received().size(), 1) << "answered";
+    EXPECT_TRUE(ip_.resolved().empty()) << "but a host we never reach directly is not stored";
+    EXPECT_EQ(ip_.counters().resolutions, 0);
 }
 
 TEST_P(NetArp, ARequestFromASenderWeHoldUpdatesIt) {

@@ -251,6 +251,59 @@ TEST(ArpCache, AFullTableGivesUpAWaitingSlotBeforeAnExpiredOne) {
     EXPECT_EQ(cache.generation(), before) << "no MAC went";
 }
 
+TEST(ArpCache, AnAdmittedEntryServesAtOnceAndAsksToBeConfirmed) {
+    aloe::net::ArpCache cache{small};
+    EXPECT_EQ(cache.admit(peer, peer_mac, at(10s)), Taught::Created);
+    EXPECT_EQ(cache.lookup(peer, at(10s)), (Lookup{.mac = peer_mac, .send_request = true}))
+        << "stale at once: its MAC serves, and the first lookup asks for the request that confirms it";
+    EXPECT_EQ(cache.lookup(peer, at(10s)), (Lookup{.mac = peer_mac, .send_request = false})) << "one per interval";
+    EXPECT_EQ(cache.update(peer, peer_mac, at(10s + 1ms)), Taught::Updated) << "the answer";
+    EXPECT_EQ(cache.confirmed(peer), at(10s + 1ms));
+    EXPECT_EQ(cache.lookup(peer, at(20s)), (Lookup{.mac = peer_mac, .send_request = false}));
+}
+
+TEST(ArpCache, AnAdmitForAnEntryHeldIsAnUpdate) {
+    aloe::net::ArpCache cache{small};
+    std::ignore = cache.seed(peer, peer_mac, at(0s));
+    EXPECT_EQ(cache.admit(peer, other_mac, at(1s)), Taught::Updated);
+    EXPECT_EQ(cache.confirmed(peer), at(0s)) << "a frame nobody asked for does not extend the entry's life";
+    EXPECT_EQ(cache.lookup(peer, at(1s)), (Lookup{.mac = other_mac, .send_request = false}));
+}
+
+TEST(ArpCache, AnUnconfirmedAdmittedEntryExpiresAsAStaleOne) {
+    aloe::net::ArpCache cache{small};
+    std::ignore = cache.admit(peer, peer_mac, at(0s));
+    // Confirmed a reachable time before it was made: it expires `expire - reachable` later.
+    EXPECT_EQ(cache.lookup(peer, at(60s)), (Lookup{.mac = std::nullopt, .send_request = true}));
+}
+
+TEST(ArpCache, AdmittedEntriesCannotFillTheTableAgainstTheBricksOwnLookups) {
+    aloe::net::ArpCache cache{small};
+    for (std::uint8_t index = 0; index < held; ++index) {
+        ASSERT_EQ(cache.admit(host(index), peer_mac, at(0s)), Taught::Created);
+    }
+    EXPECT_EQ(cache.admit(peer, other_mac, at(1s)), Taught::Created) << "one provisional entry gives way to another";
+    EXPECT_EQ(cache.size(), held);
+    const std::uint64_t before = cache.generation();
+    EXPECT_EQ(cache.lookup(host(200), at(1s)), (Lookup{.mac = std::nullopt, .send_request = true}))
+        << "the brick's own lookup takes a provisional entry's slot";
+    EXPECT_TRUE(cache.contains(host(200)));
+    EXPECT_EQ(cache.size(), held);
+    EXPECT_GT(cache.generation(), before) << "a MAC went with the slot";
+}
+
+TEST(ArpCache, AConfirmedAdmittedEntryIsKeptLikeAnyOther) {
+    aloe::net::ArpCache cache{small};
+    for (std::uint8_t index = 0; index < held; ++index) {
+        ASSERT_EQ(cache.admit(host(index), peer_mac, at(0s)), Taught::Created);
+        ASSERT_TRUE(cache.lookup(host(index), at(0s)).send_request);
+        ASSERT_EQ(cache.update(host(index), peer_mac, at(1ms)), Taught::Updated);  // our request answered
+    }
+    EXPECT_EQ(cache.lookup(peer, at(1s)), refused) << "every entry is confirmed: none gives way";
+    EXPECT_EQ(cache.admit(peer, other_mac, at(1s)), Taught::Full);
+    EXPECT_EQ(cache.size(), held);
+}
+
 // The design's rule 1, as amended: "It extends the entry's life only when it answers a request the brick itself has
 // outstanding for that address: a frame nobody asked for never moves the confirmation stamp".
 TEST(ArpCache, AFrameNobodyAskedForDoesNotExtendAnEntrysLife) {
