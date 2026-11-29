@@ -25,7 +25,7 @@ namespace aloe::scenario {
         /// The brick's neighbours: the peer as the one entry of a static table, or a learned table that keeps an entry
         /// for `arp_lifetime` and expires it at twice that.
         template <net::IsNeighbours NeighboursT>
-        typename NeighboursT::Config neighbours_of(const HarnessConfig& config) {
+        [[nodiscard]] typename NeighboursT::Config neighbours_of(const HarnessConfig& config) {
             if constexpr (NeighboursT::learns) {
                 return net::LearnedNeighboursConfig{.reachable = config.arp_lifetime,
                                                     .expire    = 2 * config.arp_lifetime};

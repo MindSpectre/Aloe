@@ -228,11 +228,17 @@ TEST(TcpSteering, AStaticStackOnSeveralQueuesAcceptsOnEveryShard) {
     serve_every_connection(server, client_runtime, server_port.steering(), done, wrong);
     EXPECT_EQ(done.load(), connections);
     EXPECT_EQ(wrong.load(), 0) << "every reply came from the queue the hash selects";
+    std::uint64_t accepted = 0;
     for (std::uint16_t index = 0; index < queues; ++index) {
-        const auto& counters = server.shard(index).stack().ip().counters();
+        const auto& counters  = server.shard(index).stack().ip().counters();
+        const auto& tcp       = server.shard(index).stack().tcp().counters();
+        accepted             += tcp.connections_accepted;
+        EXPECT_GT(tcp.connections_accepted, 0U) << "shard " << index;
+        EXPECT_EQ(tcp.dropped_no_route, 0U) << "shard " << index;
         EXPECT_EQ(counters.arp_requests_sent, 0U) << "shard " << index;
         EXPECT_EQ(counters.resolutions, 0U) << "shard " << index;
     }
+    EXPECT_EQ(accepted, connections);
     EXPECT_EQ(client_runtime.shard(0).stack().ip().counters().arp_requests_sent, 0U);
     EXPECT_EQ(client_runtime.shard(0).stack().ip().counters().resolutions, 0U);
 }

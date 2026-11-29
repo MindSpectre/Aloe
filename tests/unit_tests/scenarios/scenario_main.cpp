@@ -87,7 +87,8 @@ namespace {
                 std::ifstream file{path};
                 return std::string{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
             }();
-            // An unparsable script registers under both congestion policies; its tests report the parse error.
+            // An unparsable script registers under both congestion policies and both neighbour policies; its tests
+            // report the parse error.
             const auto script = aloe::scenario::parse_script(text);
             const auto choice = script ? script->congestion : aloe::scenario::CongestionChoice::Both;
             if (choice != aloe::scenario::CongestionChoice::None) {

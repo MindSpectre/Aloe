@@ -48,8 +48,8 @@ TEST_P(TcpTemplate, AStaleEntryIsRefreshedOnceAndTheFrameStillGoes) {
 TEST_P(TcpTemplate, ARebuildThatFindsNoNextHopRefusesTheCommitAndRecovers) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    advance(
-        121s);  // past the table's expiry: the entry keeps its slot and resolves nothing until it is confirmed again
+    // past the table's expiry: the entry keeps its slot and resolves nothing until it is confirmed again
+    advance(121s);
     const auto room = c->prepare(10);
     ASSERT_TRUE(room.has_value());
     EXPECT_FALSE(c->commit(10));

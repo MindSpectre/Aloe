@@ -7,6 +7,7 @@
 #include <aloe/wire>
 #include <array>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <list>
@@ -35,6 +36,8 @@ namespace {
     static_assert(aloe::runtime::IsStack<Stack, aloe::fabric::Port>);
     static_assert(aloe::runtime::detail::HasOnTick<Stack> && aloe::runtime::detail::HasOnFlush<Stack>);
     static_assert(aloe::runtime::IsStack<StaticStack, aloe::fabric::Port>);
+    static_assert(std::same_as<aloe::runtime::TcpStack<aloe::fabric::Port>,
+                               aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::Neighbours>>);
 
     // The forwarding counters, one concept each, so a stack's lack of one is a plain `false`.
     template <typename S>
@@ -361,8 +364,9 @@ TEST_F(TcpRuntime, FramesNamedAtQueueZeroDoNotKeepASiblingsUnusedEntriesAlive) {
     EXPECT_EQ(second.stack().ip().counters().arp_requests_sent, 2U) << "so it asks again";
 }
 
-// The design's "An empty table at every level": a `Runtime` over static stacks refuses at construction, before any
-// shard thread exists, since each stack's TCP brick refuses an IP brick that can resolve no neighbour.
+// The design, under "What a static stack no longer compiles": "`tcp::Stack` still refuses, at construction, a brick
+// that can resolve no neighbour". So a `Runtime` over static stacks with an empty table refuses at construction, before
+// any shard thread exists.
 TEST(TcpRuntimeStatic, ARuntimeOverAStaticStackWithAnEmptyTableIsRefused) {
     aloe::fabric::Fabric fabric;
     aloe::fabric::Port& port = fabric.add_port({.mac = aloe::testing::stack_mac, .queues = 2, .pool_size = 128});

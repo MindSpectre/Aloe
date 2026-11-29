@@ -50,16 +50,17 @@ namespace {
     /// One brick with its loop state: what a program writes once per shard. A learning brick unless told otherwise.
     template <typename CongestionControl, aloe::net::IsNeighbours NeighboursT = aloe::net::LearnedNeighbours>
     struct BasicBrick {
-        using Ipv4 = aloe::net::Ipv4<aloe::fabric::Port, NeighboursT>;
-        using Tcp  = aloe::tcp::Stack<Ipv4, CongestionControl>;
+        using Ipv4             = aloe::net::Ipv4<aloe::fabric::Port, NeighboursT>;
+        using Tcp              = aloe::tcp::Stack<Ipv4, CongestionControl>;
+        using NeighboursConfig = typename NeighboursT::Config;
 
         BasicBrick(aloe::fabric::Port& port,
                    const aloe::wire::Ipv4Address address,
                    const Config& config,
-                   const typename NeighboursT::Config& neighbours =
-                       {
-        })
-            : queue{port, 0, 64, counters},
+                   const NeighboursConfig& neighbours = NeighboursConfig())
+            : queue{
+                  port, 0, 64, counters
+        },
               ip{queue, {.address = address, .prefix = 24}, neighbours}, tcp{ip, wheel, config} {
         }
 

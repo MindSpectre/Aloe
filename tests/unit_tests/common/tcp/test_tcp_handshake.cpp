@@ -1010,7 +1010,7 @@ TEST_P(TcpHandshakeStatic, AStraySegmentFromANeighbourOutsideTheTableDrawsNoRese
     EXPECT_EQ(ip_.counters().send_no_route, 0U);
 }
 
-TEST_P(TcpHandshakeStatic, ASegmentLeavesWithTheFirstTemplateLongAfterALearnedEntryWouldExpire) {
+TEST_P(TcpHandshakeStatic, ASegmentStillLeavesWithNoArpLongAfterALearnedEntryWouldExpire) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     EXPECT_TRUE(collect().empty());

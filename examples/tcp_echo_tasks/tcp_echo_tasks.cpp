@@ -286,8 +286,8 @@ namespace {
             runtime.spawn(0, client(&runtime.shard(0).stack().streams(), *arguments.connect, &done));
             constexpr timespec poll_interval{.tv_sec = 0, .tv_nsec = 1'000'000};
             while (!done.load() && sigtimedwait(&signals, nullptr, &poll_interval) < 0) {
-                // over a learning brick an unanswered ARP keeps the SYN waiting without a time-out: an interrupt ends
-                // it
+                // over a learning brick a next hop that never answers ARP ends the connect as Unresolved after
+                // `unresolved_polls` polls, about three seconds by default; an interrupt ends the wait sooner
             }
         }
         runtime.stop();

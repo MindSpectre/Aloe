@@ -8,6 +8,7 @@
 #include <aloe/wire>
 #include <array>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -52,6 +53,15 @@ namespace {
 
     static_assert(aloe::net::IsNeighbours<aloe::net::StaticNeighbours>);
     static_assert(aloe::net::IsNeighbours<aloe::net::LearnedNeighbours>);
+    static_assert(!aloe::net::IsNeighbours<int>);
+    // A configuration and a template's age, but no `learns`: not a neighbour policy.
+    struct NoLearns {
+        struct Config {};
+        struct Validity {};
+    };
+    static_assert(!aloe::net::IsNeighbours<NoLearns>);
+    static_assert(
+        std::same_as<aloe::net::Ipv4<aloe::fabric::Port>, aloe::net::Ipv4<aloe::fabric::Port, aloe::net::Neighbours>>);
     static_assert(!StaticIp::learns_neighbours);
     static_assert(LearnedIp::learns_neighbours);
     static_assert(!HasLearn<StaticIp> && !HasResolve<StaticIp> && !HasResolved<StaticIp> &&
@@ -211,7 +221,7 @@ TEST_F(NetNeighbours, AGroupDestinationNeedsNoNeighbour) {
 }
 
 // USE_STATIC_ARP reaches the code as ALOE_USE_STATIC_ARP; CMake hands the test the same option as a value.
-TEST_F(NetNeighbours, TheDefaultIsTheOneTheBuildChose) {
+TEST(NetNeighboursDefault, TheDefaultIsTheOneTheBuildChose) {
     EXPECT_EQ((std::is_same_v<aloe::net::Neighbours, aloe::net::StaticNeighbours>), ALOE_EXPECTED_STATIC_ARP != 0);
     EXPECT_EQ((std::is_same_v<aloe::net::Neighbours, aloe::net::LearnedNeighbours>), ALOE_EXPECTED_STATIC_ARP == 0);
 }

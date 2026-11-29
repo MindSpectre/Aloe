@@ -36,8 +36,9 @@ namespace {
 
 }  // namespace
 
-// The venue's entry is the static brick's one entry at both levels, and --arp-on-wire takes the learning brick with the
-// lifetimes that keep a refresh out of a measured run (the neighbour-policies design, "Who changes": the benchmark).
+// The venue's entry is the static brick's one entry at both levels: nothing is resolved, so nothing ages. --arp-on-wire
+// takes the learning brick with the lifetimes that keep a refresh out of a measured run (the neighbour-policies design,
+// "Who changes": the benchmark).
 TEST(StackConfig, ArpNeverGoesStaleDuringARun) {
     const aloe::benchmarks::PeerConfig peer{};
     const aloe::net::Ipv4Config ip = aloe::benchmarks::stack_ip_config(peer);
@@ -45,7 +46,7 @@ TEST(StackConfig, ArpNeverGoesStaleDuringARun) {
     EXPECT_EQ(ip.prefix, 24U);
 
     const aloe::net::StaticNeighboursConfig fixed = aloe::benchmarks::static_venue(peer);
-    ASSERT_EQ(fixed.entries.size(), 1U) << "nothing is resolved, so nothing ages";
+    ASSERT_EQ(fixed.entries.size(), 1U) << "the venue's one entry";
     EXPECT_EQ(fixed.entries[0], (aloe::net::ArpResolution{.address = peer.peer_ip, .mac = peer.peer_mac}));
 
     const aloe::net::LearnedNeighboursConfig on_wire = aloe::benchmarks::learned_venue();
