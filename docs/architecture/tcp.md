@@ -193,7 +193,7 @@ composes the IP brick, of the neighbour policy its third parameter names, the TC
 shard, and a task per connection awaits the senders the [stream page](stream.md) lists:
 
 ```cpp
-using Stack = aloe::runtime::TcpStack<aloe::ethdev::Port>;
+using Stack = aloe::runtime::TcpStack<aloe::ethdev::Port, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
 
 aloe::runtime::task<void> echo(Stack::StreamType stream) {
     for (;;) {
@@ -316,7 +316,7 @@ A program picks one by naming it; the default is `NewReno`:
 ```cpp
 using Tcp      = aloe::tcp::Stack<Ip>;                                   // NewReno
 using CrossTcp = aloe::tcp::Stack<Ip, aloe::tcp::NoCongestionControl>;  // the peer's window only
-using Stack    = aloe::runtime::TcpStack<aloe::ethdev::Port, aloe::tcp::NoCongestionControl>;
+using Stack    = aloe::runtime::TcpStack<aloe::ethdev::Port, aloe::tcp::NoCongestionControl>;  // default neighbours
 ```
 
 ## Counters
@@ -379,7 +379,7 @@ and in the loss state; and `recoveries` counts the episodes entered by either de
 |             | `connections_timed_out`      | Owned connections whose retries or probes ran out, or whose user timeout passed.                                                                                                                            |
 |             | `connections_user_timed_out` | Of `connections_timed_out`, those the user timeout ended.                                                                                                                                                   |
 |             | `connections_unresolved`     | Owned connections whose next hop never answered ARP within `unresolved_polls` polls; over a learning IP brick only.                                                                                         |
-|             | `handshakes_failed`          | Passive opens nobody owned yet that were reset, ended by a SYN at a new number, timed out or never resolved, freed silently.                                                                                |
+|             | `handshakes_failed`          | Passive opens nobody owned yet that were reset, ended by a SYN at a new number, timed out or, over a learning IP brick, never resolved, freed silently.                                                     |
 |             | `handshakes_refused_mss`     | Handshakes refused because the peer's MSS, stated or assumed, was below `min_peer_mss`: a SYN to a listener that took no slot, or an active open whose SYN-ACK drew a RST.                                  |
 |             | `syn_payload_discarded`      | SYNs a listener took a slot for that carried payload, neither held nor acknowledged: the peer sends it again. A SYN refused before it takes a slot counts under its refusal alone.                          |
 | Drops       | `dropped_bad_header`         | Unparseable headers and malformed option lists.                                                                                                                                                             |

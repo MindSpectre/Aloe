@@ -20,7 +20,8 @@ this section wins where they disagree.
   seven ARP fields: `arp_learning` goes, since the policy is the switch; `static_arp` becomes
   `StaticNeighboursConfig::entries`; `arp_capacity`, `arp_reachable`, `arp_expire` and `arp_request_interval` become
   `LearnedNeighboursConfig`'s `capacity`, `reachable`, `expire` and `request_interval`, beside
-  `report_unsolicited_replies`; `tcp` and the runtime compile no ARP poll, no template staleness and no forwarding over a static brick.
+  `report_unsolicited_replies`; `tcp` and the runtime compile no ARP poll, no template staleness and no forwarding over
+  a static brick.
 - **Its rules stand.** What a frame may teach and what the static table does with a frame are unchanged: a learned
   table that no frame creates an entry in, in which no address takes another's place and every entry expires, and in
   which only an answer to the brick's own request extends an entry's life; a static table that nothing changes, a

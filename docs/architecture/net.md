@@ -42,9 +42,9 @@ here names the asynchronous model, logs, or reads a clock.
   the program's seed, and the third takes a resolution another shard reported; and `generation()`, the learned table's
   count of MAC changes. `learn` answers what it did, an `ArpCache::Taught`: `Created` or `Updated` when it stored the
   mapping, and `Full` for a new address the table has no slot for.
-  `LearnedNeighboursConfig::report_unsolicited_replies` (off by default) lets the shard whose queue receives a reply that a sibling shard solicited report it in
-  `resolved()` for forwarding, without storing it, since a multi-queue device's shards share one address; only a
-  reply addressed to our address from a plausible sender is reported.
+  `LearnedNeighboursConfig::report_unsolicited_replies` (off by default) lets the shard whose queue receives a reply
+  that a sibling shard solicited report it in `resolved()` for forwarding, without storing it, since a multi-queue
+  device's shards share one address; only a reply addressed to our address from a plausible sender is reported.
 - **`aloe::net::StaticNeighbours`**, **`LearnedNeighbours`**, **`Neighbours`**, **`IsNeighbours`** -- the two
   neighbour policies, the default and the concept, in `ipv4_neighbours.hpp`. `StaticNeighbours` is a table from the
   configuration, frozen; `LearnedNeighbours` resolves on the wire and keeps what it learned until it expires. Each
@@ -224,12 +224,13 @@ the brick, as the congestion control is of `tcp::Stack`: `Ipv4<Device, StaticNei
 holds one part and calls the members both have: the start of a burst, an ARP frame, whether a hop may be reached,
 its MAC, whether any hop can be resolved, a template's validity and whether it is stale. Where a step exists in one
 mode only, the part of the other answers a constant: the static part's start of a burst does nothing and its
-staleness is always no, and the learning part may reach any hop and can always resolve one. Nothing in `net` tests the mode; the members of `Ipv4` that belong to learning, `resolved`, `resolve`,
-`learn`, `apply_resolution` and `generation`, are constrained on the policy and do not exist on a static brick, so a
-program that calls one stops compiling there rather than calling something that does nothing. What both parts do with
-an ARP frame before their tables are asked is written once, in `ipv4_arp_frames.hpp`: the parse, the conflict with our
-own address, the refusal of a request from a group sender MAC, and the reply to a request for our address. A program
-that names only the static policy has no ARP request code in its binary.
+staleness is always no, and the learning part may reach any hop and can always resolve one. Nothing in `net` tests the
+mode; the members of `Ipv4` that belong to learning, `resolved`, `resolve`, `learn`, `apply_resolution` and
+`generation`, are constrained on the policy and do not exist on a static brick, so a program that calls one stops
+compiling there rather than calling something that does nothing. What both parts do with an ARP frame before their
+tables are asked is written once, in `ipv4_arp_frames.hpp`: the parse, the conflict with our own address, the refusal
+of a request from a group sender MAC, and the reply to a request for our address. A program that names only the static
+policy has no ARP request code in its binary.
 
 One brick never holds both tables. A static router beside learned peers is not a deployment the brick supports: a
 learning deployment that wants a neighbour known from the start seeds it with `learn`, and that entry ages like any
@@ -238,8 +239,8 @@ other, refreshed by the brick's own requests while it is in use.
 The build option `USE_STATIC_ARP`, on by default, picks which policy `net::Neighbours`, the default parameter, names,
 so code written over the common surface (`tcp`, the runtime, a program's loop) switches by reconfiguring. Nothing in
 the repository relies on it: every test, fixture, example and the benchmark names its policy or is generic over it,
-and both bricks are built and tested in every preset. Two objects built with different settings name different types
-and fail at link time rather than meet with different layouts.
+and both bricks are built and tested in every preset. Functions and templates over `Ipv4<Device>` compiled with
+different settings name different types and fail at link time.
 
 **The seam is a list, not a call.** IPv4 cannot be templated on who reads it, so it does not call anyone.
 It sorts the datagrams it accepts into one list per transport, and the loop hands each list to its brick.

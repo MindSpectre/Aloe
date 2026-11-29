@@ -205,8 +205,8 @@ mask.
   refused for leaving nothing to run. `both` runs every cross-core configuration and every same-core one.
 - `--breakdown` stamps the phases of level 0, as "Reading the table" below describes.
 - `--hop` measures the bare cache-line hop between the two cores after the matrix.
-- `--arp-on-wire` makes the stack resolve the venue by ARP instead of knowing it from a static entry: it switches the
-  IP brick's learning on, with lifetimes of 24 and 48 hours so that no refresh falls inside a run. It is refused with
+- `--arp-on-wire` makes the stack resolve the venue by ARP, not from a static entry: it builds the learning IP brick
+  (`net::LearnedNeighbours`), with lifetimes of 24 and 48 hours so that no refresh falls in a run. It is refused with
   `--topology same` or `both`: on one thread, the inline venue answers the stack's
   ARP request while it waits for the next handshake segment, but the stack cannot step to process the reply and
   send that segment while the venue waits.
