@@ -39,7 +39,7 @@
     const DURATION_KEYS = new Set(['srtt', 'rto', 'reordering_window']);
 
     const registry = {map: null, traces: [], capturedKeys: new Set(), errors: []};
-    const view = {trace: null, step: 0, mapView: 'reduced', showAll: false};
+    const view = {trace: null, step: 0, mapView: 'reduced', mapSelected: null, showAll: false};
 
     // ---------------------------------------------------------------------------------------------------------------
     // Pure functions: the self-test checks these.
@@ -282,10 +282,230 @@
         canvas.replaceChildren(drawMap(registry.map, view.mapView));
     }
 
-    /// Replaced by the map's drawing; a placeholder until then.
-    let drawMap = function (map) {
-        return element('p', {class: 'missing'}, `${(map.modules || []).length} modules; the drawing is not here yet.`);
+    const SVG = 'http://www.w3.org/2000/svg';
+
+    function svg(tag, attributes, ...children) {
+        const node = document.createElementNS(SVG, tag);
+        for (const [name, value] of Object.entries(attributes || {})) {
+            if (value !== undefined && value !== null) {
+                node.setAttribute(name, value);
+            }
+        }
+        for (const child of children.flat()) {
+            if (child !== null && child !== undefined) {
+                node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+            }
+        }
+        return node;
+    }
+
+    /// Every node of the map: modules, third parties and consumers, with the hue class and the tag under the name.
+    function mapNodes(map) {
+        const nodes = new Map();
+        for (const module of map.modules || []) {
+            nodes.set(module.id, {id: module.id, label: module.id, kind: module.kind, tag: module.kind,
+                hue: ['fabric', 'frames', 'scenario'].includes(module.id) ? 'fixture' : module.id, data: module,
+                type: 'module'});
+        }
+        for (const external of map.external || []) {
+            nodes.set(external.id, {id: external.id, label: external.label, kind: 'external',
+                tag: external.note || 'third party', hue: 'external', data: external, type: 'external'});
+        }
+        for (const consumer of map.consumers || []) {
+            nodes.set(consumer.id, {id: consumer.id, label: consumer.label, kind: consumer.kind, tag: consumer.kind,
+                hue: 'consumer', data: consumer, type: 'consumer'});
+        }
+        return nodes;
+    }
+
+    /// Where each known node sits across the map, 0 to 1: the bricks' spine in the middle, what the runtime adds on the
+    /// left, the fixtures and the DPDK backend on the right. A row with a node not named here is laid out by itself.
+    const PLACES = {
+        stdexec: 0.1, quill: 0.26, gtest: 0.6, dpdk: 0.92,
+        execution: 0.1, core: 0.4, wire: 0.7,
+        log: 0.22, stream: 0.52, device: 0.7,
+        loop: 0.4, fabric: 0.6, frames: 0.76, ethdev: 0.92,
+        net: 0.4,
+        tcp: 0.4,
+        runtime: 0.2, scenario: 0.68,
+        'example:hello': 0.04, 'example:ethernet_echo': 0.19, 'example:tcp_echo_tasks': 0.34,
+        'example:tcp_echo': 0.5, 'example:ping_responder': 0.65, 'benchmark:tick_to_trade': 0.8,
     };
+
+    /// Rows bottom to top: third parties, then modules by their longest path down to a module with no module links,
+    /// then the consumers; across, by PLACES, or by the mean position of what a node links.
+    function layoutMap(nodes, edges) {
+        const moduleIds = [...nodes.values()].filter((node) => node.type === 'module').map((node) => node.id);
+        const rank = new Map();
+        function rankOf(id, trail) {
+            if (rank.has(id)) {
+                return rank.get(id);
+            }
+            if (trail.has(id)) {
+                return 0;
+            }
+            trail.add(id);
+            const below = edges.filter((edge) => edge.from === id && moduleIds.includes(edge.to))
+                .map((edge) => rankOf(edge.to, trail) + 1);
+            const value = below.length > 0 ? Math.max(...below) : 0;
+            rank.set(id, value);
+            return value;
+        }
+        moduleIds.forEach((id) => rankOf(id, new Set()));
+        const top = Math.max(0, ...rank.values()) + 2;
+        const rows = [];
+        for (const node of nodes.values()) {
+            node.row = node.type === 'external' ? 0 : node.type === 'consumer' ? top : rank.get(node.id) + 1;
+            (rows[node.row] = rows[node.row] || []).push(node);
+        }
+        const width = 1120;
+        const margin = 24;
+        function place(row) {
+            row.forEach((node, index) => {
+                node.x = margin + (index + 0.5) * ((width - 2 * margin) / row.length);
+            });
+        }
+        rows.forEach((row) => row && place(row));
+        const placed = (row) => row.every((node) => PLACES[node.id] !== undefined);
+        for (let pass = 0; pass < 6; pass += 1) {
+            rows.forEach((row) => {
+                if (!row || placed(row)) {
+                    return;
+                }
+                const centre = (node) => {
+                    const linked = edges.filter((edge) => edge.from === node.id || edge.to === node.id)
+                        .map((edge) => nodes.get(edge.from === node.id ? edge.to : edge.from))
+                        .filter((other) => other && other.row !== node.row);
+                    return linked.length === 0 ? node.x : linked.reduce((sum, other) => sum + other.x, 0) / linked.length;
+                };
+                const order = row.map((node) => ({node, at: centre(node)})).sort((a, b) => a.at - b.at);
+                row.splice(0, row.length, ...order.map((entry) => entry.node));
+                place(row);
+            });
+        }
+        rows.forEach((row) => {
+            if (row && placed(row)) {
+                row.forEach((node) => {
+                    node.x = margin + PLACES[node.id] * (width - 2 * margin);
+                });
+            }
+        });
+        return {rows, width};
+    }
+
+    function drawMap(map, which) {
+        const nodes = mapNodes(map);
+        const declared = (map.edges || []).filter((edge) => nodes.has(edge.from) && nodes.has(edge.to));
+        const edges = which === 'declared' ? declared : reduce(declared);
+        const {rows, width} = layoutMap(nodes, reduce(declared));  // the same places in both views
+        const nodeWidth = 124;
+        const nodeHeight = 40;
+        const rowGap = 76;
+        const height = rows.length * rowGap + 24;
+        for (const node of nodes.values()) {
+            node.y = height - 20 - nodeHeight - node.row * rowGap;
+        }
+        const selected = view.mapSelected;
+        const touches = (edge, id) => edge.from === id || edge.to === id;
+        const paths = edges.map((edge) => {
+            const from = nodes.get(edge.from);
+            const to = nodes.get(edge.to);
+            const x1 = from.x;
+            const y1 = from.y + nodeHeight;
+            const x2 = to.x;
+            const y2 = to.y - 2;
+            const bend = Math.max(24, (y2 - y1) / 2);
+            const hot = selected && touches(edge, selected);
+            return svg('g', {class: `edge m-${from.hue}${hot ? ' hot' : ''}`, 'data-from': edge.from, 'data-to': edge.to},
+                svg('path', {d: `M ${x1} ${y1} C ${x1} ${y1 + bend} ${x2} ${y2 - bend} ${x2} ${y2}`}),
+                svg('polygon', {points: `${x2 - 4},${y2 - 8} ${x2 + 4},${y2 - 8} ${x2},${y2}`}));
+        });
+        const boxes = [...nodes.values()].map((node) => {
+            const x = node.x - nodeWidth / 2;
+            const group = svg('g', {
+                class: `node m-${node.hue} kind-${node.kind}${selected === node.id ? ' selected' : ''}`,
+                tabindex: '0', role: 'button', 'data-id': node.id,
+                'aria-label': `${node.label}, ${node.tag}`,
+            },
+            svg('rect', {x, y: node.y, width: nodeWidth, height: nodeHeight, rx: 6}),
+            svg('rect', {class: 'accent', x, y: node.y, width: 4, height: nodeHeight, rx: 2}),
+            svg('text', {class: 'name', x: node.x + 2, y: node.y + 17, 'text-anchor': 'middle'}, node.label),
+            svg('text', {class: 'tag', x: node.x + 2, y: node.y + 31, 'text-anchor': 'middle'}, node.tag));
+            group.addEventListener('click', () => selectModule(node.id));
+            group.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    selectModule(node.id);
+                }
+            });
+            group.addEventListener('mouseenter', () => heat(group.ownerSVGElement, node.id));
+            group.addEventListener('mouseleave', () => heat(group.ownerSVGElement, view.mapSelected));
+            return group;
+        });
+        const total = which === 'declared' ? declared.length : edges.length;
+        const drawing = svg('svg', {
+            viewBox: `0 0 ${width} ${height}`, class: `map${selected ? ' focused' : ''}`,
+            'aria-label': `The modules, third parties and consumers, bottom to top by what they link; ${total} links.`,
+        }, svg('g', {class: 'edges'}, paths), svg('g', {class: 'nodes'}, boxes));
+        const caption = which === 'declared'
+            ? `Every module-level link CMake declares (target_link_libraries), ${declared.length} in all. `
+            : `The layering: the ${edges.length} links no other path implies, of the ${declared.length} CMake declares. `;
+        return element('figure', {class: 'map-figure'}, drawing,
+            element('figcaption', {}, caption, 'Each arrow points from a module to one it links. The bricks, ',
+                element('code', {}, 'loop'), ', ', element('code', {}, 'net'), ' and ', element('code', {}, 'tcp'),
+                ', are plain calls a program loops over; the runtime is built only from them. Click a box for its ',
+                'sub-targets and what brings each link.'));
+    }
+
+    /// Lights the edges of `id` and dims the rest; none lit when `id` is null.
+    function heat(drawing, id) {
+        if (!drawing) {
+            return;
+        }
+        drawing.classList.toggle('focused', Boolean(id));
+        drawing.querySelectorAll('.edge').forEach((edge) => {
+            edge.classList.toggle('hot', Boolean(id) && (edge.dataset.from === id || edge.dataset.to === id));
+        });
+    }
+
+    function selectModule(id) {
+        view.mapSelected = view.mapSelected === id ? null : id;
+        renderMap();
+        renderMapCard();
+    }
+
+    function renderMapCard() {
+        const card = document.getElementById('map-card');
+        const map = registry.map;
+        const id = view.mapSelected;
+        if (!card || !map || !id) {
+            if (card) {
+                card.hidden = true;
+            }
+            return;
+        }
+        const node = mapNodes(map).get(id);
+        const data = node.data;
+        const out = (map.edges || []).filter((edge) => edge.from === id);
+        const into = (map.edges || []).filter((edge) => edge.to === id);
+        const linkLine = (edge, other) => element('li', {}, element('code', {}, other),
+            edge.via && edge.via.length > 0 ? ` through ${edge.via.join(', ')}` : '');
+        card.replaceChildren(...[
+            element('h3', {}, node.label, ' ', element('span', {class: `lane-chip m-${node.hue}`}, node.tag)),
+            data.summary ? element('p', {}, data.summary) : null,
+            data.page ? element('p', {}, codeLink(data.page)) : null,
+            data.via ? element('p', {}, 'Linked as ', element('code', {}, data.via)) : null,
+            data.types && data.types.length > 0 ? [element('h4', {}, 'Known for'),
+                element('ul', {}, data.types.map((type) => element('li', {}, type)))] : null,
+            data.subtargets && data.subtargets.length > 0 ? [element('h4', {}, 'Sub-targets'),
+                element('p', {class: 'subtargets'}, data.subtargets.join(' · '))] : null,
+            out.length > 0 ? [element('h4', {}, `Links (${out.length})`),
+                element('ul', {}, out.map((edge) => linkLine(edge, edge.to)))] : null,
+            into.length > 0 ? [element('h4', {}, `Linked by (${into.length})`),
+                element('ul', {}, into.map((edge) => linkLine(edge, edge.from)))] : null,
+        ].flat().filter(Boolean));
+        card.hidden = false;
+    }
 
     // ---------------------------------------------------------------------------------------------------------------
     // The trace: picker, lanes, state, step bar.
@@ -568,6 +788,12 @@
         if (event.target && ['SELECT', 'INPUT', 'TEXTAREA'].includes(event.target.tagName)) {
             return;
         }
+        if (event.key === 'Escape' && view.mapSelected) {
+            view.mapSelected = null;
+            renderMap();
+            renderMapCard();
+            return;
+        }
         const trace = currentTrace();
         if (!trace || view.showAll) {
             return;
@@ -590,8 +816,15 @@
         if (query.has('selftest') && typeof window.AloeSelftest === 'function') {
             selected = window.AloeSelftest();
         }
+        if (query.get('map') === 'declared') {
+            view.mapView = 'declared';
+            document.querySelectorAll('#map-section [data-view]').forEach((button) =>
+                button.setAttribute('aria-pressed', String(button.dataset.view === 'declared')));
+        }
+        view.mapSelected = query.get('module');
         renderErrors();
         renderMap();
+        renderMapCard();
         const parsed = parseHash(location.hash || (selected ? `#${selected}/1` : ''), registry.traces);
         view.trace = parsed.trace;
         view.step = parsed.step;
@@ -639,9 +872,6 @@
             renderErrors();
         },
         lanes: () => ({...LANES}),
-        setMapDrawing(draw) {
-            drawMap = draw;
-        },
         element,
         start,
     };
