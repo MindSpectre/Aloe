@@ -1,8 +1,11 @@
 #include <aloe/fabric>
 #include <aloe/scenario>
+#include <cstddef>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <optional>
@@ -31,16 +34,22 @@ namespace {
                 const std::string& path,
                 const std::string_view congestion,
                 const std::string_view neighbours) {
-        HarnessT harness{aloe::scenario::configured(aloe::scenario::HarnessConfig{}, script)};
-        RunnerT runner{harness, script};
-        CaptureT recorder{harness};
-        runner.observe(std::ref(recorder));
-        if (const auto result = runner.run(); !result) {
-            std::cerr << aloe::scenario::format(result.error(), path) << '\n';
+        try {
+            HarnessT harness{aloe::scenario::configured(aloe::scenario::HarnessConfig{}, script)};
+            CaptureT recorder{harness};
+            RunnerT runner{harness, script};
+            runner.observe(std::ref(recorder));
+            if (const auto result = runner.run(); !result) {
+                std::cerr << aloe::scenario::format(result.error(), path) << '\n';
+                return exit_failed;
+            }
+            std::cout << aloe::scenario::to_json(path, congestion, neighbours, recorder.lines()) << '\n';
+            return EXIT_SUCCESS;
+        } catch (const std::exception& error) {
+            // A configuration the stack refuses, or a frame the harness cannot build: a failure like any other.
+            std::cerr << path << ": " << error.what() << '\n';
             return exit_failed;
         }
-        std::cout << aloe::scenario::to_json(path, congestion, neighbours, recorder.lines()) << '\n';
-        return EXIT_SUCCESS;
     }
 
     int usage() {

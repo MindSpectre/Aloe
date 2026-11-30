@@ -1,7 +1,7 @@
-# Runs scenario_capture on a script whose outbound line does not match and checks that it fails cleanly: exit code 1,
-# nothing on standard output, and the failing line named on standard error.
+# Runs scenario_capture on a script that fails and checks that it fails cleanly: exit code 1, nothing on standard
+# output, and standard error matching MATCH, a regular expression (the failing line, or the exception's message).
 #
-#     cmake -DCAPTURE=<scenario_capture> -DSCRIPT=<script.pkt> -DLINE=<n> -P capture_fails_cleanly.cmake
+#     cmake -DCAPTURE=<scenario_capture> -DSCRIPT=<script.pkt> -DMATCH=<regex> -P capture_fails_cleanly.cmake
 
 execute_process(
         COMMAND ${CAPTURE} ${SCRIPT}
@@ -15,6 +15,6 @@ endif ()
 if (NOT output STREQUAL "")
     message(FATAL_ERROR "scenario_capture printed on standard output after a failure: ${output}")
 endif ()
-if (NOT error MATCHES ":${LINE}: ")
-    message(FATAL_ERROR "scenario_capture's error does not name line ${LINE}: ${error}")
+if (NOT error MATCHES "${MATCH}")
+    message(FATAL_ERROR "scenario_capture's error does not match '${MATCH}': ${error}")
 endif ()
