@@ -29,15 +29,17 @@
 
 <main>
     <section id="map-section" class="panel" aria-labelledby="map-title">
-        <div class="panel-head">
-            <h2 id="map-title">Modules and their links</h2>
+        <details id="map-details" open>
+            <summary class="panel-head">
+                <h2 id="map-title">Modules and their links</h2>
+            </summary>
             <div class="toggle" role="group" aria-label="Which links the map draws">
                 <button type="button" data-view="reduced" aria-pressed="true">Layering</button>
                 <button type="button" data-view="declared" aria-pressed="false">Every declared link</button>
             </div>
-        </div>
-        <div id="map-canvas"></div>
-        <div id="map-card" class="card" hidden></div>
+            <div id="map-canvas"></div>
+            <div id="map-card" class="card" hidden></div>
+        </details>
     </section>
 
     <section id="trace-section" class="panel" aria-labelledby="trace-title">
@@ -65,6 +67,7 @@
 <script src="map.js"></script>
 <!-- The traces, in the picker's order. -->
 <script src="traces/passive-open.js"></script>
+<script src="traces/inbound-data.js"></script>
 <script>window.Aloe.start();</script>
 </body>
 </html>

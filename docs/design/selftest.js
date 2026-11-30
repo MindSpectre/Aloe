@@ -106,6 +106,17 @@
             return null;
         });
 
+        check('removedAt lists deleted keys and keeps dotted ones', () => {
+            const gone = Aloe.removedAt(registered, 4);
+            if (gone.includes('connection.snd.una')) {
+                return 'snd.una, set again at step 5, is listed as gone';
+            }
+            if (!gone.includes('packets.P2') || !gone.includes('timers.timer')) {
+                return `step 5 lists ${gone.join(', ')}`;
+            }
+            return null;
+        });
+
         check('parseHash clamps', () => {
             const other = {id: 'other', steps: [{}, {}]};
             const traces = [registered, other];

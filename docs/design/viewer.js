@@ -93,6 +93,21 @@
         return changed;
     }
 
+    /// "group.key" back into its two parts; a key may hold dots itself (`snd.una`), a group never does.
+    function splitName(name) {
+        const dot = name.indexOf('.');
+        return [name.slice(0, dot), name.slice(dot + 1)];
+    }
+
+    /// The "group.key" names step `index` deleted: changed, and no longer in the state.
+    function removedAt(trace, index) {
+        const state = stateAt(trace, index);
+        return [...changedAt(trace, index)].filter((name) => {
+            const [group, key] = splitName(name);
+            return !(state[group] && key in state[group]);
+        });
+    }
+
     /// `#id/n` (n 1-based) to a trace and a 0-based step, clamped: an unknown trace is the first, step 0.
     function parseHash(hash, traces) {
         if (!traces || traces.length === 0) {
@@ -625,10 +640,7 @@
                         element('dd', {}, renderValue(key, value)));
                 })));
         });
-        const removed = [...changed].filter((name) => {
-            const [group, key] = name.split('.');
-            return !(state[group] && key in state[group]);
-        });
+        const removed = removedAt(trace, view.step);
         if (removed.length > 0) {
             sections.push(element('section', {class: 'group removed'}, element('h3', {}, 'Gone at this step'),
                 element('p', {}, removed.join(', '))));
@@ -710,7 +722,7 @@
                 element('ol', {}, trace.steps.map((step, index) => {
                     const state = stateAt(trace, index);
                     const changes = [...changedAt(trace, index)].map((name) => {
-                        const [group, key] = name.split('.');
+                        const [group, key] = splitName(name);
                         const value = state[group] ? state[group][key] : undefined;
                         return value === undefined ? `${key} gone`
                             : `${key} = ${Array.isArray(value) ? `${value.length} rows` : formatValue(key, value)}`;
@@ -829,6 +841,9 @@
         view.trace = parsed.trace;
         view.step = parsed.step;
         renderTrace();
+        if (location.hash.length > 1 && !view.mapSelected) {
+            document.getElementById('map-details').open = false;  // a link to a step opens on the step, map folded
+        }
 
         document.getElementById('trace-picker').addEventListener('change', (event) => go(event.target.value, 0));
         document.getElementById('show-all').addEventListener('click', () => setShowAll(!view.showAll));
@@ -860,6 +875,7 @@
         // The engine, for the self-test and for the check's reading of the rules.
         stateAt,
         changedAt,
+        removedAt,
         parseHash,
         reduce,
         validate,

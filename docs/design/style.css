@@ -198,7 +198,11 @@ main { max-width: 1440px; margin: 0 auto; padding: 0 16px 3rem; }
 }
 .panel-head { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; justify-content: space-between; }
 .panel h2 { margin: 0; font-size: 1.15rem; }
-.toggle { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.toggle { display: flex; gap: 0.35rem; flex-wrap: wrap; margin-top: 0.6rem; }
+#map-details > summary { cursor: pointer; list-style: none; }
+#map-details > summary::-webkit-details-marker { display: none; }
+#map-details > summary h2::before { content: "▸ "; color: var(--muted); }
+#map-details[open] > summary h2::before { content: "▾ "; }
 .missing { color: var(--muted); font-style: italic; }
 
 .picker { display: flex; gap: 0.5rem; align-items: center; color: var(--muted); }
