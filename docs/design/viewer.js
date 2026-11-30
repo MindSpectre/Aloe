@@ -568,7 +568,10 @@
         const current = pane.querySelector('.lane-row.current');
         if (current) {
             const top = current.offsetTop - pane.clientHeight / 3;
-            pane.scrollTo({top: Math.max(0, top), behavior: 'auto'});
+            const dot = current.querySelector('.dot');
+            // On a narrow screen the lanes scroll sideways too: the current step's dot is brought to the middle.
+            const left = dot ? dot.offsetLeft + dot.offsetWidth / 2 - pane.clientWidth / 2 : 0;
+            pane.scrollTo({top: Math.max(0, top), left: Math.max(0, left), behavior: 'auto'});
         }
     }
 
