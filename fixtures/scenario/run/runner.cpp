@@ -17,11 +17,13 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <harness.hpp>
 #include <match.hpp>
 #include <notation.hpp>
 #include <peer.hpp>
+#include <scenario_names.hpp>
 #include <script.hpp>
 
 namespace aloe::scenario {
@@ -64,30 +66,6 @@ namespace aloe::scenario {
                     return "Unplaceable";
                 case tcp::ConnectError::NoRoute:
                     return "NoRoute";
-            }
-            std::unreachable();
-        }
-
-        [[nodiscard]] std::string_view name_of(const tcp::State state) noexcept {
-            switch (state) {
-                case tcp::State::Closed:
-                    return "Closed";
-                case tcp::State::SynSent:
-                    return "SynSent";
-                case tcp::State::SynReceived:
-                    return "SynReceived";
-                case tcp::State::Established:
-                    return "Established";
-                case tcp::State::FinWait1:
-                    return "FinWait1";
-                case tcp::State::FinWait2:
-                    return "FinWait2";
-                case tcp::State::CloseWait:
-                    return "CloseWait";
-                case tcp::State::Closing:
-                    return "Closing";
-                case tcp::State::LastAck:
-                    return "LastAck";
             }
             std::unreachable();
         }
@@ -150,8 +128,27 @@ namespace aloe::scenario {
             if (auto done = run_event(event); !done) {
                 return done;
             }
+            if (observer_) {
+                notify(event);
+            }
         }
         return check_end();
+    }
+
+    template <typename HarnessT>
+    void BasicRunner<HarnessT>::observe(Observer observer) {
+        observer_ = std::move(observer);
+    }
+
+    template <typename HarnessT>
+    void BasicRunner<HarnessT>::notify(const Event& event) {
+        std::vector<Live> live;
+        for (const auto& [descriptor, binding] : descriptors_) {
+            if (binding.connection != nullptr) {
+                live.push_back(Live{.descriptor = descriptor, .connection = binding.connection});
+            }
+        }
+        observer_(event, live, peer_);
     }
 
     template <typename HarnessT>
@@ -703,7 +700,7 @@ namespace aloe::scenario {
         return std::format("{} unread, the peer {}, state {}",
                            connection.unread().size(),
                            connection.peer_closed() ? "closed" : "open",
-                           name_of(connection.state()));
+                           state_name(connection.state()));
     }
 
     template <typename HarnessT>

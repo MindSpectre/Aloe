@@ -11,4 +11,5 @@
 #include <parse_script.hpp>
 #include <peer.hpp>
 #include <runner.hpp>
+#include <scenario_names.hpp>
 #include <script.hpp>

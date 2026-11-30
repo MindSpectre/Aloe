@@ -31,6 +31,8 @@ add_library(${SCENARIO}.Run STATIC
         run/harness.cpp
         run/runner.hpp
         run/runner.cpp
+        run/scenario_names.hpp
+        run/scenario_names.cpp
 )
 target_include_directories(${SCENARIO}.Run PUBLIC
         run/

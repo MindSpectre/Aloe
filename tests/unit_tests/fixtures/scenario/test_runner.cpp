@@ -1,14 +1,18 @@
 #include <aloe/fabric>
 #include <aloe/frames>
 #include <aloe/scenario>
+#include <aloe/tcp>
 #include <aloe/wire>
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -493,4 +497,68 @@ TEST_P(RunnerTest, TheNoCongestionRunnerRunsAScript) {
                                                                    "+0 > S. 0:0(0) ack 1 win 65535 <mss 1460>\n",
                                     GetParam());
     EXPECT_TRUE(result.has_value()) << result.error().message;
+}
+
+namespace {
+
+    /// What an observer saw after one line: its number and the live connections, by descriptor and state.
+    struct Observed {
+        std::size_t line = 0;
+        std::vector<std::int64_t> descriptors{};
+        std::vector<aloe::tcp::State> states{};
+        bool stack_isn_known = false;
+    };
+
+    /// Runs `text` on a learning harness with an observer that records every call; returns the run and the record.
+    std::pair<std::expected<void, Failure>, std::vector<Observed>> run_observed(const std::string& text) {
+        const auto script = parse_script(text);
+        EXPECT_TRUE(script.has_value()) << script.error().message;
+        std::vector<Observed> seen;
+        if (!script) {
+            return {std::unexpected{Failure{.line = script.error().line, .message = script.error().message}}, seen};
+        }
+        Harness harness{HarnessConfig{}};
+        Runner runner{harness, *script};
+        runner.observe([&seen](const aloe::scenario::Event& event,
+                               const std::span<const Runner::Live> live,
+                               const aloe::scenario::Peer& peer) {
+            Observed observed{.line = event.line, .stack_isn_known = peer.stack_isn().has_value()};
+            for (const Runner::Live& connection : live) {
+                observed.descriptors.push_back(connection.descriptor);
+                observed.states.push_back(connection.connection->state());
+            }
+            seen.push_back(std::move(observed));
+        });
+        auto result = runner.run();
+        return {std::move(result), std::move(seen)};
+    }
+
+}  // namespace
+
+TEST(RunnerObserver, SeesEveryLineAfterItSettles) {
+    const auto [result, seen] = run_observed(std::string{passive_open});
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    ASSERT_EQ(seen.size(), 8U);
+    for (std::size_t index = 0; index < seen.size(); ++index) {
+        EXPECT_EQ(seen[index].line, index + 1);
+    }
+    for (std::size_t index = 0; index < 7; ++index) {
+        EXPECT_TRUE(seen[index].descriptors.empty()) << "line " << seen[index].line;
+    }
+    ASSERT_EQ(seen[7].descriptors, std::vector<std::int64_t>{4});
+    EXPECT_EQ(seen[7].states, std::vector<aloe::tcp::State>{aloe::tcp::State::Established});
+    EXPECT_TRUE(seen[7].stack_isn_known);
+}
+
+TEST(RunnerObserver, IsNotCalledForAFailedLine) {
+    std::string text{passive_open};
+    const std::string expected = "+0 > S. 0:0(0) ack 1 win 65535 <mss 1460>\n";
+    text.replace(text.find(expected), expected.size(), "+0 > S. 0:0(0) ack 2 win 65535 <mss 1460>\n");
+    const auto [result, seen] = run_observed(text);
+    ASSERT_FALSE(result.has_value());
+    std::vector<std::size_t> lines;
+    for (const Observed& observed : seen) {
+        lines.push_back(observed.line);
+    }
+    EXPECT_EQ(lines, (std::vector<std::size_t>{1, 2, 3, 4, 5}));
 }
