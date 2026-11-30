@@ -645,9 +645,14 @@
             sections.push(element('section', {class: 'group removed'}, element('h3', {}, 'Gone at this step'),
                 element('p', {}, removed.join(', '))));
         }
-        sections.push(element('p', {class: 'legend'},
-            element('span', {class: 'legend-changed'}, 'changed by this step'), ' · ',
-            element('span', {class: 'checked-mark'}, '✓'), ' recorded by a run of the script at this line · the rest is read from the code'));
+        sections.push(trace.script
+            ? element('p', {class: 'legend'},
+                element('span', {class: 'legend-changed'}, 'changed by this step'), ' · ',
+                element('span', {class: 'checked-mark'}, '✓'),
+                ' recorded by a run of the script at this line · the rest is read from the code')
+            : element('p', {class: 'legend'},
+                element('span', {class: 'legend-changed'}, 'changed by this step'),
+                ' · no script backs this trace: every value is read from the code'));
         pane.replaceChildren(...sections);
     }
 
