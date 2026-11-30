@@ -26,6 +26,7 @@ ctest --preset debug             # all tests
 ctest --preset debug -L unit     # or: integration, functional
 ./scripts/check-format.sh        # every .cpp/.hpp against .clang-format
 ./scripts/check-includes.sh      # every include against the rules in codestyle.md
+python3 scripts/check-design-traces.py --build build/debug   # the design page against the code, CMake and a run
 ```
 
 - Every configure, build and test preset shares one name. The full list is in
@@ -481,6 +482,11 @@ Public documentation follows one pattern; keep it current in the same change as 
 - `docs/guides/` holds task walkthroughs. Build and test changes go in `getting-started.md`.
 - `docs/benchmarks/<name>.md` describes one benchmark and carries its recorded results; a result file is
   committed beside it under `docs/benchmarks/results/`.
+- `docs/design/` holds the page that shows the stack under the hood, `index.html`, opened from disk: the module map
+  and step-through traces of the main flows, each following a scenario script. A change to a traced flow, to a function
+  a trace cites or to a module's links updates the page in the same change; `python3 scripts/check-design-traces.py
+  --build build/debug` checks the cited functions, the map against CMake and every trace's state against a run of its
+  script. `docs/design/README.md` says how to add a trace.
 
 ## Commits
 

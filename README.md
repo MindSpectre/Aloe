@@ -17,7 +17,8 @@ gap as the packets it came in, with window scaling and NewReno, and with senders
 over it in the runtime. The stack is built in phases:
 shard runtime, minimal TCP, full TCP, TLS, and finally HTTP/1.1 with WebSocket.
 See the [architecture overview](docs/architecture/overview.md) for the design
-and the [roadmap](docs/roadmap.md) for the phases.
+and the [roadmap](docs/roadmap.md) for the phases, and [docs/design/](docs/design/)
+for the stack traced step by step, from a frame in a burst to the state it leaves.
 
 ## Status
 
