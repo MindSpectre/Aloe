@@ -170,6 +170,19 @@
             return Aloe.validate(registered).length === 0 ? null : `the sample is invalid: ${Aloe.validate(registered)}`;
         });
 
+        check('show all renders every step as text', () => {
+            Aloe.showAll(true);
+            const text = document.getElementById('all-steps').textContent;
+            Aloe.showAll(false);
+            if (text.includes('[object')) {
+                return 'an element was written as text';
+            }
+            if (!text.includes('The ACK frees the entry.') || !text.includes('Self-test sample')) {
+                return 'the sample trace is missing';
+            }
+            return null;
+        });
+
         check('formatValue', () => {
             const cases = [['rto', 200000, '200 ms'], ['srtt', 10500, '10.5 ms'], ['cwnd', 14480, '14480'],
                 ['state', null, '—']];

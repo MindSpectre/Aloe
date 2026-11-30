@@ -33,7 +33,8 @@ The page has two parts.
 | `traces/<id>.js` | One trace each. |
 
 Every data file (`map.js`, `captured-keys.js`, `traces/*.js`) is one call whose argument is strict JSON, and nothing
-else: `Aloe.trace({...});`. A query `?theme=dark` or `?theme=light` forces a theme.
+else: `Aloe.trace({...});`. A query `?theme=dark` or `?theme=light` forces a theme, `?all` opens on every trace as
+text, and `?map=declared` or `?module=tcp` opens the map on that view or that module's card.
 
 ## Adding or changing a trace
 

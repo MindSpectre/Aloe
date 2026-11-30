@@ -723,7 +723,7 @@
     function renderAll() {
         const section = document.getElementById('all-steps');
         section.replaceChildren(element('h2', {}, 'Every trace, every step'),
-            registry.traces.map((trace) => element('article', {class: 'all-trace'},
+            ...registry.traces.map((trace) => element('article', {class: 'all-trace'},
                 element('h3', {}, trace.title || trace.id),
                 element('p', {class: 'summary'}, trace.summary || ''),
                 trace.script ? element('p', {class: 'source'}, 'Script: ', codeLink(trace.script)) : null,
@@ -863,6 +863,9 @@
             renderMap();
         }));
         document.addEventListener('keydown', onKey);
+        if (query.has('all')) {
+            setShowAll(true);  // every trace as text, for reading straight through or printing
+        }
         window.addEventListener('hashchange', () => {
             const next = parseHash(location.hash, registry.traces);
             if (next.trace !== view.trace || next.step !== view.step) {
@@ -896,6 +899,7 @@
             renderErrors();
         },
         lanes: () => ({...LANES}),
+        showAll: setShowAll,
         element,
         start,
     };
