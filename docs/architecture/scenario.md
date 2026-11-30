@@ -41,7 +41,13 @@ written from the RFCs and from what Aloe does, and its opening comment says wher
   executes the script once and returns `std::expected<void, Failure>`. `RunnerConfig` holds the `tolerance`, one
   millisecond unless the script's `--tolerance_usecs` says otherwise, and `any_bound`, how long a `*` line waits, 120
   seconds. A `Failure` is the script line and a message in the script's notation; `format` writes it as
-  `path:line: message`.
+  `path:line: message`. `observe(observer)`, before `run`, sets a function the runner calls after every event that
+  succeeded, once it has settled, with the event, the connections the script holds descriptors for (`Live`) and the
+  `Peer`.
+- **`aloe::scenario::Capture`**, **`CapturedLine`**, **`CapturedConnection`**, **`CapturedEntry`**,
+  **`to_json(script, congestion, neighbours, lines)`** -- an observer that records each connection's state after every
+  line, for the [design page](../design/); `StaticCapture` and the other two are the same class over the other
+  harnesses (`BasicCapture<HarnessT>`). See [Capturing the state](#capturing-the-state).
 - **`aloe::scenario::Peer`**, **`ObservedSegment`** -- the other end's sequence bookkeeping. `observe` turns a
   frame the stack sent into an `ObservedSegment` in the script's relative numbers, fixing the stack's initial
   sequence number and its port from the first segment it sends with SYN set, its SYN or SYN-ACK; `sequence` and
@@ -259,6 +265,35 @@ cmake --build --preset debug --target Aloe.Tests.Unit.Scenarios
 
 In a filter, `-` starts the patterns to exclude, so a name with a dash in it is matched with `?` in its place. A
 failing script prints `path:line: message` with both segments in the script's notation, as above.
+
+## Capturing the state
+
+A script checks what the stack sends; the capture records what the stack holds. `scenario_capture`, built beside the
+scripts binary, runs one script over the brick and prints, as one JSON document, the state after every script line:
+
+```bash
+cmake --build --preset debug --target Aloe.Tests.Unit.ScenarioCapture
+./build/debug/tests/unit_tests/scenarios/scenario_capture tests/scenarios/tcp/rto/data-retransmitted-after-rto.pkt
+./build/debug/tests/unit_tests/scenarios/scenario_capture <script> --congestion none --neighbours learned
+```
+
+It runs NewReno when the script's `--congestion` line allows it, over the static brick, with no checksum offloads; a
+script that fails prints the runner's `path:line: message` on standard error, nothing on standard output, and exits 1.
+The document names the script and the two policies, then holds one entry per script line, in order: `line`, the
+script's source line; `stack`, the shard's free held-packet nodes and retransmission-queue nodes (`nodes_available`,
+`send_nodes_available`); and `connections`, one object per connection the script holds a descriptor for, in
+descriptor order. A passive open's connection appears from its `accept`.
+
+A connection's keys are what `tcp::Connection` and `tcp::Stack` expose for tests and monitoring, and nothing more:
+`state`, `mss`, the options (`timestamps`, `sack`, `window_scaling`, `window_shift`, `peer_window_shift`), `snd.una`
+and `snd.nxt` (`acknowledged()` and `committed()`, relative to the stack's ISN as the script writes them, null until
+the peer has seen it), `unacknowledged`, `in_flight`, `delivered`, `queued_segments`, `reported_bytes`, `lost_bytes`,
+`cwnd`, `ssthresh` (null while unset, or under a policy without one), `recovery`, `duplicate_acks`, `srtt` (null before
+a sample), `rto`, `retransmit_count`, `reordering_window`, `tail_probe_in_flight`, `tail_probe_verdict_open`,
+`probing`, `rcv.wnd` (`receive_window()`), `receive_budget`, `out_of_order_segments`, `out_of_order_bytes`, and
+`queue`, one row per retransmission-queue entry: its relative `range`, `reported`, `lost` and whether its packet is
+`lent`. Durations are microseconds. The keys are the ones `docs/design/captured-keys.js` lists, and the design page's
+check runs the capture to compare its traces with a real run.
 
 ## The scripts
 
