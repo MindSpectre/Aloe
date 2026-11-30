@@ -142,7 +142,7 @@ Aloe.trace({
       "from": "app",
       "call": "Transmitter::commit",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "The task reads unread(), prepares 10 bytes in a fresh packet, copies, consumes the 10 it read and commits. Consuming first moves the window's edge before the segment is sealed, so the reply carries the ACK of the data and the window it answers: a segment with an ACK leaves the ACK list, and no pure ACK is owed any more. The reply is kept in the retransmission queue and lent.",
+      "text": "The task reads unread(), prepares 10 bytes in a fresh packet, copies, consumes the 10 it read and commits. Consuming first moves the window's edge before the segment is sealed, so the reply carries the ACK of the data and the window it answers: a segment with an ACK leaves the ACK list, and no pure ACK is owed any more. The reply is kept in the retransmission queue and lent. Then the echo loop goes round: it awaits readable(1) again, and ReadablePolicy::begin finds nothing unread, so the new operation parks in the same slot before run_once returns.",
       "set": {
         "packets": {
           "P1": null,
@@ -163,7 +163,8 @@ Aloe.trace({
           "on lists": null
         },
         "shard": {
-          "tx_ring": 1
+          "tx_ring": 1,
+          "wait slot (readable)": "parked again: the loop's next readable(1)"
         }
       }
     },
@@ -183,7 +184,7 @@ Aloe.trace({
       "from": "runtime",
       "call": "ShardQueue::flush",
       "at": "common/loop/queue/shard_queue.hpp",
-      "text": "The final flush: one frame, the reply with its ACK, no pure ACK before or after it, which is what the test asserts. The step ran two pieces of work in all, the accept's completion earlier and this readable one: the runtime's cost is per awaited event, a push, an indirect call and a resume, never per packet.",
+      "text": "The final flush: one frame, the reply with its ACK, no pure ACK before or after it, which is what the test asserts. The test ran two pieces of work in all, the accept's completion a step earlier and this readable one: the runtime's cost is per awaited event, a push, an indirect call and a resume, never per packet. The task waits in the slot for the next data.",
       "wire": {
         "dir": "out",
         "segment": "P. 1:11(10) ack 11"
