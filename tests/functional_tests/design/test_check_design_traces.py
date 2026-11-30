@@ -167,6 +167,14 @@ class CheckDesignTraces(unittest.TestCase):
         self.write_trace(data)
         self.assert_fails_with("traces/t.js: step 1: missing not found in common/wire/bytes/bytes.hpp")
 
+    def test_a_header_whose_source_defines_the_function_fails(self):
+        self.write("common/wire/bytes/bytes.hpp", "class Bytes { int parse(int x); };\n")
+        self.write("common/wire/bytes/bytes.cpp", "int Bytes::parse(int x) { return x; }\n")
+        data = trace()
+        data["steps"][0]["call"] = "Bytes::parse"
+        self.write_trace(data)
+        self.assert_fails_with("traces/t.js: step 1: Bytes::parse is defined in common/wire/bytes/bytes.cpp")
+
     def test_an_undeclared_lane_fails(self):
         data = trace()
         data["steps"][0]["lane"] = "receiver"

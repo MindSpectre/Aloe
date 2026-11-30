@@ -24,7 +24,7 @@ Aloe.trace({
       "lane": "app",
       "call": "BasicRunner::try_accept",
       "at": "fixtures/scenario/run/runner.cpp",
-      "text": "The handshake, as the Passive open trace follows it, with SACK and window scaling, and a round trip: the peer's ACK comes 10 ms after the SYN-ACK, so SRTT is 10 ms, and the RTO is SRTT plus the larger of 4 × RTTVAR and rto_min, 210 ms, as Linux bounds it. RACK's reordering window is a quarter of SRTT, 2.5 ms, while nothing is reported.",
+      "text": "The handshake, as the Passive open trace follows it, with SACK and window scaling, and a round trip: the peer's ACK comes 10 ms after the SYN-ACK, so SRTT is 10 ms, and the RTO is SRTT plus the larger of 4 × RTTVAR and rto_min, 210 ms, as Linux bounds it. RACK's reordering window is a quarter of the minimum round trip, 2.5 ms (times a multiplier that grows with reordering seen, never more than SRTT), while nothing is reported.",
       "set": {
         "connection": {
           "state": "Established",
@@ -226,7 +226,7 @@ Aloe.trace({
       "from": "ack",
       "call": "Rack::detect",
       "at": "common/tcp/connection/detail/rack.hpp",
-      "text": "RACK walks the queue from its head. The reordering window is zero now: three segments are reported and no reordering has been seen, so RACK is as quick as three duplicate ACKs (RFC 8985 6.2). 1:101 was sent before RACK's segment and is not reported; it is lost once its send time plus the round trip plus the window has passed: 10 + 10 + 0 = 20 ms, now. Marked lost.",
+      "text": "RACK walks the queue from its head. The reordering window is zero now: no reordering has been seen and three segments are reported, and it would be zero in recovery too, so RACK is as quick as three duplicate ACKs (RFC 8985 6.2). 1:101 was sent before RACK's segment and is not reported; it is lost once its send time plus the round trip plus the window has passed: 10 + 10 + 0 = 20 ms, now. Marked lost.",
       "set": {
         "retransmission": {
           "queue": [
@@ -373,7 +373,7 @@ Aloe.trace({
       "lane": "ack",
       "call": "AckProcessor::end_on_this_ack",
       "at": "common/tcp/stack/detail/ack_processor.hpp",
-      "text": "401 covers the recovery point: the episode ends, and the window is set to the target, 2896 (RFC 9937's completion). Open again, no duplicates counted, nothing in flight, so the timer stops, and RACK's window is a quarter of SRTT again.",
+      "text": "401 covers the recovery point: the episode ends, and the window is set to the target, 2896 (RFC 9937's completion). Open again, no duplicates counted, nothing in flight, so the timer stops, and RACK's window is back to a quarter of the minimum round trip.",
       "set": {
         "congestion": {
           "recovery": "Open",

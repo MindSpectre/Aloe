@@ -233,6 +233,14 @@ def check_trace(root, where, data, problems):
                 text = sources.setdefault(at, path.read_text())
                 if not re.search(r"\b" + re.escape(name) + r"\s*\(", text):
                     problems.add(f"{here}: {name} not found in {at}")
+                elif path.suffix == ".hpp" and "::" in step["call"]:
+                    # `at` is the file that defines the function: a header that only declares it is the wrong one
+                    # when the source beside it holds `Class::name(` (or `Class<T>::name(`).
+                    source = path.with_suffix(".cpp")
+                    owner = re.escape(step["call"].rsplit("::", 1)[0].split("::")[-1])
+                    if source.is_file() and re.search(r"\b" + owner + r"(<[^>]*>)?::" + re.escape(name) + r"\s*\(",
+                                                      sources.setdefault(str(source), source.read_text())):
+                        problems.add(f"{here}: {step['call']} is defined in {source.relative_to(root)}")
         see = step.get("see")
         if isinstance(see, str) and not (root / see.split("#", 1)[0]).exists():
             problems.add(f"{here}: see not found: {see}")

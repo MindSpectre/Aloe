@@ -89,7 +89,7 @@ Aloe.trace({
     {
       "lane": "wheel",
       "call": "TimerWheel::advance",
-      "at": "common/loop/timer/timer_wheel.hpp",
+      "at": "common/loop/timer/timer_wheel.cpp",
       "text": "Nothing comes back. The loop advances the shard's wheel every step, a 1 ms resolution here; at 200 ms the connection's node is due. The wheel unlinks it and calls its function, Stack::on_timer_fired, which finds the block the node belongs to.",
       "see": "docs/architecture/loop.md#key-types"
     },
