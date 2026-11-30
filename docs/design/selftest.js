@@ -212,21 +212,40 @@
         });
 
         check('a broken registration is reported', () => {
-            const before = Aloe.errors().length;
+            const before = Aloe.errors();
             Aloe.trace({});
             const after = Aloe.errors();
-            if (after.length !== before + 1) {
-                return `${after.length - before} errors added`;
-            }
-            const shown = document.getElementById('errors').textContent;
-            if (!shown.includes(after[after.length - 1])) {
-                return '#errors does not show it';
+            Aloe.restoreErrors(before);
+            if (after.length !== before.length + 1) {
+                return `${after.length - before.length} errors added`;
             }
             if (!Aloe.traces().some((trace) => trace.id === 'sample')) {
                 return 'the sample is gone';
             }
-            Aloe.clearErrors();
             return null;
+        });
+
+        check('an invalid trace is named and not registered', () => {
+            const before = Aloe.errors();
+            Aloe.trace({id: 'broken', lanes: ['peer'], steps: [{lane: 'nowhere', call: 'A::a', at: 'x', text: 't'}]});
+            Aloe.trace({id: 'empty', lanes: ['peer'], steps: []});
+            const added = Aloe.errors().slice(before.length);
+            const shown = document.getElementById('errors').textContent;
+            Aloe.restoreErrors(before);
+            if (Aloe.traces().some((trace) => trace.id === 'broken' || trace.id === 'empty')) {
+                return 'an invalid trace was registered';
+            }
+            if (!added.some((line) => line.startsWith('traces/broken.js')) ||
+                !added.some((line) => line.startsWith('traces/empty.js'))) {
+                return `the errors do not name the files: ${added.join(' | ')}`;
+            }
+            return shown.includes('traces/broken.js') ? null : '#errors does not show it';
+        });
+
+        check('a trace file that did not register is named', () => {
+            const missing = Aloe.unregistered(['traces/sample.js', 'traces/lost.js'], ['sample']);
+            return missing.length === 1 && missing[0].startsWith('traces/lost.js')
+                ? null : `found ${missing.join(' | ')}`;
         });
 
         const result = document.getElementById('selftest-result');

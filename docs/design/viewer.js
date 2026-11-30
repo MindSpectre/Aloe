@@ -38,7 +38,13 @@
     /// Keys whose values are microseconds.
     const DURATION_KEYS = new Set(['srtt', 'rto', 'reordering_window']);
 
-    const registry = {map: null, traces: [], captured: {stack: new Set(), connection: new Set()}, errors: []};
+    const registry = {
+        map: null,
+        traces: [],
+        seen: new Set(),  // every id a trace file registered, refused or not
+        captured: {stack: new Set(), connection: new Set()},
+        errors: [],
+    };
     const view = {trace: null, step: 0, mapView: 'reduced', mapSelected: null, showAll: false};
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -124,6 +130,13 @@
         });
     }
 
+    /// The trace files the page loaded, `sources` as their src attributes, whose trace never registered: a JSON or
+    /// script error, which a browser reports from file:// without the file's name.
+    function unregistered(sources, ids) {
+        return sources.filter((source) => !ids.includes(source.replace(/^traces\//, '').replace(/\.js$/, '')))
+            .map((source) => `${source} did not register: a JSON or script error in it`);
+    }
+
     /// `#id/n` (n 1-based) to a trace and a 0-based step, clamped: an unknown trace is the first, step 0.
     function parseHash(hash, traces) {
         if (!traces || traces.length === 0) {
@@ -171,6 +184,9 @@
     function validate(trace) {
         const messages = [];
         const lanes = Array.isArray(trace.lanes) ? trace.lanes : [];
+        if (!Array.isArray(trace.steps) || trace.steps.length === 0) {
+            messages.push('no steps');
+        }
         for (const lane of lanes) {
             if (!LANES[lane]) {
                 messages.push(`lane ${lane} is not one the page knows`);
@@ -238,16 +254,19 @@
             report('a trace was registered without an id');
             return;
         }
+        registry.seen.add(data.id);
         if (!Array.isArray(data.steps) || !Array.isArray(data.lanes)) {
-            report(`traces/${data.id}.js: no steps or no lanes`);
+            report(`traces/${data.id}.js: no steps or no lanes; not loaded`);
             return;
         }
         if (registry.traces.some((trace) => trace.id === data.id)) {
-            report(`traces/${data.id}.js: a second trace with this id`);
+            report(`traces/${data.id}.js: a second trace with this id; not loaded`);
             return;
         }
-        for (const message of validate(data)) {
-            report(`traces/${data.id}.js: ${message}`);
+        const problems = validate(data);
+        if (problems.length > 0) {  // a trace the page cannot draw is named and left out, so the others still work
+            problems.forEach((message) => report(`traces/${data.id}.js: ${message}; not loaded`));
+            return;
         }
         registry.traces.push(data);
     }
@@ -729,10 +748,14 @@
     function renderTrace() {
         const trace = currentTrace();
         renderPicker();
-        renderSource(trace);
-        renderLanes(trace);
-        renderState(trace);
-        renderStepBar(trace);
+        try {
+            renderSource(trace);
+            renderLanes(trace);
+            renderState(trace);
+            renderStepBar(trace);
+        } catch (error) {
+            report(`traces/${view.trace}.js: ${error && error.message}`);  // the picker still reaches the others
+        }
     }
 
     function renderAll() {
@@ -847,10 +870,31 @@
     function start() {
         const query = new URLSearchParams(location.search);
         setTheme(query.get('theme') || storedTheme());
+        // The controls first, so a trace that fails to draw never leaves the page without them.
+        document.getElementById('trace-picker').addEventListener('change', (event) => go(event.target.value, 0));
+        document.getElementById('show-all').addEventListener('click', () => setShowAll(!view.showAll));
+        document.getElementById('theme').addEventListener('click', toggleTheme);
+        document.querySelectorAll('#map-section [data-view]').forEach((button) => button.addEventListener('click', () => {
+            view.mapView = button.dataset.view;
+            document.querySelectorAll('#map-section [data-view]').forEach((other) =>
+                other.setAttribute('aria-pressed', String(other === button)));
+            renderMap();
+        }));
+        document.addEventListener('keydown', onKey);
+        window.addEventListener('hashchange', () => {
+            const next = parseHash(location.hash, registry.traces);
+            if (next.trace !== view.trace || next.step !== view.step) {
+                go(next.trace, next.step);
+            }
+        });
+
         let selected = null;
         if (query.has('selftest') && typeof window.AloeSelftest === 'function') {
             selected = window.AloeSelftest();
         }
+        const sources = [...document.querySelectorAll('script[src^="traces/"]')].map((script) =>
+            script.getAttribute('src'));
+        unregistered(sources, [...registry.seen]).forEach(report);
         if (query.get('map') === 'declared') {
             view.mapView = 'declared';
             document.querySelectorAll('#map-section [data-view]').forEach((button) =>
@@ -867,26 +911,9 @@
         if (location.hash.length > 1 && !view.mapSelected) {
             document.getElementById('map-details').open = false;  // a link to a step opens on the step, map folded
         }
-
-        document.getElementById('trace-picker').addEventListener('change', (event) => go(event.target.value, 0));
-        document.getElementById('show-all').addEventListener('click', () => setShowAll(!view.showAll));
-        document.getElementById('theme').addEventListener('click', toggleTheme);
-        document.querySelectorAll('#map-section [data-view]').forEach((button) => button.addEventListener('click', () => {
-            view.mapView = button.dataset.view;
-            document.querySelectorAll('#map-section [data-view]').forEach((other) =>
-                other.setAttribute('aria-pressed', String(other === button)));
-            renderMap();
-        }));
-        document.addEventListener('keydown', onKey);
         if (query.has('all')) {
             setShowAll(true);  // every trace as text, for reading straight through or printing
         }
-        window.addEventListener('hashchange', () => {
-            const next = parseHash(location.hash, registry.traces);
-            if (next.trace !== view.trace || next.step !== view.step) {
-                go(next.trace, next.step);
-            }
-        });
     }
 
     window.Aloe = {
@@ -910,10 +937,11 @@
         link,
         traces: () => registry.traces.slice(),
         errors: () => registry.errors.slice(),
-        clearErrors() {
-            registry.errors = [];
+        restoreErrors(list) {
+            registry.errors = list.slice();
             renderErrors();
         },
+        unregistered,
         lanes: () => ({...LANES}),
         showAll: setShowAll,
         element,
