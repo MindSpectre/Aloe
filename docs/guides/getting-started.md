@@ -307,6 +307,21 @@ git config core.hooksPath .githooks
 `git commit --no-verify` skips the hook. CI does not: every pull request runs
 `./scripts/check-format.sh` and `./scripts/check-includes.sh` on the whole tree, in the toolchain image, before it builds.
 
+## The design page and its check
+
+[`docs/design/`](../design/) holds a page, opened from disk, that maps the modules and traces the stack's main flows step
+by step. Its check ties it to the code:
+
+```bash
+python3 scripts/check-design-traces.py                                   # cited functions, lanes, the map against CMake
+python3 scripts/check-design-traces.py --build build/debug               # and every trace's state against a run
+python3 scripts/check-design-traces.py --build build/debug --browser google-chrome   # and the page's self-test
+```
+
+The second form runs `scenario_capture`, built with the tests, on each trace's script. Neither the hook nor CI runs the
+check; a change to a traced flow, to a function a trace cites or to a module's links runs it by hand. CI runs only the
+check's own tests, `Aloe.Tests.Functional.Design.CheckTraces`, over trees they build.
+
 ## Options
 
 Feature toggles live in `cmake/features.cmake` and are set with `-D<NAME>=ON|OFF` on the
