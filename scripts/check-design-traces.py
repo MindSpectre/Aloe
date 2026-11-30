@@ -203,6 +203,11 @@ def check_trace(root, where, data, problems):
             problems.add(f"{where}: test not found: {test.get('name')} in {test.get('file')}")
     else:
         problems.add(f"{where}: neither a script nor a test")
+    if data.get("script") and data.get("descriptor") is not None:
+        bound = data.get("bound")
+        if not (isinstance(bound, list) and len(bound) == 2 and all(isinstance(line, int) for line in bound)):
+            problems.add(f"{where}: a trace with a script and a descriptor names no bound, the first and last script "
+                         f"lines its connection has a descriptor")
     sources = {}
     for number, step in enumerate(data.get("steps") or [], start=1):
         here = f"{where}: step {number}"
@@ -258,7 +263,17 @@ def compare_capture(root, capture, where, data, problems, seen_keys):
         seen_keys["stack"].update(entry.get("stack", {}))
         for record in entry.get("connections", []):
             seen_keys["connection"].update(key for key in record if key != "descriptor")
+    descriptor = data.get("descriptor")
+    held = sorted(number for number, entry in lines.items()
+                  if any(record.get("descriptor") == descriptor for record in entry.get("connections", [])))
+    bound = data.get("bound")
+    if descriptor is not None and isinstance(bound, list) and len(bound) == 2:
+        inside = sorted(number for number in lines if bound[0] <= number <= bound[1])
+        if held != inside:
+            holds = f"from line {held[0]} to line {held[-1]}" if held else "at no line"
+            problems.add(f"{where}: bound is [{bound[0]}, {bound[1]}], the capture holds descriptor {descriptor} {holds}")
     compared = 0
+    compared_connection = 0
     state = apply({}, data.get("initial"))
     for number, step in enumerate(data.get("steps") or [], start=1):
         apply(state, step.get("set"))
@@ -284,9 +299,13 @@ def compare_capture(root, capture, where, data, problems, seen_keys):
                 value = [{field: row.get(field) for field in QUEUE_FIELDS} for row in value]
             if mine == value:
                 compared += 1
+                if key not in captured.get("stack", {}):
+                    compared_connection += 1
             else:
                 problems.add(f"{where}: step {number} (line {line}): {key} is {json.dumps(mine)}, "
                              f"the capture says {json.dumps(value)}")
+    if descriptor is not None and compared_connection == 0:
+        problems.add(f"{where}: no connection value was compared: check the descriptor, the bound and the keys")
     return compared
 
 
@@ -294,15 +313,16 @@ def check_captured_keys(design, seen_keys, problems):
     if not seen_keys["connection"]:
         return
     try:
-        listed = set(read_call(design / "captured-keys.js", "capturedKeys"))
+        listed = read_call(design / "captured-keys.js", "capturedKeys")
     except (FileNotFoundError, ValueError, json.JSONDecodeError) as error:
         problems.add(f"captured-keys.js: {error}")
         return
-    emitted = seen_keys["stack"] | seen_keys["connection"]
-    for key in sorted(listed - emitted):
-        problems.add(f"captured-keys.js: {key} is listed but the capture has no such key")
-    for key in sorted(emitted - listed):
-        problems.add(f"captured-keys.js: the capture has {key}, which is not listed")
+    for group in ("stack", "connection"):
+        names = set(listed.get(group, [])) if isinstance(listed, dict) else set()
+        for key in sorted(names - seen_keys[group]):
+            problems.add(f"captured-keys.js: {group} key {key} is listed but the capture has no such key")
+        for key in sorted(seen_keys[group] - names):
+            problems.add(f"captured-keys.js: the capture has the {group} key {key}, which is not listed")
 
 
 # ---------------------------------------------------------------------------------------------------------------------

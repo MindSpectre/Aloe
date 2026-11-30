@@ -38,7 +38,7 @@
     /// Keys whose values are microseconds.
     const DURATION_KEYS = new Set(['srtt', 'rto', 'reordering_window']);
 
-    const registry = {map: null, traces: [], capturedKeys: new Set(), errors: []};
+    const registry = {map: null, traces: [], captured: {stack: new Set(), connection: new Set()}, errors: []};
     const view = {trace: null, step: 0, mapView: 'reduced', mapSelected: null, showAll: false};
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -97,6 +97,22 @@
     function splitName(name) {
         const dot = name.indexOf('.');
         return [name.slice(0, dot), name.slice(dot + 1)];
+    }
+
+    /// Whether the value of `key` at step `index` was compared with a run of the trace's script: the step completes a
+    /// script line, the capture records the key, and a connection's key only while the connection has a descriptor,
+    /// the trace's `bound` (a passive open's connection appears at its accept).
+    function checkedAt(trace, index, key) {
+        const step = (trace.steps || [])[index];
+        if (!step || step.line === undefined || !trace.script) {
+            return false;
+        }
+        if (registry.captured.stack.has(key)) {
+            return true;
+        }
+        const bound = trace.bound;
+        return registry.captured.connection.has(key) && Array.isArray(bound) && step.line >= bound[0] &&
+               step.line <= bound[1];
     }
 
     /// The "group.key" names step `index` deleted: changed, and no longer in the state.
@@ -627,14 +643,13 @@
         const step = trace.steps[view.step];
         const state = stateAt(trace, view.step);
         const changed = changedAt(trace, view.step);
-        const checked = step && step.line !== undefined;
         const sections = Object.keys(GROUPS).filter((group) => state[group]).map((group) => {
             const entries = Object.entries(state[group]);
             return element('section', {class: 'group'},
                 element('h3', {}, GROUPS[group]),
                 element('dl', {}, entries.map(([key, value]) => {
                     const isChanged = changed.has(`${group}.${key}`);
-                    const isChecked = checked && registry.capturedKeys.has(key);
+                    const isChecked = checkedAt(trace, view.step, key);
                     const wide = Array.isArray(value) && value.some((row) => row && typeof row === 'object');
                     return element('div', {class: `entry${isChanged ? ' changed' : ''}${wide ? ' wide' : ''}`},
                         element('dt', {}, key,
@@ -880,13 +895,14 @@
             registry.map = data;
         },
         trace: registerTrace,
-        capturedKeys(list) {
-            registry.capturedKeys = new Set(list);
+        capturedKeys(keys) {
+            registry.captured = {stack: new Set(keys.stack || []), connection: new Set(keys.connection || [])};
         },
         // The engine, for the self-test and for the check's reading of the rules.
         stateAt,
         changedAt,
         removedAt,
+        checkedAt,
         parseHash,
         reduce,
         validate,

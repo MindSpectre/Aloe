@@ -55,13 +55,13 @@ MAP = {
     "edges": [{"from": "wire", "to": "core", "via": ["Wire.Bytes"]}],
 }
 
-CAPTURED_KEYS = ["nodes_available", "send_nodes_available", "state", "snd.una", "queue"]
+CAPTURED_KEYS = {"stack": ["nodes_available", "send_nodes_available"], "connection": ["state", "snd.una", "queue"]}
 
 
 def trace(**overrides):
     base = {
         "id": "t", "title": "T", "summary": "s", "script": "tests/scenarios/tcp/x.pkt", "test": None,
-        "descriptor": 4, "lanes": ["peer", "stack"], "initial": {},
+        "descriptor": 4, "bound": [3, 3], "lanes": ["peer", "stack"], "initial": {},
         "steps": [
             {"lane": "stack", "from": "peer", "call": "Bytes::parse", "at": "common/wire/bytes/bytes.hpp",
              "text": "t", "set": {"connection": {"state": "Established"}}, "line": 3},
@@ -183,16 +183,36 @@ class CheckDesignTraces(unittest.TestCase):
                                "--build", str(build))
 
     def test_connection_keys_are_skipped_before_the_descriptor_is_bound(self):
-        data = trace()
+        data = trace(bound=[4, 4])
         data["steps"][0]["set"]["shard"] = {"nodes_available": 10}
+        data["steps"].append({"lane": "stack", "call": "Bytes::parse", "at": "common/wire/bytes/bytes.hpp",
+                              "text": "t", "line": 4})
         self.write_trace(data)
-        build = self.fake_capture(capture([line(3, [])]))
+        build = self.fake_capture(capture([line(3, []), line(4, [connection()])]))
         code, output = self.check("--build", str(build))
         self.assertEqual(code, 0, output)
-        self.assertIn("1 captured values compared", output)
+        self.assertIn("3 captured values compared", output)  # nodes at 3; nodes and state at 4, not state at 3
+
+    def test_a_bound_the_capture_disagrees_with_fails(self):
+        self.write_trace(trace(bound=[3, 3]))
+        build = self.fake_capture(capture([line(3, [connection()]), line(4, [connection()])]))
+        self.assert_fails_with("traces/t.js: bound is [3, 3], the capture holds descriptor 4 from line 3 to line 4",
+                               "--build", str(build))
+
+    def test_a_trace_that_compares_no_connection_value_fails(self):
+        data = trace(descriptor=5)
+        self.write_trace(data)
+        build = self.fake_capture(capture([line(3, [connection()])]))
+        self.assert_fails_with("traces/t.js: no connection value was compared", "--build", str(build))
+
+    def test_a_script_trace_without_a_bound_fails(self):
+        data = trace()
+        del data["bound"]
+        self.write_trace(data)
+        self.assert_fails_with("traces/t.js: a trace with a script and a descriptor names no bound")
 
     def test_a_deleted_key_is_not_compared(self):
-        data = trace()
+        data = trace(bound=[3, 4])
         data["steps"].append({"lane": "stack", "call": "Bytes::parse", "at": "common/wire/bytes/bytes.hpp",
                               "text": "t", "set": {"connection": {"state": None}}, "line": 4})
         self.write_trace(data)

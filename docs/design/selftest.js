@@ -11,6 +11,7 @@
         script: 'tests/scenarios/tcp/handshake/passive-open.pkt',
         test: null,
         descriptor: 4,
+        bound: [6, 7],
         lanes: ['peer', 'queue', 'stack', 'transmitter'],
         initial: {connection: {state: 'Closed'}},
         steps: [
@@ -113,6 +114,22 @@
             }
             if (!gone.includes('packets.P2') || !gone.includes('timers.timer')) {
                 return `step 5 lists ${gone.join(', ')}`;
+            }
+            return null;
+        });
+
+        check('checkedAt ticks connection keys only inside the bound', () => {
+            const cases = [
+                [2, 'snd.una', true, 'a connection key at line 6, inside the bound'],
+                [0, 'snd.una', false, 'a connection key at line 5, before the descriptor is bound'],
+                [0, 'nodes_available', true, 'a stack key at line 5'],
+                [1, 'snd.una', false, 'a step with no line'],
+                [2, 'flags', false, 'a key no run records'],
+            ];
+            for (const [index, key, expected, what] of cases) {
+                if (Aloe.checkedAt(registered, index, key) !== expected) {
+                    return `${what}: ${!expected}`;
+                }
             }
             return null;
         });

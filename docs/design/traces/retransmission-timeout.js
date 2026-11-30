@@ -6,6 +6,10 @@ Aloe.trace({
   "congestion": "newreno",
   "test": null,
   "descriptor": 4,
+  "bound": [
+    14,
+    24
+  ],
   "lanes": [
     "peer",
     "app",
