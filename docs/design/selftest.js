@@ -1,0 +1,198 @@
+// The page's self-test: open index.html?selftest. It checks the engine's pure functions on a fixture trace, writes
+// "PASS n" or one "FAIL <case>: <detail>" line per failure into #selftest-result, and leaves the fixture selected so
+// the page renders it. scripts/check-design-traces.py --browser reads the result through headless Chrome.
+(function () {
+    'use strict';
+
+    const sample = {
+        id: 'sample',
+        title: 'Self-test sample',
+        summary: 'A fixture for the self-test: five steps over four lanes.',
+        script: 'tests/scenarios/tcp/handshake/passive-open.pkt',
+        test: null,
+        descriptor: 4,
+        lanes: ['peer', 'queue', 'stack', 'transmitter'],
+        initial: {connection: {state: 'Closed'}},
+        steps: [
+            {
+                lane: 'queue', from: 'peer', call: 'ShardQueue::receive', at: 'common/loop/queue/shard_queue.hpp',
+                text: 'The SYN arrives in a burst.', wire: {dir: 'in', segment: 'S 0:0(0) win 65535 <mss 1460>'},
+                set: {packets: {P1: 'SYN · the burst'}}, line: 5,
+            },
+            {
+                lane: 'stack', from: 'queue', call: 'Stack::process', at: 'common/tcp/stack/tcp_stack.hpp',
+                text: 'The stack takes the segment.',
+                set: {connection: {state: 'SynReceived', 'snd.una': 0}, packets: {P1: 'SYN · Receiver'}},
+            },
+            {
+                lane: 'transmitter', from: 'stack', call: 'Transmitter::send_control',
+                at: 'common/tcp/stack/detail/transmitter.hpp', text: 'The SYN-ACK is kept in the queue and lent.',
+                set: {
+                    retransmission: {queue: [{range: '0:1', packet: 'P2', lent: true, reported: false, lost: false}]},
+                    packets: {P1: null, P2: 'SYN-ACK · queue #0 · lent'}, timers: {timer: 'Retransmit, +1 s'},
+                },
+                line: 6,
+            },
+            {
+                lane: 'queue', from: 'transmitter', call: 'ShardQueue::flush', at: 'common/loop/queue/shard_queue.hpp',
+                text: 'The ring goes to the device.', wire: {dir: 'out', segment: 'S. 0:0(0) ack 1 win 65535 <mss 1460>'},
+                set: {
+                    shard: {tx_ring: 0},
+                    retransmission: {queue: [{range: '0:1', packet: 'P2', lent: true, reported: false, lost: false}]},
+                },
+            },
+            {
+                lane: 'stack', from: 'peer', call: 'Stack::process', at: 'common/tcp/stack/tcp_stack.hpp',
+                text: 'The ACK frees the entry.', wire: {dir: 'in', segment: '. 1:1(0) ack 1 win 65535'},
+                set: {
+                    connection: {state: 'Established', 'snd.una': 1}, retransmission: {queue: []},
+                    packets: {P2: null}, timers: {timer: null},
+                },
+                line: 7,
+            },
+        ],
+    };
+
+    function equal(a, b) {
+        return JSON.stringify(a) === JSON.stringify(b);
+    }
+
+    function run() {
+        const Aloe = window.Aloe;
+        const failures = [];
+        let count = 0;
+        function check(name, body) {
+            count += 1;
+            try {
+                const problem = body();
+                if (problem) {
+                    failures.push(`FAIL ${name}: ${problem}`);
+                }
+            } catch (error) {
+                failures.push(`FAIL ${name}: threw ${error && error.message}`);
+            }
+        }
+
+        Aloe.trace(sample);
+        const registered = Aloe.traces().find((trace) => trace.id === 'sample');
+
+        check('stateAt applies patches in order and null deletes', () => {
+            const second = Aloe.stateAt(registered, 1);
+            if (second.packets.P1 !== 'SYN · Receiver') {
+                return `P1 after step 2 is ${second.packets.P1}`;
+            }
+            const third = Aloe.stateAt(registered, 2);
+            if ('P1' in third.packets) {
+                return 'P1 survives its null at step 3';
+            }
+            if (Aloe.stateAt(registered, -1).connection.state !== 'Closed') {
+                return 'index -1 is not the initial state';
+            }
+            return null;
+        });
+
+        check('changedAt marks only changed keys', () => {
+            const fourth = Aloe.changedAt(registered, 3);
+            if (!fourth.has('shard.tx_ring')) {
+                return 'shard.tx_ring is not marked at step 4';
+            }
+            if (fourth.has('retransmission.queue')) {
+                return 'an equal queue set again is marked';
+            }
+            const first = Aloe.changedAt(registered, 0);
+            if (!first.has('packets.P1') || first.has('connection.state')) {
+                return `step 1 marks ${[...first].join(', ')}`;
+            }
+            return null;
+        });
+
+        check('parseHash clamps', () => {
+            const other = {id: 'other', steps: [{}, {}]};
+            const traces = [registered, other];
+            const cases = [
+                ['#sample/3', 'sample', 2],
+                ['#sample/99', 'sample', 4],
+                ['#nope/2', 'sample', 0],
+                ['', 'sample', 0],
+                ['#other/0', 'other', 0],
+            ];
+            for (const [hash, id, step] of cases) {
+                const parsed = Aloe.parseHash(hash, traces);
+                if (parsed.trace !== id || parsed.step !== step) {
+                    return `${JSON.stringify(hash)} gives ${parsed.trace}/${parsed.step}`;
+                }
+            }
+            return null;
+        });
+
+        check('reduce keeps the layering', () => {
+            const line = Aloe.reduce([{from: 'a', to: 'b'}, {from: 'b', to: 'c'}, {from: 'a', to: 'c'}]);
+            if (!equal(line.map((e) => `${e.from}>${e.to}`).sort(), ['a>b', 'b>c'])) {
+                return `the line keeps ${line.map((e) => `${e.from}>${e.to}`).join(' ')}`;
+            }
+            const diamond = [{from: 'a', to: 'b'}, {from: 'a', to: 'c'}, {from: 'b', to: 'd'}, {from: 'c', to: 'd'}];
+            if (Aloe.reduce(diamond).length !== 4) {
+                return 'the diamond lost an edge';
+            }
+            return null;
+        });
+
+        check('validate names what is wrong', () => {
+            const bad = {
+                id: 'bad', title: 'Bad', lanes: ['peer', 'queue'], initial: {},
+                steps: [
+                    {lane: 'stack', call: 'A::a', at: 'x', text: 't'},
+                    {lane: 'queue', from: 'app', call: 'A::a', at: 'x', text: 't'},
+                    {lane: 'queue', call: 'A::a', at: 'x', text: 't', set: {bogus: {a: 1}}},
+                    {lane: 'queue', at: 'x', text: 't'},
+                ],
+            };
+            const messages = Aloe.validate(bad);
+            if (messages.length !== 4) {
+                return `${messages.length} messages: ${messages.join(' | ')}`;
+            }
+            for (let index = 0; index < 4; index += 1) {
+                if (!messages[index].includes(`step ${index + 1}`)) {
+                    return `message ${index + 1} does not name its step: ${messages[index]}`;
+                }
+            }
+            return Aloe.validate(registered).length === 0 ? null : `the sample is invalid: ${Aloe.validate(registered)}`;
+        });
+
+        check('formatValue', () => {
+            const cases = [['rto', 200000, '200 ms'], ['srtt', 10500, '10.5 ms'], ['cwnd', 14480, '14480'],
+                ['state', null, '—']];
+            for (const [key, value, expected] of cases) {
+                if (Aloe.formatValue(key, value) !== expected) {
+                    return `${key} ${value} gives ${Aloe.formatValue(key, value)}`;
+                }
+            }
+            return null;
+        });
+
+        check('a broken registration is reported', () => {
+            const before = Aloe.errors().length;
+            Aloe.trace({});
+            const after = Aloe.errors();
+            if (after.length !== before + 1) {
+                return `${after.length - before} errors added`;
+            }
+            const shown = document.getElementById('errors').textContent;
+            if (!shown.includes(after[after.length - 1])) {
+                return '#errors does not show it';
+            }
+            if (!Aloe.traces().some((trace) => trace.id === 'sample')) {
+                return 'the sample is gone';
+            }
+            Aloe.clearErrors();
+            return null;
+        });
+
+        const result = document.getElementById('selftest-result');
+        result.textContent = failures.length === 0 ? `PASS ${count}` : failures.join('\n');
+        result.hidden = false;
+        return 'sample';
+    }
+
+    window.AloeSelftest = run;
+})();

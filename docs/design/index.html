@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Aloe under the hood</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+    <div class="brand">
+        <h1>Aloe <span>under the hood</span></h1>
+        <p class="lede">How the modules depend on each other, and what the stack does, call by call, to the packets
+            and the state it holds. Every trace follows a scenario script that runs in the test suite; values marked
+            <span class="checked-mark" aria-hidden="true">✓</span> are the ones a run of that script recorded.</p>
+    </div>
+    <div class="controls">
+        <button type="button" id="show-all" aria-pressed="false">Show all steps</button>
+        <button type="button" id="theme" aria-label="Switch between light and dark">◐</button>
+    </div>
+</header>
+
+<div id="errors" role="alert" hidden></div>
+
+<noscript>
+    <p class="noscript">This page draws its map and its traces with JavaScript. Open it in a browser with scripts on,
+        or read <a href="README.md">README.md</a> beside it for what it holds.</p>
+</noscript>
+
+<main>
+    <section id="map-section" class="panel" aria-labelledby="map-title">
+        <div class="panel-head">
+            <h2 id="map-title">Modules and their links</h2>
+            <div class="toggle" role="group" aria-label="Which links the map draws">
+                <button type="button" data-view="reduced" aria-pressed="true">Layering</button>
+                <button type="button" data-view="declared" aria-pressed="false">Every declared link</button>
+            </div>
+        </div>
+        <div id="map-canvas"></div>
+        <div id="map-card" class="card" hidden></div>
+    </section>
+
+    <section id="trace-section" class="panel" aria-labelledby="trace-title">
+        <div class="panel-head">
+            <h2 id="trace-title">Traces</h2>
+            <label class="picker">Trace <select id="trace-picker"></select></label>
+        </div>
+        <p id="trace-summary" class="summary"></p>
+        <p id="trace-source" class="source"></p>
+        <div class="viewer">
+            <div id="lanes" class="lanes" tabindex="0" aria-label="The trace's steps, one row each, lanes as columns"></div>
+            <aside id="state" class="state" aria-label="The state after the current step"></aside>
+        </div>
+        <div id="step-bar" class="step-bar" aria-live="polite"></div>
+    </section>
+
+    <section id="all-steps" class="panel all-steps" hidden></section>
+</main>
+
+<pre id="selftest-result" hidden></pre>
+
+<script src="viewer.js"></script>
+<script src="selftest.js"></script>
+<script src="captured-keys.js"></script>
+<script src="map.js"></script>
+<!-- The traces, in the picker's order. -->
+<script>window.Aloe.start();</script>
+</body>
+</html>
