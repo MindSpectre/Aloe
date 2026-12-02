@@ -885,7 +885,8 @@ TEST_P(TcpHandshake, UnresolvedPollsExhaustIntoUnresolved) {
     EXPECT_EQ(std::ranges::count_if(collect(), [](const aloe::frames::ParsedFrame& f) { return f.tcp.has_value(); }), 0)
         << "ARP requests only: no SYN and no RST";
     (*connected)->release();
-    EXPECT_EQ(tcp_->table_size(), 0U);
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
 }
 
 TEST_P(TcpHandshake, UnresolvedSynAckFreesTheUnownedSlotSilently) {

@@ -398,8 +398,9 @@ TEST_P(RunnerTest, AReleasedSlotIsReusedByTheNextSyn) {
     const auto result = runner.run();
     EXPECT_TRUE(result.has_value()) << result.error().message;
     EXPECT_EQ(harness.tcp().counters().connections_reset, 1);
-    // The flow table holds no entry once the runner has released the slot.
-    EXPECT_EQ(harness.tcp().table_size(), 0);
+    // The slot is free once the runner has released it. The life-cycle design: "`table_size()` falls at `Closed`
+    // instead of at `release()`".
+    EXPECT_EQ(harness.tcp().slots_in_use(), 0);
 }
 
 TEST_P(RunnerTest, ARefusedConnectGivesEconnrefused) {

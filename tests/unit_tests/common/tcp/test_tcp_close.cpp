@@ -76,7 +76,8 @@ TEST_P(TcpClose, LocalFirst) {
     EXPECT_EQ(tcp_->counters().connections_closed, 1U);
     EXPECT_EQ(tcp_->counters().control_segments_sent, 2U) << "the SYN-ACK and the FIN";
     c->release();
-    EXPECT_EQ(tcp_->table_size(), 0U);
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
     EXPECT_TRUE(collect().empty()) << "a normal close sends no RST on release";
     EXPECT_EQ(tcp_->counters().resets_sent, 0U);
 }
@@ -619,7 +620,8 @@ TEST_P(TcpClose, ReleaseOfAnOpenConnectionResetsAndFreesWithNoEvent) {
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_TRUE(frames[0].tcp->flags.has(TcpFlag::Rst));
-    EXPECT_EQ(tcp_->table_size(), 0U);
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
     EXPECT_EQ(tcp_->pending_events(), 0U) << "the Closed raised by the abort went with the slot";
     EXPECT_EQ(wheel_.pending(), 0U);
     advance(70000ms);

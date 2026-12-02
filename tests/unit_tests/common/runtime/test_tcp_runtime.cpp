@@ -293,7 +293,8 @@ TEST_F(TcpRuntime, TimerEventRunsOnNextEmptyStepAndSurvivesAReceive) {
     std::ignore = step();  // a receive pass does not erase it
     EXPECT_EQ(completions, 1);
     EXPECT_EQ(outcome, aloe::stream::Error::TimedOut);
-    EXPECT_EQ(shard_.stack().tcp().table_size(), 0U) << "the failed open released its slot";
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(shard_.stack().tcp().slots_in_use(), 0U) << "the failed open released its slot";
 }
 
 // Derived again by the design's "Several queues", where it stored the reply on queue 0 and on every sibling: "a sibling

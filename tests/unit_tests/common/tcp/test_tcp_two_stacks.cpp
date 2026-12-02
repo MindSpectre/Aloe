@@ -417,7 +417,8 @@ TEST_P(TcpTwoStacks, EchoAcrossMssAndClose) {
     EXPECT_EQ(sc.dropped_bad_checksum + cc.dropped_bad_checksum, 0U);
     EXPECT_EQ(sc.dropped_out_of_window + cc.dropped_out_of_window, 0U);
     EXPECT_EQ(sc.dropped_no_slot + sc.dropped_no_node, 0U);
-    EXPECT_EQ(server_.tcp.table_size() + client_.tcp.table_size(), 0U);
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(server_.tcp.slots_in_use() + client_.tcp.slots_in_use(), 0U);
     EXPECT_EQ(server_.wheel.pending() + client_.wheel.pending(), 0U);
 }
 
