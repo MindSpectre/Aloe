@@ -31,6 +31,8 @@ add_library(${SCENARIO}.Run STATIC
         run/harness.cpp
         run/runner.hpp
         run/runner.cpp
+        run/scenario_names.hpp
+        run/scenario_names.cpp
 )
 target_include_directories(${SCENARIO}.Run PUBLIC
         run/
@@ -51,6 +53,22 @@ target_link_libraries(${SCENARIO}.Run PUBLIC
 ##############################################################################
 # Scenario exported library
 ##############################################################################
+add_library(${SCENARIO}.Capture STATIC
+        capture/capture.hpp
+        capture/capture.cpp
+)
+
+target_include_directories(${SCENARIO}.Capture PUBLIC
+        capture/
+)
+
+target_link_libraries(${SCENARIO}.Capture PUBLIC
+        ${SCENARIO}.Run
+        ${SCENARIO}.Script
+        Aloe::Common::Core
+        Aloe::Common::Wire
+)
+
 add_combined_library(${SCENARIO}
         DIRECTORIES
         export
@@ -59,6 +77,7 @@ add_combined_library(${SCENARIO}
         LIBRARIES
         ${SCENARIO}.Script
         ${SCENARIO}.Run
+        ${SCENARIO}.Capture
 )
 
 add_library(Aloe::Fixtures::Scenario ALIAS ${SCENARIO})

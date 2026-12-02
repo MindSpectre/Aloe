@@ -7,6 +7,9 @@ the bricks sits a runtime that writes the loop for you and offers senders and re
 API in the spirit of Boost.Beast, for the code that waits. Three goals rank every trade-off, in this order:
 **predictable low latency on the data path**, **high throughput**, and **long-lived connections**.
 
+The [design page](../design/) shows the same design moving: how the modules link, and what the stack does, call by
+call, to the packets and the state it holds, in traces that follow the scenario scripts.
+
 This page describes the design the stack is built towards. Today the repository holds the build skeleton, the
 [`core`](core.md), [`execution`](execution.md) and [`log`](log.md) modules, the protocol formats in [`wire`](wire.md),
 the [device layer](device.md), the [loop bricks](loop.md), the [shard runtime](runtime.md), the IP base

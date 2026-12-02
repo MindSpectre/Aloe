@@ -5,10 +5,12 @@
  * the fabric. Consumers link Aloe::Fixtures::Scenario and write `#include <aloe/scenario>`.
  */
 
+#include <capture.hpp>
 #include <harness.hpp>
 #include <match.hpp>
 #include <notation.hpp>
 #include <parse_script.hpp>
 #include <peer.hpp>
 #include <runner.hpp>
+#include <scenario_names.hpp>
 #include <script.hpp>

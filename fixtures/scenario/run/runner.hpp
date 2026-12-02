@@ -7,10 +7,13 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <harness.hpp>
 #include <peer.hpp>
@@ -41,7 +44,20 @@ namespace aloe::scenario {
     template <typename HarnessT>
     class BasicRunner {
     public:
+        /// A connection the script holds a descriptor for, as an observer sees it after an event.
+        struct Live {
+            std::int64_t descriptor                         = 0;
+            const typename HarnessT::Connection* connection = nullptr;  ///< Never null in an observer's call.
+        };
+
+        /// Called after every event that succeeded, once it has settled: the event, the live connections in descriptor
+        /// order, and the peer, whose ISNs are the bases of the script's relative numbers.
+        using Observer = std::function<void(const Event& event, std::span<const Live> live, const Peer& peer)>;
+
         BasicRunner(HarnessT& harness, const Script& script, const RunnerConfig& config = {});
+
+        /// Sets the observer; call before `run`. An empty observer is never called.
+        void observe(Observer observer);
 
         /// Runs the script to its end, or to the first failure. Call once.
         [[nodiscard]] std::expected<void, Failure> run();
@@ -78,6 +94,8 @@ namespace aloe::scenario {
         };
 
         [[nodiscard]] Outcome run_event(const Event& event);
+        /// Calls the observer with the event and the connections bound to descriptors.
+        void notify(const Event& event);
         [[nodiscard]] Outcome run_inbound(const Event& event, const PacketLine& line);
         [[nodiscard]] Outcome run_outbound(const Event& event, const PacketLine& line);
         [[nodiscard]] Outcome run_call(const Event& event, const CallLine& call);
@@ -162,6 +180,7 @@ namespace aloe::scenario {
         std::map<std::int64_t, Binding> descriptors_{};
         std::deque<typename HarnessT::Connection*>
             pending_accepts_{};  ///< Accepted, not yet taken by `accept`; oldest first.
+        Observer observer_{};
     };
 
     using Runner                   = BasicRunner<Harness>;
