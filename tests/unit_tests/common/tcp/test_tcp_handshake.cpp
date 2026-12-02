@@ -664,9 +664,11 @@ TEST_P(TcpHandshake, ASynAckWhoseMssIsBelowTheFloorRefusesTheOpen) {
     EXPECT_EQ(tcp_->counters().connections_opened, 0U);
     EXPECT_EQ(tcp_->counters().resets_sent, 1U);
     EXPECT_EQ(wheel_.pending(), 0U) << "the SYN's timer went with the open";
-    EXPECT_EQ(tcp_->table_size(), 1U) << "a refused active open keeps its slot until release";
-    c.release();
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
     EXPECT_EQ(tcp_->table_size(), 0U);
+    EXPECT_EQ(tcp_->slots_in_use(), 1U) << "a refused active open keeps its slot until release";
+    c.release();
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
     EXPECT_TRUE(collect().empty()) << "release of a closed connection sends nothing";
 }
 
@@ -744,9 +746,11 @@ TEST_P(TcpHandshake, ResetInSynSentIsRefused) {
     EXPECT_EQ((*connected)->state(), aloe::tcp::State::Closed);
     EXPECT_EQ(wheel_.pending(), 0U);
     EXPECT_EQ(tcp_->counters().connections_reset, 1U);
-    EXPECT_EQ(tcp_->table_size(), 1U) << "a failed active open keeps its slot until release";
-    (*connected)->release();
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
     EXPECT_EQ(tcp_->table_size(), 0U);
+    EXPECT_EQ(tcp_->slots_in_use(), 1U) << "a failed active open keeps its slot until release";
+    (*connected)->release();
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
     EXPECT_TRUE(collect().empty()) << "release of a closed connection sends nothing";
 }
 

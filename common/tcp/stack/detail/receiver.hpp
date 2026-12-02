@@ -124,20 +124,15 @@ namespace aloe::tcp::detail {
                 }
                 return;
             }
-            switch (ControlBlock& block = context_.blocks[*found]; block.state) {
-                case State::Closed:  // still indexed because not released
-                    ++context_.counters.dropped_closed;
-                    if (!header->flags.has(wire::TcpFlag::Rst)) {
-                        transmitter_.reply_reset(datagram.source, segment.header, segment.length());
-                    }
-                    return;
-                case State::SynSent:
-                    receive_syn_sent(block, datagram, segment);
-                    return;
-                default:
-                    receive_synchronized(block, datagram, segment);
-                    return;
+            ControlBlock& block = context_.blocks[*found];
+            // A connection leaves the flow table when it becomes Closed (`Lifecycle::set_closed`), so a segment for a
+            // Closed one took the no-connection path above.
+            assert(block.state != State::Closed && "a Closed connection is not in the flow table");
+            if (block.state == State::SynSent) {
+                receive_syn_sent(block, datagram, segment);
+                return;
             }
+            receive_synchronized(block, datagram, segment);
         }
 
         /// Advances the held payload's front by `count` bytes, freeing packets as they empty; a window that at least

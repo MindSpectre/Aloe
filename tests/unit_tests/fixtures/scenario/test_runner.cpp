@@ -380,9 +380,10 @@ TEST_P(RunnerTest, ResetGivesEconnresetAndTheSlotIsReleased) {
     Runner runner{harness, *script};
     const auto result = runner.run();
     EXPECT_TRUE(result.has_value()) << result.error().message;
-    // The RST must come from the no-connection path: a slot still indexed in Closed would answer with a RST too.
     EXPECT_EQ(harness.tcp().counters().dropped_no_connection, 1);
-    EXPECT_EQ(harness.tcp().counters().dropped_closed, 0);
+    // A Closed connection leaves the flow table whether released or not (the life-cycle design, "`Closed` leaves the
+    // flow table"), so the slot count is what tells that the runner released it.
+    EXPECT_EQ(harness.tcp().slots_in_use(), 0);
 }
 
 TEST_P(RunnerTest, AReleasedSlotIsReusedByTheNextSyn) {

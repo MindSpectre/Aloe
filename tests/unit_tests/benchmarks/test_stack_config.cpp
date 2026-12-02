@@ -68,7 +68,6 @@ TEST(StackSanity, FailsOnEveryDropAndRefusal) {
         {&TcpCounters::dropped_bad_header,       "tcp.dropped_bad_header"      },
         {&TcpCounters::dropped_bad_checksum,     "tcp.dropped_bad_checksum"    },
         {&TcpCounters::dropped_no_connection,    "tcp.dropped_no_connection"   },
-        {&TcpCounters::dropped_closed,           "tcp.dropped_closed"          },
         {&TcpCounters::dropped_unexpected,       "tcp.dropped_unexpected"      },
         {&TcpCounters::dropped_duplicate,        "tcp.dropped_duplicate"       },
         {&TcpCounters::dropped_out_of_order,     "tcp.dropped_out_of_order"    },

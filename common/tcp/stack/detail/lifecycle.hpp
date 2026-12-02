@@ -63,6 +63,11 @@ namespace aloe::tcp::detail {
             return table_.size();
         }
 
+        /// Slots taken, owned or not: a Closed connection not yet released holds one and no flow.
+        [[nodiscard]] std::size_t slots_in_use() const noexcept {
+            return table_.slots_in_use();
+        }
+
         /// The table, for the Receiver's lookup and base hash.
         [[nodiscard]] const ConnectionTable& table() const noexcept {
             return table_;
@@ -92,6 +97,7 @@ namespace aloe::tcp::detail {
                 return std::unexpected{ConnectError::TableFull};
             }
             ControlBlock& block = context_.blocks[*slot];
+            block.taken         = true;
             bind_flow(block, Endpoint{.address = context_.ip.address(), .port = placed->port}, peer, placed->base_hash);
             block.state = State::SynSent;
             block.owned = true;
@@ -112,6 +118,7 @@ namespace aloe::tcp::detail {
                 return nullptr;
             }
             ControlBlock& block = context_.blocks[*slot];
+            block.taken         = true;
             bind_flow(block, local, remote, base_hash);
             block.state = State::SynReceived;
             block.owned = false;
@@ -317,15 +324,19 @@ namespace aloe::tcp::detail {
         }
 
         void free_slot(ControlBlock& block) noexcept {
-            // Every live connection is indexed by connect or passive_open; a free slot is not, and pushing its index
+            // Every slot connect or accept_slot took is taken until here; a free slot is not, and pushing its index
             // again would hand one slot to two opens. A release build ignores the second call.
-            assert(block.indexed && "release of a free slot");
-            if (!block.indexed) {
+            assert(block.taken && "release of a free slot");
+            if (!block.taken) {
                 return;
             }
             transmitter_.disarm(block);
             transmitter_.disarm_ack(block);
-            std::ignore = table_.erase(block.key, block.base_hash);
+            if (block.indexed) {
+                // A Closed connection left the table at set_closed, and its key may since name another connection's
+                // flow: only a block still indexed erases it.
+                std::ignore = table_.erase(block.key, block.base_hash);
+            }
             return_chain(block);
             transmitter_.drop_queue(block);
             block.prepared.reset();
@@ -339,12 +350,19 @@ namespace aloe::tcp::detail {
         /// retransmission queue is dropped, its packets back now or when the device returns them, and the packets held
         /// above a gap go back at once, since nothing can fill it any more. In-order held segments stay until release,
         /// and so does an open preparation: the application may still write into its span, and the next commit
-        /// refuses it.
+        /// refuses it. The flow leaves the table here, not at release (the life-cycle design, "`Closed` leaves the
+        /// flow table"): a segment for it is then one for no connection, and a SYN to a listener opens another
+        /// connection in a slot of its own while the owner still holds this one.
         void set_closed(ControlBlock& block) noexcept {
             if (block.state == State::SynSent) {
                 // The offers were never answered: nothing was negotiated.
                 block.timestamps.withdraw();
                 block.sack.withdraw();
+            }
+            assert(block.indexed && "a connection is indexed from its open until Closed");
+            if (block.indexed) {
+                std::ignore   = table_.erase(block.key, block.base_hash);
+                block.indexed = false;
             }
             block.state = State::Closed;
             transmitter_.disarm(block);

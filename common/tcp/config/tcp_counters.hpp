@@ -81,8 +81,9 @@ namespace aloe::tcp {
 
         std::uint64_t dropped_bad_header    = 0;
         std::uint64_t dropped_bad_checksum  = 0;
+        /// Segments for a flow the table does not hold, a Closed connection's included, that open no connection; each
+        /// but a RST is answered with RFC 793's reset.
         std::uint64_t dropped_no_connection = 0;
-        std::uint64_t dropped_closed        = 0;
         std::uint64_t dropped_unexpected    = 0;
         std::uint64_t dropped_duplicate     = 0;
         std::uint64_t dropped_out_of_order  = 0;

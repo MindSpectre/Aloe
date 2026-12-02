@@ -129,6 +129,7 @@ namespace aloe::tcp::detail {
             assert(receive.segments() == 0 && !reassembly.holds() && queue.empty() &&
                    "the stack returns the packets first");
             state            = State::Closed;
+            taken            = false;
             owned            = false;
             indexed          = false;
             local            = {};
@@ -165,8 +166,9 @@ namespace aloe::tcp::detail {
         std::uint32_t index     = 0;
         std::uint16_t local_mss = 0;  ///< The stack's MSS: `max_l4_size() - 20`.
         State state             = State::Closed;
+        bool taken              = false;  ///< The slot is a connection's, from the open that took it to `free_slot`.
         bool owned              = false;  ///< An application holds it: after Accepted, or from connect.
-        bool indexed            = false;  ///< Its key is in the flow table.
+        bool indexed            = false;  ///< Its key is in the flow table: from the open until Closed.
         Endpoint local{};
         Endpoint remote{};
         FlowKey key{};

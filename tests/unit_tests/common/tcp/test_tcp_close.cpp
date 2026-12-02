@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -468,14 +469,146 @@ TEST_P(TcpClose, ReceivedResetThenLateSegmentsGetRstAndRstGetsSilence) {
     EXPECT_EQ(tcp_->counters().connections_reset, 1U);
     EXPECT_TRUE(collect().empty());
     receive(peer_.data(text("late")));
-    EXPECT_EQ(tcp_->counters().dropped_closed, 1U);
+    // The life-cycle design: "a segment for the four-tuple is treated as one for no connection".
+    EXPECT_EQ(tcp_->counters().dropped_no_connection, 1U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_TRUE(frames[0].tcp->flags.has(TcpFlag::Rst));
     receive(peer_.rst());
-    EXPECT_EQ(tcp_->counters().dropped_closed, 2U);
-    EXPECT_TRUE(collect().empty()) << "a RST to a closed entry is discarded, never answered";
+    EXPECT_EQ(tcp_->counters().dropped_no_connection, 2U);
+    EXPECT_TRUE(collect().empty()) << "a RST for no connection is discarded, never answered";
     EXPECT_EQ(tcp_->pending_events(), 0U);
+}
+
+TEST_P(TcpClose, AClosedConnectionLeavesTheFlowTable) {
+    configure_tcp({.data_retries = 1});
+    enum class Ending : std::uint8_t { PeerReset, Abort, TimeOut, LastAck };
+    struct Case {
+        std::string_view name{};
+        Ending ending                = Ending::PeerReset;
+        aloe::stream::Event terminal = aloe::stream::Event::Reset;
+        std::uint16_t port           = 0;
+    };
+    for (const Case& run : {
+             Case{.name     = "the peer's RST",
+                  .ending   = Ending::PeerReset,
+                  .terminal = aloe::stream::Event::Reset,
+                  .port     = aloe::testing::tcp_peer_port + 1},
+             Case{.name     = "abort()",
+                  .ending   = Ending::Abort,
+                  .terminal = aloe::stream::Event::Closed,
+                  .port     = aloe::testing::tcp_peer_port + 2},
+             Case{.name     = "a timeout",
+                  .ending   = Ending::TimeOut,
+                  .terminal = aloe::stream::Event::TimedOut,
+                  .port     = aloe::testing::tcp_peer_port + 3},
+             Case{.name     = "the ACK in LastAck",
+                  .ending   = Ending::LastAck,
+                  .terminal = aloe::stream::Event::Closed,
+                  .port     = aloe::testing::tcp_peer_port + 4},
+    }) {
+        SCOPED_TRACE(run.name);
+        aloe::frames::TcpPeer peer{aloe::testing::peer_spec(run.port), TcpSequence{5000U}};
+        auto* c = open_passive(peer);
+        ASSERT_NE(c, nullptr);
+        receive(peer.data(text("kept")));
+        std::ignore = collect();
+        switch (run.ending) {
+            case Ending::PeerReset:
+                receive(peer.rst());
+                break;
+            case Ending::Abort:
+                c->abort();
+                break;
+            case Ending::TimeOut:
+                ASSERT_EQ(c->send(text("lost")), 4U);
+                // The RTO at rto_min, 200 ms, doubling: the data again at 200 ms and the time-out at 600 ms. The wheel
+                // fires a timer once per advance, so time moves in steps of 100 ms.
+                for (int step = 0; step < 10 && c->state() != State::Closed; ++step) {
+                    advance(100ms);
+                }
+                break;
+            case Ending::LastAck: {
+                receive(peer.fin());
+                c->close();
+                ASSERT_EQ(c->state(), State::LastAck);
+                const auto fin = collect_queued();
+                ASSERT_EQ(fin.size(), 1U);
+                receive(peer.ack(fin[0]));
+                break;
+            }
+        }
+        ASSERT_EQ(c->state(), State::Closed);
+        EXPECT_TRUE(c->events().has(run.terminal)) << "ended by the path the case names";
+        EXPECT_EQ(tcp_->table_size(), 0U) << "Closed left the flow table without a release";
+        EXPECT_EQ(tcp_->slots_in_use(), 1U) << "the slot stays the owner's until release";
+        EXPECT_TRUE(tcp_->in_use(c->index()));
+        EXPECT_EQ(c->unread().size(), 4U) << "and so do its unread bytes";
+        std::ignore = collect();
+        c->release();  // for the next case
+        ASSERT_EQ(tcp_->slots_in_use(), 0U);
+    }
+}
+
+TEST_P(TcpClose, ASegmentForAClosedConnectionIsResetAsForNoConnection) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    receive(peer_.rst());
+    ASSERT_EQ(c->state(), State::Closed);
+    ASSERT_TRUE(poll().has_value()) << "the Reset";
+    EXPECT_TRUE(collect().empty());
+    receive(peer_.data(text("late")));
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "one RST for the data";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Rst}) << "RFC 793's reset for a segment with ACK: a bare RST";
+    EXPECT_EQ(frames[0].tcp->sequence, peer_.rcv_nxt()) << "at the segment's acknowledgement number";
+    receive(peer_.rst());
+    EXPECT_TRUE(collect().empty()) << "none for the RST";
+    EXPECT_EQ(tcp_->counters().dropped_no_connection, 2U);
+    EXPECT_EQ(tcp_->counters().resets_sent, 1U);
+    EXPECT_FALSE(poll().has_value()) << "the Closed connection hears nothing of either";
+}
+
+TEST_P(TcpClose, ASynForAClosedConnectionsFlowOpensAnother) {
+    auto* old = open_passive(peer_);
+    ASSERT_NE(old, nullptr);
+    receive(peer_.data(text("kept")));
+    receive(peer_.rst());
+    ASSERT_EQ(old->state(), State::Closed);
+    ASSERT_TRUE(poll().has_value()) << "the old connection's Reset, drained so that the next open sees its own event";
+    std::ignore = collect();
+    // The same four-tuple, a new incarnation from another ISN; the old handle is not released.
+    aloe::frames::TcpPeer again{aloe::testing::peer_spec(), TcpSequence{9000U}};
+    auto* fresh = open_passive(again);  // a SYN-ACK, then Accepted
+    ASSERT_NE(fresh, nullptr);
+    EXPECT_NE(fresh->index(), old->index()) << "a slot of its own";
+    EXPECT_EQ(fresh->state(), State::Established);
+    EXPECT_EQ(old->unread().size(), 4U) << "the old connection's bytes are still readable";
+    EXPECT_EQ(tcp_->table_size(), 1U);
+    EXPECT_EQ(tcp_->slots_in_use(), 2U);
+    old->release();
+    EXPECT_TRUE(collect().empty()) << "release of a Closed connection sends nothing";
+    EXPECT_EQ(tcp_->table_size(), 1U) << "the old one's release left the new entry, under the same key, in place";
+    EXPECT_EQ(tcp_->slots_in_use(), 1U);
+    EXPECT_EQ(fresh->state(), State::Established);
+    receive(again.data(text("new")));
+    EXPECT_EQ(fresh->unread().size(), 3U) << "the flow still reaches the new connection";
+    EXPECT_EQ(tcp_->counters().dropped_no_connection, 0U);
+}
+
+TEST_P(TcpClose, ReleaseOfAClosedConnectionFreesItsSlot) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    c->abort();
+    ASSERT_EQ(collect().size(), 1U) << "the abort's RST";
+    EXPECT_EQ(tcp_->slots_in_use(), 1U);
+    EXPECT_TRUE(tcp_->in_use(index));
+    c->release();
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+    EXPECT_FALSE(tcp_->in_use(index));
+    EXPECT_TRUE(collect().empty()) << "release of a Closed connection sends nothing";
+    EXPECT_EQ(tcp_->counters().resets_sent, 1U);
 }
 
 TEST_P(TcpClose, ReleaseOfAnOpenConnectionResetsAndFreesWithNoEvent) {

@@ -28,7 +28,6 @@ namespace aloe::benchmarks {
         expect_zero(tcp.dropped_bad_header, "tcp.dropped_bad_header");
         expect_zero(tcp.dropped_bad_checksum, "tcp.dropped_bad_checksum");
         expect_zero(tcp.dropped_no_connection, "tcp.dropped_no_connection");
-        expect_zero(tcp.dropped_closed, "tcp.dropped_closed");
         expect_zero(tcp.dropped_unexpected, "tcp.dropped_unexpected");
         expect_zero(tcp.dropped_duplicate, "tcp.dropped_duplicate");
         expect_zero(tcp.dropped_out_of_order, "tcp.dropped_out_of_order");

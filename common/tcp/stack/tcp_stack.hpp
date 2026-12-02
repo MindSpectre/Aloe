@@ -214,6 +214,16 @@ namespace aloe::tcp {
         [[nodiscard]] std::size_t table_size() const noexcept {
             return lifecycle_.table_size();
         }
+        /// For tests and monitoring: the slots taken, owned or not. A Closed connection holds its slot until
+        /// `release()` and is no longer in the flow table, so this can exceed `table_size()`.
+        [[nodiscard]] std::size_t slots_in_use() const noexcept {
+            return lifecycle_.slots_in_use();
+        }
+        /// For tests and monitoring: whether the slot `index` is a connection's, from the open that took it until it
+        /// is freed.
+        [[nodiscard]] bool in_use(const std::uint32_t index) const noexcept {
+            return context_.blocks[index].taken;
+        }
         /// For tests and monitoring: the entry at `position` of the connection's retransmission queue, 0 the head.
         [[nodiscard]] const detail::SentSegment<Packet>& sent_segment(const ConnectionType& conn,
                                                                       const std::size_t position) const noexcept {
