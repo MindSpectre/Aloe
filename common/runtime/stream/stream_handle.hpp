@@ -24,12 +24,13 @@ namespace aloe::runtime {
      * wait for its events, and `release` in the destructor so a task that returns for any reason
      * lets the connection go.
      *
-     * The release is the brick's: a stream closed first is left to the stack, with no RST, and its slot is freed
-     * when the connection ends. A task that awaited `close()` leaves its connection in TimeWait until the wait ends,
-     * or Closed when the peer closed first or the close failed; one that called the brick's `close()` and returned
-     * leaves a close under way, which the stack finishes, provided nothing is unread. A task that returns with the
-     * connection still open, or with bytes unread during the close, resets it and frees the slot at once; one whose
-     * connection already ended frees the slot with nothing sent.
+     * The release is the brick's: a stream closed before it is dropped, with nothing unread while its close is
+     * under way, is left to the stack, with no RST, and its slot is freed when the connection ends. A task that
+     * awaited `close()` leaves its connection in TimeWait until the wait ends, whatever is unread, or Closed when the
+     * peer closed first or the close failed; one that called the brick's `close()` and returned leaves a close under
+     * way, which the stack finishes, provided nothing is unread. A task that returns with the connection still open,
+     * or with bytes unread during the close, resets it and frees the slot at once; one whose connection already
+     * ended frees the slot with nothing sent.
      *
      * The synchronous `send` and `close` of the brick are reached through `connection()`; the
      * members here with those names are senders. A moved-from or released handle is inert.

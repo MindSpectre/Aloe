@@ -482,7 +482,9 @@ basenames are unique across modules: `packet.hpp` is the concept,
   a minute, past a wait for one, finds a refresh request among the frames of its next `collect()`.
 - A fixture's handshake gives a round-trip sample of zero, so a later sample of 100 ms leaves the RTO at 212.5 ms
   (srtt 12.5 ms, rttvar 25 ms), not 200 or 300 ms. A test that derives a timer from the RTO after a sample computes it
-  by RFC 6298's update.
+  as the estimator does, `srtt + max(4 rttvar, rto_min)` after RFC 6298's update of srtt and rttvar
+  (`RttEstimator::sample`); RFC 6298's formula, `srtt + 4 rttvar` with `rto_min` as the floor of the whole, gives
+  112.5 ms raised to 200.
 - The third timer is one node with three uses, keepalive, the FIN-WAIT-2 timer and the wait. A test of the cancel of
   one use cannot release in `FinWait2`, where the FIN-WAIT-2 timer re-arms the same node and hides a missing cancel; it
   releases in `FinWait1`, as `AReleaseBeforeTheAckOfTheFinStopsKeepalive` does.

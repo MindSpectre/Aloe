@@ -1100,10 +1100,11 @@ it measures is what the life cycle added to that tick: one store of keepalive's 
 keepalive is on or off; one comparison of `owned` after the ACK step, which is false at once for a connection an
 application holds; one comparison of `owned` in `Lifecycle::raise`, which every `Readable` and `Acked` passes through;
 and the 24 bytes `Keepalive` adds to the control block after `timestamps`, which move the parts behind it. If p50 or
-p99 moves beyond the bar, two changes are ready, tried one at a time and each recorded here: the store guarded by a
-flag of the stack's context, set when keepalive is on, beside `delay_acks`; and, in place of the comparison in
-`raise`, a released connection that raises its events while `poll_event` skips and clears them, `pending_events()`
-then counting an upper bound.
+p99 moves beyond the bar, three changes are ready, tried one at a time and each recorded here. The first to try:
+`Keepalive` keeps only its stamp, `heard_`, beside the timestamps, and its other two fields, `probed_` and `out_`, move
+to the cold end of the block. Then the store guarded by a flag of the stack's context, set when keepalive is on, beside
+`delay_acks`; and, in place of the comparison in `raise`, a released connection that raises its events while
+`poll_event` skips and clears them, `pending_events()` then counting an upper bound.
 
 ## What comes next
 

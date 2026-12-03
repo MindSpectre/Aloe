@@ -44,7 +44,8 @@ the end of phase 2, and the stack makes no deployment or latency claim yet.
   that closes first, a `release()` after `close()` that leaves the close to
   the stack, the FIN-WAIT-2 timer of a released connection, the reset for a
   close that throws data away, and keepalive, off by default). Its benchmark
-  rerun waits for hugepages.
+  rerun waits for hugepages, and its run of the tap suite for a machine with
+  root.
 - **Next:** the rest of step 6, ICMP and path MTU, and the phase's close, where
   the API freezes. TLS and HTTP/1.1 with WebSocket follow.
 

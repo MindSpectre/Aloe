@@ -75,12 +75,13 @@ return value does not cover.
   null `prepare` or false `commit`, never retries inline and never merges two calls into one segment. It is
   not POSIX `send(2)`.
 - `close` is half a close: the end of what this side sends, a FIN on TCP, and the stream stays readable. `abort`
-  tears the connection down, a RST on TCP. `release` is the owner's last call: the handle is invalid after it, and no
-  event for the stream is raised or delivered again. After a `close`, with nothing unread, `release` leaves the rest of
-  the close to the layer, which finishes it on its own and frees the stream when it ends; with bytes unread while its
-  close is still under way, or on a connection still open with no `close`, it aborts, since something was thrown away.
-  So a program closes when it has nothing more to send, reads what it wants and releases when it wants nothing more.
-  On TCP the side that closed first then waits in `TimeWait`, released or not (see the [TCP page](tcp.md)).
+  tears the connection down, a RST on TCP in every state but `SynSent`, as RFC 9293's ABORT has it. `release` is the
+  owner's last call: the handle is invalid after it, and no event for the stream is raised or delivered again. After a
+  `close`, with nothing unread, `release` leaves the rest of the close to the layer, which finishes it on its own and
+  frees the stream when it ends; with bytes unread while its close is still under way, or on a connection still open
+  with no `close`, it aborts, since something was thrown away. So a program closes when it has nothing more to send,
+  reads what it wants and releases when it wants nothing more. On TCP the side that closed first then waits in
+  `TimeWait`, released or not (see the [TCP page](tcp.md)).
 - `Closed` is raised once, when both directions are done, or by `abort()`; on TCP a close this side began raises it as
   it enters `TimeWait`. `Reset` is the peer's RST, or an open that was refused: on TCP an active open whose SYN-ACK the
   stack refuses for the peer's MSS raises it too.

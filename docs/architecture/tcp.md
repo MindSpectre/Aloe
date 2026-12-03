@@ -46,15 +46,16 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
 - **`aloe::tcp::Connection<Ip, CongestionControl>`** -- one connection, a slot of its stack with a stable `index()` and
   address until `release`. It models `stream::IsStream`: `unread()` and `consume(n)` on the receive side; `writable()`,
   `prepare(n)`, `commit(n)` and the copying convenience `send(bytes)` on the transmit side; `close()`, `abort()` and
-  `release()`. `close()` sends a FIN in `Established` and `CloseWait` and does nothing elsewhere; `abort()` resets, and
-  does nothing in `Closed` and `TimeWait`. `release()` is the owner's last call, after which the handle is invalid and
-  no event for the connection is raised again: in `FinWait1`, `FinWait2`, `Closing` or `LastAck` with nothing unread,
-  and in `TimeWait`, the stack takes the connection, sends no RST and frees the slot when the connection ends; anywhere
-  else it frees the slot at once, after `abort()`'s RST unless the connection is `Closed` or in `SynSent` (see
-  "Ownership is logical state" under [design notes](#design-notes)). TCP adds `state()`, `local()`, `remote()`, `mss()`,
-  `timestamps()`, `sack()`, `window_scaling()`, `committed()`, `acknowledged()` and `unacknowledged()`. For tests and
-  monitoring it reports whether an application holds it, `owned()`, false before `Accepted` and once `release()` handed
-  it to the stack, and the receive side:
+  `release()`. `close()` sends a FIN in `Established` and `CloseWait` and does nothing elsewhere; `abort()` closes the
+  connection at once, with a RST in every state but `SynSent`, and does nothing in `Closed` and `TimeWait`. `release()`
+  is the owner's last call, after which the handle is invalid and no event for the connection is raised again: in
+  `FinWait1`, `FinWait2`, `Closing` or `LastAck` with nothing unread, and in `TimeWait`, the stack takes the connection,
+  sends no RST and frees the slot when the connection ends; anywhere else it frees the slot at once, after `abort()`'s
+  RST unless the connection is `Closed` or in `SynSent` (see "Ownership is logical state" under
+  [design notes](#design-notes)). TCP adds `state()`, `local()`, `remote()`, `mss()`, `timestamps()`, `sack()`,
+  `window_scaling()`, `committed()`, `acknowledged()` and `unacknowledged()`. For tests and monitoring it reports
+  whether an application holds it, `owned()`, false before `Accepted` and once `release()` handed it to the stack, and
+  the receive side:
   `receive_budget()` (the budget the handshake settled), `receive_window()` (the bytes on offer from RCV.NXT to the edge
   already offered), `window_shift()` and `peer_window_shift()` (both scales, zero without scaling), and
   `out_of_order_segments()` and `out_of_order_bytes()` (what is held above a gap, outside `unread()`); and the send
@@ -478,10 +479,12 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 | `min_peer_mss`                      | 48           | The least MSS a peer may have, its option's value or 536 without one: below it a handshake is refused, passive or active.                                            | below 48, or above the stack's MSS                                                                                    |
 
 The constructor also refuses an MTU that leaves no room for a TCP header. The bounds on `rto_initial`, `rto_max`,
-`user_timeout` and the life cycle's four durations keep every deadline within a quarter of `core::Duration`'s range, so
-no arithmetic on the timer path can overflow, and `rto_min` below the wheel's resolution would ask for a timer finer
-than the wheel fires; `delayed_ack`, `fin_wait2_timeout`, `time_wait`, `keepalive_idle` and `keepalive_interval` have
-the same floor. `released_retries` is not held against `data_retries`, since the smaller applies, so a configuration
+`user_timeout` and the life cycle's four durations keep every deadline within a quarter of `core::Duration`'s range but
+one: the FIN-WAIT-2 wait, `max(fin_wait2_timeout, 3.5 RTO)`, can reach 3.5 times `rto_max`, seven eighths of the range,
+computed so that it does not overflow and armed from a stamp of `core::Clock` far below the eighth left. So no
+arithmetic on the timer path can overflow, and `rto_min` below the wheel's resolution would ask for a timer finer than
+the wheel fires; `delayed_ack`, `fin_wait2_timeout`, `time_wait`, `keepalive_idle` and `keepalive_interval` have the
+same floor. `released_retries` is not held against `data_retries`, since the smaller applies, so a configuration
 that lowers `data_retries` alone stays valid. Size the device's packet pool for the receive descriptors, `receive_pool`
 held packets, `send_pool` kept packets and the copies out beside them, the transmit ring and what the card holds, and
 the open preparations: neither node pool is carved out of it. With the defaults a connection offers 370688 bytes over
@@ -900,11 +903,17 @@ order:
 5. otherwise sends a probe, the zero-window probe's segment, an empty ACK at `acknowledged() - 1`, counted in
    `keepalive_probes_sent`, and arms for `keepalive_interval`.
 
-A probe the pool or the device refused is not counted as unanswered and goes again after 500 ms, Linux's
-`TCP_RESOURCE_PROBE_INTERVAL`. Linux clears its count at every ACK it accepts; the stamps compared at the next expiry
-give the same count at the only moment it is read. A connection at the peer's closed window with nothing queued is
-probed for the window already, and the two do not interfere: the answers to those probes move the stamp, and a peer
-that answers none is given up by the zero-window rule or by keepalive's, whichever runs out first.
+A probe that finds no next hop, over a learning IP brick whose entry for it expired and whose ARP request goes
+unanswered, counts as unanswered as one that left does, and the timer is armed for `keepalive_interval`; it is not
+counted in `keepalive_probes_sent`, since it did not leave. Linux counts it too, handing it to the unresolved
+neighbour's queue (`tcp_write_wakeup` returning 0), so a next hop that stopped answering ARP ends the connection after
+`keepalive_probes`. A probe the pool or the device refused is not counted as unanswered and goes again after the smaller
+of 500 ms, Linux's `TCP_RESOURCE_PROBE_INTERVAL`, and `keepalive_interval`. So while every probe is refused by the pool
+or the device, keepalive does not end the connection. Linux clears its count at every ACK it accepts; the stamps
+compared at the next expiry give the same count at the only moment it is read. A connection at the peer's closed window
+with nothing queued is probed for the window already, and the two do not interfere: the answers to those probes move
+the stamp, and a peer that answers none is given up by the zero-window rule or by keepalive's, whichever runs out
+first.
 
 **Loss recovery.** The sender learns of a loss from what the peer reports and from time, as Linux does by default. On a
 connection that uses SACK it reads the peer's blocks into a scoreboard on the retransmission queue and marks a segment
@@ -1156,9 +1165,10 @@ The life cycle adds three things to that path. Every segment that passes the ACK
 in-order ACK alike, pays two: one store of keepalive's stamp, into the part beside the timestamps that step already
 writes, made whether keepalive is on or off, and one comparison of `owned` after the step, which is false at once for a
 connection an application holds. Each `Readable` and `Acked` pays the third, one comparison of `owned` in the function
-that raises every event. The dispatch by state has as many cases as before, `TimeWait` in the place of `Closed`, and no
-wheel timer is armed or cancelled for keepalive but at `Established` and at its own expiry. A send adds nothing: the
-`Transmitter` reads `owned` only on its timer paths. The benchmark's rerun for these is owed, as its page says.
+that raises every event. The dispatch by state tests two states before the synchronized path, `SynSent` and
+`TimeWait`, and none for `Closed`, since a `Closed` connection is not in the flow table; no wheel timer is armed or
+cancelled for keepalive but at `Established` and at its own expiry. A send adds nothing: the `Transmitter` reads `owned`
+only on its timer paths. The benchmark's rerun for these is owed, as its page says.
 
 **A silent peer holds what the caps allow.** A peer that never acknowledges keeps a connection's entries, and
 their packets, until `data_retries` or the user timeout ends the connection. `send_segments` bounds what one
@@ -1480,8 +1490,8 @@ receive pool. Its handle is invalid by contract, so a test or a monitor reads it
    `released_retries`, 8, and `data_retries`, 15, and held against `retransmit_count`, the expiries since the last ACK
    of new data. At the peer's closed window every expiry counts towards the cap, answered or not, where an owned
    connection the peer still answers is kept, as Linux keeps no orphan there (`tcp_retransmit_timer`). The user timeout
-   applies as before, and so does a next hop that never answers ARP. The slot is freed and nothing is sent, counted in
-   `released_timed_out`.
+   applies as it does to an owned connection, and so do the ARP polls of a FIN whose next hop never answers,
+   `unresolved_polls` of them. The slot is freed and nothing is sent, counted in `released_timed_out`.
 5. *The peer resets it*, at one of the exact positions, counted in `released_reset`.
 
 How long it can last is Linux's bound. A peer that falls silent frees the slot within a time the configuration fixes:
@@ -1528,9 +1538,13 @@ counts in `dropped_time_wait`. The wait ends by its timer, by step 1's RST or by
 slot is freed, and an owned connection becomes `Closed` and leaves the flow table with no second event, its slot and
 its unread bytes the owner's until `release()`. In `TimeWait` `close()` and `abort()` do nothing, and `release()` hands
 the wait to the stack with no RST, whatever is unread. A wait holds its slot: when `connect` or a passive open finds no
-free slot, it takes the slot of the released connection that has waited longest, whose wait ends, counted in
-`time_wait_taken`. A connection the application still owns is never taken, and with no released wait the open fails as
-before; `released_in_time_wait()` counts the waits a full table can take.
+free slot, it takes the slot of the released wait that has been the stack's longest, whose wait ends, counted in
+`time_wait_taken`. The released waits are listed in the order they were handed to the stack in `TimeWait`, not by the
+time each has spent there: a connection released during its close joins the list when it enters the wait, one released
+in the wait at its release, and a restart does not move it, so one that entered the wait first and was released later
+stands behind one that entered later and was released earlier. A connection the application still owns is never taken,
+and with no released wait the open fails, `connect` with `TableFull` and a SYN to a listener dropped as
+`dropped_table_full`; `released_in_time_wait()` counts the waits a full table can take.
 
 **Hot paths are bounded.** Every operation after construction is `noexcept` and allocates nothing but packets
 from IP's pool and nodes from the stack's two fixed pools. Events go through one function; the event, ACK, retry
@@ -1702,10 +1716,10 @@ Where an RFC leaves the choice and Aloe does not do what Linux does:
 - **`TimeWait` is a state of the connection's own slot**, by the author's decision, which its owner reads through
   `state()`; Linux's socket reads CLOSE at once and a separate timewait sock keeps the four-tuple (`tcp_time_wait`).
 - **`release()` without `close()` resets**, by the author's decision: Linux's `close(2)` on an established socket with
-  nothing unread sends a FIN. Aloe's two calls, `close()` then `release()`, are that, and `release()` alone is the abort
-  it has always been.
-- **At a full table the oldest released connection in `TimeWait` gives way**, by the author's decision; Linux instead
-  skips TIME_WAIT altogether for a closing connection once `tcp_max_tw_buckets` are in use (`inet_twsk_alloc`).
+  nothing unread sends a FIN. Aloe's two calls, `close()` then `release()`, are that, and `release()` alone on an
+  established connection aborts it, with `abort()`'s RST, and frees the slot at once.
+- **At a full table the released wait that has been the stack's longest gives way**, by the author's decision; Linux
+  instead skips TIME_WAIT altogether for a closing connection once `tcp_max_tw_buckets` are in use (`inet_twsk_alloc`).
 - **A released connection in `FinWait2` keeps the first checks of a synchronized connection**, a choice made when the
   life cycle was built: Linux's timewait sock of substate FIN_WAIT2 ends on any RST inside the window and answers a SYN
   with a RST (`tcp_timewait_state_process`); here a RST resets only at an exact position and a SYN is challenged, as on
@@ -1722,10 +1736,12 @@ Where an RFC leaves the choice and Aloe does not do what Linux does:
 - **A SYN in `TimeWait` that would open a connection but finds no listener is answered through the limiter**, as the
   wait answers every SYN; Linux's `tcp_v4_rcv` answers each one through `tcp_v4_timewait_ack`, since the `TCP_TW_SYN`
   case returns before the limit is read.
-- **A keepalive probe the pool could not supply is not counted as unanswered** and goes again after 500 ms, as one the
-  device refused does; Linux does that for the device's refusal only, and counts a probe it could not allocate as sent
-  (`tcp_write_wakeup` returning -1). And **the count of unanswered probes stops at 255**, where Linux's
-  `icsk_probes_out` wraps.
+- **A keepalive probe the pool could not supply is not counted as unanswered** and goes again after the smaller of
+  500 ms and `keepalive_interval`, as one the device refused does; Linux does that for the device's refusal only, after
+  500 ms, its interval being whole seconds, and counts a probe it could not allocate as sent (`tcp_write_wakeup`
+  returning -1). So while every probe is refused by the pool or the device, keepalive does not end the connection. A
+  probe that finds no next hop counts as unanswered, as in Linux, which hands it to the unresolved neighbour's queue.
+  And **the count of unanswered probes stops at 255**, where Linux's `icsk_probes_out` wraps.
 
 Where an RFC is definite and Linux differs, Aloe follows the RFC:
 
@@ -1795,7 +1811,8 @@ Where Aloe follows Linux against the letter of an RFC in `TimeWait`, each a choi
 - **A RST exactly at RCV.NXT ends the wait** (RFC 1337 recommends ignoring every RST in TIME-WAIT); Linux's
   `tcp_rfc1337` is off by default.
 - **A RST anywhere else in the window is dropped in silence, and no acknowledgement number is read** (RFC 9293
-  3.10.7.4 applies RFC 5961's challenge in TIME-WAIT too); Linux checks neither.
+  3.10.7.4 applies RFC 5961's challenge in TIME-WAIT too); Linux checks a RST's position, as here, but sends no
+  challenge and reads no acknowledgement number.
 - **A RST is held to PAWS unless TS.Recent was set at least 60 seconds ago** (RFC 7323 5.2: a RST "MUST NOT be
   subjected to the PAWS check"), as Linux's `tcp_paws_reject` holds it, so an old RST cannot end the wait.
 - **A SYN that is not newer is answered with an ACK** (RFC 6191 drops it in silence), as Linux answers it; and **on a

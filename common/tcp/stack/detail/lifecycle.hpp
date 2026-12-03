@@ -41,9 +41,9 @@ namespace aloe::tcp::detail {
      * connection whose timer gave up, keepalive's probes and the end it gives a silent peer, `close`, `abort` and
      * `release`, and the connection `release` hands to the stack during its close and every way that one ends. It owns
      * the connection table, the ISN generator, the event list and the list of released connections in TimeWait, whose
-     * oldest gives its slot to a new connection at a full table, arms and cancels each connection's third timer,
-     * `life_timer`, and calls down into the Transmitter. No other part writes a connection's state: the Receiver says
-     * what arrived and the Lifecycle moves the connection on.
+     * front, the wait that has been the stack's longest, gives its slot to a new connection at a full table, arms and
+     * cancels each connection's third timer, `life_timer`, and calls down into the Transmitter. No other part writes a
+     * connection's state: the Receiver says what arrived and the Lifecycle moves the connection on.
      */
     template <typename Ip, typename CongestionControl>
     class Lifecycle {
@@ -176,7 +176,7 @@ namespace aloe::tcp::detail {
 
         // Events.
         /// Nothing for a connection nobody owns: a passive open not yet accepted, or one released during its close,
-        /// which raises no event (the life-cycle design, "A released connection").
+        /// which raises no event, its handle being invalid since `release()`.
         void raise(ControlBlock& block, const stream::Event event) noexcept {
             if (!block.owned) {
                 return;
@@ -322,7 +322,8 @@ namespace aloe::tcp::detail {
                 return;
             }
             // In TimeWait nothing of the connection is left to take back: the peer acknowledged our FIN and we its
-            // own, and the wait runs on (the life-cycle design, "Ownership: what `release()` means").
+            // own, and the wait runs on, as Linux's timewait sock runs on whatever its socket's owner does
+            // (`tcp_time_wait`).
             if (block.state == State::Closed || block.state == State::TimeWait) {
                 return;
             }
@@ -335,14 +336,16 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * The owner's last call (the life-cycle design, "Ownership: what `release()` means"). In FinWait1, FinWait2,
-         * Closing and LastAck, the close under way, with nothing unread, the stack takes the connection and finishes
-         * the close (`hand_over`): no RST, and the slot is freed when the connection ends. With bytes unread there, a
-         * RST as `abort` sends it, since data was thrown away (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's
-         * `__tcp_close`), counted in `release_resets_unread`. What is held above a gap and the peer's FIN are not
-         * unread. In TimeWait the protocol is over: the stack takes the connection whatever is unread, with no RST, and
-         * the wait runs on and frees the slot at its end. In Established, CloseWait and SynSent `abort` first, as
-         * before; in Closed nothing is sent. Every path but the hand-over frees the slot here.
+         * The owner's last call. After `close()` the two calls do what Linux's close(2) does (`__tcp_close`); alone, in
+         * Established or CloseWait, it aborts where Linux sends a FIN, a departure the TCP page's note "Where the brick
+         * departs from the RFCs and from Linux" lists. In FinWait1, FinWait2, Closing and LastAck, the close under way,
+         * with nothing unread, the stack takes the connection and finishes the close (`hand_over`): no RST, and the
+         * slot is freed when the connection ends. With bytes unread there, a RST as `abort` sends it, since data was
+         * thrown away (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's `__tcp_close`), counted in `release_resets_unread`.
+         * What is held above a gap and the peer's FIN are not unread. In TimeWait the protocol is over: the stack takes
+         * the connection whatever is unread, with no RST, and the wait runs on and frees the slot at its end. In
+         * Established, CloseWait and SynSent it aborts the connection (`abort`), with a RST in all but SynSent; in
+         * Closed nothing is sent. Every path but the hand-over frees the slot here.
          */
         void release(ControlBlock& block) noexcept {
             // A connection the stack holds was released once already: its handle has been invalid since. A free slot
@@ -452,10 +455,10 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * The wait ends (the life-cycle design, "The end of the wait"), counted by `end`: off the list of waits, then a
-         * released connection's slot is freed, and an owned connection becomes Closed and leaves the flow table with no
-         * second event, its `Closed` raised at the entry, its slot and unread bytes the owner's until `release()`. The
-         * block is cleared or Closed afterwards: the caller reads nothing of it.
+         * The wait ends, as Linux's timewait sock does (`tw_timer_handler`, `inet_twsk_deschedule_put`), counted by
+         * `end`: off the list of waits, then a released connection's slot is freed, and an owned connection becomes
+         * Closed and leaves the flow table with no second event, its `Closed` raised at the entry, its slot and unread
+         * bytes the owner's until `release()`. The block is then cleared or Closed, and the caller reads none of it.
          */
         void end_wait(ControlBlock& block, const WaitEnd end) noexcept {
             assert(block.state == State::TimeWait && "only a wait ends");
@@ -488,8 +491,9 @@ namespace aloe::tcp::detail {
          * open, whose child `tcp_create_openreq_child` builds with SND.UNA already past the SYN-ACK and `bytes_acked`
          * at zero, so until the peer acknowledges data every ACK below SND.UNA is too old (`SendSequence::ack_floor`).
          * The active open then counts the SYN (`connected`). Keepalive starts here, the handshake's last segment the
-         * first one heard, and with `keepalive_idle` positive its timer is armed for that long: the one arming outside
-         * its own expiry (the life-cycle design, "Keepalive"); with keepalive off nothing is armed.
+         * first one heard, and with `keepalive_idle` positive its timer is armed for that long, as Linux arms it when
+         * an open completes (`tcp_finish_connect`, `tcp_create_openreq_child`): the one arming outside its own expiry;
+         * with keepalive off nothing is armed.
          */
         void establish(ControlBlock& block) noexcept {
             block.state = State::Established;
@@ -529,9 +533,10 @@ namespace aloe::tcp::detail {
 
         /// Closed, with nothing armed, pending or queued (`end_protocol`, and the third timer stopped). In-order held
         /// segments stay until release, and so does an open preparation: the application may still write into its
-        /// span, and the next commit refuses it. The flow leaves the table here, not at release (the life-cycle
-        /// design, "`Closed` leaves the flow table"): a segment for it is then one for no connection, and a SYN to a
-        /// listener opens another connection in a slot of its own while the owner still holds this one.
+        /// span, and the next commit refuses it. The flow leaves the table here, not at release, as a Linux socket
+        /// that reaches CLOSE leaves the established hash (`tcp_set_state`, `inet_unhash`): a segment for it is then
+        /// one for no connection, and a SYN to a listener opens another connection in a slot of its own while the owner
+        /// still holds this one.
         void set_closed(ControlBlock& block) noexcept {
             // A connection nobody owns ends through `end_unowned`, `finish`, `released_data` or `end_wait`, each of
             // which frees its slot: a Closed connection is always its owner's to release.
@@ -586,15 +591,15 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * The close this side began is complete, in FinWait2 or Closing (the life-cycle design, "TIME_WAIT"), where
+         * The close this side began is complete, in FinWait2 or Closing, where RFC 9293 3.10.7.4 enters TIME-WAIT and
          * Linux's `tcp_rcv_state_process` calls `tcp_time_wait(sk, TCP_TIME_WAIT, 0)` (tcp_input.c:4997, 7455): counted
          * in `time_waits`; TimeWait; the protocol over as at Closed (`end_protocol`), but the flow stays in the table
          * and the block keeps RCV.NXT, SND.NXT, the edge last offered and the timestamps, which the wait's answers
          * state, and its in-order packets, readable until `release()`; the limiter starts with no stamp; the wait's
-         * timer armed for `time_wait`. An owned connection raises `Closed`, once, here; a released one joins the list
-         * of waits, whose oldest a full table takes. Where this departs from Linux: TimeWait is a state of the
-         * connection's own slot, which its owner reads through `state()`, where Linux's socket reads CLOSE at once and
-         * a separate timewait sock keeps the four-tuple (`tcp_time_wait`, tcp_minisocks.c:333-394).
+         * timer armed for `time_wait`. An owned connection raises `Closed`, once, here; a released one joins the back
+         * of the list of waits, whose front a full table takes (`take_slot`). Where this departs from Linux: TimeWait
+         * is a state of the connection's own slot, which its owner reads through `state()`, where Linux's socket reads
+         * CLOSE at once and a separate timewait sock keeps the four-tuple (`tcp_time_wait`, tcp_minisocks.c:333-394).
          */
         void enter_wait(ControlBlock& block) noexcept {
             assert((block.state == State::FinWait2 || block.state == State::Closing) &&
@@ -615,12 +620,17 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * A free slot, slot 0 first; at a full table the slot of the released connection that has waited in TimeWait
-         * longest, whose wait ends, counted in `time_wait_taken` (the life-cycle design, "At a full table"):
-         * `free_slot` puts its index back on top, so it is the one taken. A connection its owner holds is never on the
-         * list, and so never taken. Nothing when no slot is free and no released connection waits. Where this departs
-         * from Linux, which instead gives a closing connection no TIME_WAIT at all once `tcp_max_tw_buckets` are in use
-         * (`inet_twsk_alloc`, inet_timewait_sock.c:176-178).
+         * A free slot, slot 0 first; at a full table the slot of the released wait at the front of the list of waits,
+         * the wait that has been the stack's longest, which ends, counted in `time_wait_taken`: `free_slot` puts its
+         * index back on top, so it is the one taken. The list is in the order connections were handed to the stack in
+         * TimeWait, not by the time each spent there: one released during its close joins it when it enters the wait
+         * (`enter_wait`), one released in the wait at its release (`hand_over`), and a restart does not move it
+         * (`restart_wait`). So one that entered the wait first and was released later stands behind one that entered
+         * later and was released earlier. A connection its owner holds is never on the list, and so never taken.
+         * Nothing when no slot is free and no released connection waits. Where this departs from Linux, which instead
+         * gives a closing connection no TIME_WAIT at all once `tcp_max_tw_buckets` are in use (`inet_twsk_alloc`,
+         * inet_timewait_sock.c:176-178), as the TCP page's note "Where the brick departs from the RFCs and from Linux"
+         * lists.
          */
         [[nodiscard]] std::optional<std::uint32_t> take_slot() noexcept {
             if (const std::optional<std::uint32_t> slot = table_.take_slot()) {
@@ -636,18 +646,19 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * `release()` during the close with nothing unread: the stack takes the connection (the life-cycle design, "A
-         * released connection"). It is owned no more, so it raises nothing (`raise`); its pending events go and it
-         * leaves the event list; an open preparation is dropped; the packets it holds, in order (none, as nothing is
-         * unread) and above a gap, go back to the pool and its SACK blocks with them, since payload it is sent now
-         * resets it before the peer's FIN and is refused after it. Otherwise it goes on as a full connection: its FIN
-         * and unacknowledged data are resent, the peer's FIN is taken, and every segment meets the first checks.
-         * Whatever the third timer was armed for stops first; in FinWait2, while the peer's FIN has not arrived, it is
-         * then armed as the FIN-WAIT-2 timer, from now, as Linux's `__tcp_close` turns an orphan already in FIN_WAIT2
-         * into a timewait sock of that substate (tcp.c:3265-3284); from FinWait1 it is armed when our FIN is
-         * acknowledged (`fin_acknowledged`). Counted in `connections_released`. In TimeWait the close is complete: the
-         * wait's timer runs on, nothing is counted, and the connection joins the list of waits, which frees its slot at
-         * the wait's end, the same as one released before its close was complete reaches it (`enter_wait`).
+         * `release()` during the close with nothing unread: the stack takes the connection, as Linux's `__tcp_close`
+         * orphans a socket whose close is under way (`sock_orphan`). It is owned no more, so it raises nothing
+         * (`raise`); its pending events go and it leaves the event list; an open preparation is dropped; the packets it
+         * holds, in order (none, as nothing is unread) and above a gap, go back to the pool and its SACK blocks with
+         * them, since payload it is sent now resets it before the peer's FIN and is refused after it. Otherwise it goes
+         * on as a full connection: its FIN and unacknowledged data are resent, the peer's FIN is taken, and every
+         * segment meets the first checks. Whatever the third timer was armed for stops first; in FinWait2, while the
+         * peer's FIN has not arrived, it is then armed as the FIN-WAIT-2 timer, from now, as Linux's `__tcp_close`
+         * turns an orphan already in FIN_WAIT2 into a timewait sock of that substate (tcp.c:3265-3284); from FinWait1
+         * it is armed when our FIN is acknowledged (`fin_acknowledged`). Counted in `connections_released`. In
+         * TimeWait the close is complete: the wait's timer runs on, nothing is counted, and the connection joins the
+         * back of the list of waits now, at its release, which frees its slot at the wait's end, as one released
+         * before its close was complete joins it when it enters the wait (`enter_wait`).
          */
         void hand_over(ControlBlock& block) noexcept {
             const bool waiting = block.state == State::TimeWait;
@@ -660,10 +671,10 @@ namespace aloe::tcp::detail {
             block.prepared.reset();
             // Where this departs from Linux: `__tcp_close` frees only `sk_receive_queue`, the in-order data
             // (tcp.c:3168-3176), and its orphan keeps its out-of-order queue, and with it its SACK blocks, until it
-            // becomes a timewait sock. Here what is held above a gap goes back too, as the design's "A released
-            // connection" says and as a released connection holds no packet of the receive pool. On the wire: no SACK
-            // block is reported after the release, and with nothing held there is no end of the highest range held,
-            // so a RST there is challenged like any other inside the window.
+            // becomes a timewait sock. Here what is held above a gap goes back too, since a released connection holds
+            // no packet of the receive pool, as the TCP page's note "Where the brick departs from the RFCs and from
+            // Linux" lists. On the wire: no SACK block is reported after the release, and with nothing held there is
+            // no end of the highest range held, so a RST there is challenged like any other inside the window.
             return_chain(block);
             block.sack.drop();
             if (waiting) {
@@ -680,7 +691,7 @@ namespace aloe::tcp::detail {
         }
 
         /// A connection nobody owns ends: a half-open one counted in `handshakes_failed`, a released one in `released`;
-        /// its slot is freed. False, and nothing done, for an owned connection. Replaces `discard_unowned`.
+        /// its slot is freed. False, and nothing done, for an owned connection.
         [[nodiscard]] bool end_unowned(ControlBlock& block, std::uint64_t TcpCounters::* const released) noexcept {
             if (block.owned) {
                 return false;
@@ -849,7 +860,9 @@ namespace aloe::tcp::detail {
         loop::TimerWheel& wheel_;  ///< The shard's: each connection's third timer is armed on it.
         ConnectionTable table_;
         EventList events_ = {};
-        WaitList waits_   = {};  ///< Released connections in TimeWait, the one that entered first at the front.
+        /// Released connections in TimeWait, in the order each became a released wait, the wait that has been the
+        /// stack's longest at the front (`take_slot`).
+        WaitList waits_   = {};
         IsnGenerator isn_;
     };
 

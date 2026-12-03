@@ -506,10 +506,11 @@ namespace aloe::tcp::detail {
 
         /**
          * A segment for a connection in TimeWait, step by step as Linux's `tcp_timewait_state_process`
-         * (tcp_minisocks.c:118-289) and its caller `tcp_v4_rcv` (tcp_ipv4.c:2313-2348) take it (the life-cycle design,
-         * "TIME_WAIT"), with none of the first checks of a synchronized connection: the acknowledgement number is never
-         * read and no challenge ACK is sent. Every segment is counted in `dropped_time_wait` but the SYN that step 2
-         * takes, which ends the wait and opens a new connection on the four-tuple.
+         * (tcp_minisocks.c:118-289) and its caller `tcp_v4_rcv` (tcp_ipv4.c:2313-2348) take it, with none of the first
+         * checks of a synchronized connection: the acknowledgement number is never read and no challenge ACK is sent,
+         * where RFC 9293 3.10.7.4 applies RFC 5961's checks in TIME-WAIT too, as the TCP page's note "Where the brick
+         * departs from the RFCs and from Linux" lists. Every segment is counted in `dropped_time_wait` but the SYN that
+         * step 2 takes, which ends the wait and opens a new connection on the four-tuple.
          */
         void receive_time_wait(ControlBlock& block, Datagram& datagram, const Segment& segment) noexcept {
             const wire::TcpHeader& header = segment.header;
