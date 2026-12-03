@@ -1085,16 +1085,17 @@ handshake's and the window's edge cases, and ARP from a static table by default)
 against `main` at its base, 7dae733. Its first rerun is recorded under "Rerun of step 6's first part" above: the gated
 tick's p50 is unchanged, 490 ns, and its p99 is 50 ns higher in the headline runs and level in the breakdown runs and in
 runs of that configuration alone. The second, under "Second rerun of step 6's first part", met the bar at both: 490 ns
-at p50 on both sides and 720 against 740 ns at p99. Each later part of the step gates the same way, against `main` at
-its own branch point.
+at p50 on both sides and 720 against 740 ns at p99. The step's later parts gate against `main` at the same base.
 
 Step 6's second part (the life cycle: TIME_WAIT, the hand-over at `release()` with the FIN-WAIT-2 timer, and keepalive)
-gates the same way, on the same bar, against `main` at its branch point, 34132a4. Its rerun is owed: the machine it was
+gates the same way, on the same bar, against `main` at the step's base, 7dae733. Its rerun is owed: the machine it was
 built on had no hugepages reserved and no root to reserve them. It is made as the receive side's is above: one machine,
-the `release` preset and 64 hugepages; `main` at 34132a4 built in a worktree and the branch's head, each with
+the `release` preset and 64 hugepages; `main` at 7dae733 built in a worktree and the branch's head, each with
 `-DDO_BENCHMARKS=ON`; three runs of each alternating, base first; compared by the medians of the three, p50 and p99 of
 the 64-byte tick at level 0, cross-core, with the `tcp` leg of a `--breakdown` run beside them; the result files under
-`docs/benchmarks/results/`, named for their revisions, and the numbers on this page whether or not anything moved. What
+`docs/benchmarks/results/`, named for their revisions, and the numbers on this page whether or not anything moved.
+Beside them, in the same session, three runs of `main` at this part's branch point, 34132a4, tell this part's share
+from the hardening's: the comparison with 7dae733 is the gate, and the one with 34132a4 only divides it. What
 it measures is what the life cycle added to that tick: one store of keepalive's stamp at the ACK step, made whether
 keepalive is on or off; one comparison of `owned` after the ACK step, which is false at once for a connection an
 application holds; one comparison of `owned` in `Lifecycle::raise`, which every `Readable` and `Acked` passes through;
