@@ -4,9 +4,10 @@
 // `unanswered-probes-end-it.pkt` shows. Answered, it finds 500 ms of silence and waits the other 500 ms; at 2.5 the
 // answer is not older than the last probe, so the count starts again from zero: a probe at 2.5, one at 3.0, and at
 // 3.5, two unanswered, abort's RST, RST and ACK at SND.NXT, and `read` fails with ETIMEDOUT. Each probe is the
-// zero-window probe's segment, a pure ACK one below SND.UNA, stamped with the clock then. Linux sends the same segments
-// (`tcp_ack` clears the count at the answer, where Aloe compares the stamps at the next expiry), but for the RST, which
-// carries no option there (`tcp_send_active_reset`).
+// zero-window probe's segment, a pure ACK one below SND.UNA, stamped with the clock then. Linux sends the same
+// segments, the RST with the timestamps too (`tcp_send_active_reset`, through `tcp_transmit_skb` and
+// `tcp_established_options`), but counts otherwise: `tcp_ack` clears the count at the answer, where Aloe compares the
+// stamps at the next expiry.
 --tcp_keepalive_idle_ms=1000
 --tcp_keepalive_interval_ms=500
 --tcp_keepalive_probes=2

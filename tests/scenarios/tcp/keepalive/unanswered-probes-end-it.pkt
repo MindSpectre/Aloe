@@ -3,8 +3,8 @@
 // +0.5 after it, the interval; each is the zero-window probe's segment, a pure ACK one below SND.UNA, stamped with the
 // clock then. The next expiry, 500 ms after the second, finds two unanswered, the limit, and gives the connection up:
 // abort's RST, RST and ACK at SND.NXT with the window and the timestamps, and `TimedOut`, which `read` reports as
-// ETIMEDOUT. Linux gives up the same way, at the expiry after the last probe (`tcp_keepalive_timer`), but its RST
-// carries no option (`tcp_send_active_reset`).
+// ETIMEDOUT. Linux gives up the same way, at the expiry after the last probe (`tcp_keepalive_timer`), and its RST
+// carries the timestamps too (`tcp_send_active_reset`, through `tcp_transmit_skb` and `tcp_established_options`).
 --tcp_keepalive_idle_ms=1000
 --tcp_keepalive_interval_ms=500
 --tcp_keepalive_probes=2

@@ -524,6 +524,61 @@ TEST_P(TcpTimeWait, ASynWithNoListenerIsLimitedLikeAnyOther) {
     EXPECT_EQ(c->state(), State::Closed) << "at 2 s: none of the three restarted the wait";
 }
 
+TEST_P(TcpTimeWait, ASynThatFailsPawsOpensNothing) {
+    configure_tcp({.time_wait = 2s});
+    peer_.set_timestamps(500);
+    auto* c = wait(peer_);
+    ASSERT_NE(c, nullptr);
+    const TcpSequence snd_nxt = c->committed();
+    const std::uint32_t index = c->index();
+    c->release();
+    ASSERT_TRUE(tcp_->listening(aloe::testing::tcp_listen_port)) << "the SYN below finds a listener";
+    // At 1.5 s, twice, a SYN above RCV.NXT, which would open a connection but for its stamp, 400, below TS.Recent, 500:
+    // it fails PAWS, so it may be an old duplicate, and opens nothing. As any segment that fails PAWS it draws the
+    // wait's ACK and restarts the wait, to end at 3.5 s; as a SYN its answer goes through the limiter, so the second
+    // draws none.
+    advance(1500ms);
+    peer_.set_timestamps(400);
+    const auto syn = peer_.segment({TcpFlag::Syn}, {}, peer_.snd_nxt() + 1U, TcpSequence{}, true);
+    receive(syn);
+    receive(syn);
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "one ACK, not a SYN-ACK";
+    expect_wait_ack(frames[0], snd_nxt, peer_.snd_nxt());
+    const auto options = aloe::wire::TcpOptions::parse(aloe::frames::tcp_options_of(frames[0]));
+    ASSERT_TRUE(options.has_value());
+    EXPECT_EQ(options->timestamp_echo, 500U) << "TS.Recent did not move";
+    EXPECT_EQ(counters().acks_rate_limited, 1U) << "the second SYN's answer held back";
+    EXPECT_EQ(counters().time_wait_reopened, 0U);
+    EXPECT_EQ(counters().dropped_time_wait, 2U);
+    EXPECT_EQ(aloe::testing::drops(counters()), counters().dropped_time_wait) << "not dropped_paws: the wait's own";
+    EXPECT_EQ(tcp_->connection(index).state(), State::TimeWait);
+    EXPECT_EQ(tcp_->released_in_time_wait(), 1U);
+    advance(1500ms);
+    EXPECT_TRUE(tcp_->in_use(index)) << "at 3 s: restarted at 1.5 s";
+    advance(500ms);
+    EXPECT_FALSE(tcp_->in_use(index)) << "free at 3.5 s";
+}
+
+TEST_P(TcpTimeWait, ASynWithRstIsDroppedInSilence) {
+    configure_tcp({.time_wait = 2s});
+    auto* c = wait(peer_);  // the peer offered no timestamps: past PAWS, the sequence number alone decides
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(tcp_->listening(aloe::testing::tcp_listen_port)) << "the SYN below finds a listener";
+    // At 1.5 s, a SYN above RCV.NXT that also carries RST: no SYN that carries RST opens a connection, and as a RST
+    // that is not at RCV.NXT it is dropped in silence and restarts nothing.
+    advance(1500ms);
+    receive(peer_.segment({TcpFlag::Syn, TcpFlag::Rst}, {}, peer_.snd_nxt() + 1U, TcpSequence{}, true));
+    EXPECT_TRUE(collect().empty()) << "nothing sent";
+    EXPECT_EQ(c->state(), State::TimeWait);
+    EXPECT_EQ(counters().time_wait_reopened, 0U);
+    EXPECT_EQ(counters().time_wait_reset, 0U);
+    EXPECT_EQ(counters().dropped_time_wait, 1U);
+    EXPECT_EQ(counters().resets_sent, 0U);
+    advance(500ms);
+    EXPECT_EQ(c->state(), State::Closed) << "at 2 s: the wait was not restarted";
+}
+
 // A SYN that opens a new connection on the four-tuple (RFC 6191).
 
 TEST_P(TcpTimeWait, ASynWithANewerTimestampOpensAnew) {
@@ -654,6 +709,48 @@ TEST_P(TcpTimeWait, ARefusedOpenEndsTheWaitAllTheSame) {
     EXPECT_EQ(tcp_->table_size(), 0U);
     EXPECT_EQ(tcp_->slots_in_use(), 1U) << "the owner's until release";
     EXPECT_EQ(wheel_.pending(), 0U);
+}
+
+TEST_P(TcpTimeWait, AnOpenRefusedForThePeersMssEndsTheWaitAllTheSame) {
+    // A SYN that ends the wait, above RCV.NXT, whose MSS, 40, is below `min_peer_mss`, 48: the open refuses it with RFC
+    // 793's reset, and the wait is over all the same, owned or released.
+    std::uint16_t port    = aloe::testing::tcp_peer_port;
+    std::uint64_t refused = 0;
+    for (const bool released : {false, true}) {
+        SCOPED_TRACE(released ? "a released wait" : "an owned wait");
+        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        auto* c = wait(peer);
+        ASSERT_NE(c, nullptr);
+        ASSERT_TRUE(poll().has_value()) << "PeerClosed and Closed";
+        const std::uint32_t index = c->index();
+        if (released) {
+            c->release();
+        }
+        TcpPeer fresh{aloe::testing::peer_spec(port), peer.snd_nxt() + 1U};
+        fresh.spec().mss = 40;
+        receive(fresh.syn());
+        ++refused;
+        const auto frames = collect();
+        ASSERT_EQ(frames.size(), 1U) << "the RST, and no SYN-ACK";
+        EXPECT_EQ(frames[0].tcp->flags, (TcpFlags{TcpFlag::Rst, TcpFlag::Ack}));
+        EXPECT_EQ(frames[0].tcp->acknowledgement, fresh.snd_nxt()) << "the SYN acknowledged";
+        EXPECT_EQ(counters().handshakes_refused_mss, refused);
+        EXPECT_EQ(counters().time_wait_reopened, refused);
+        EXPECT_EQ(counters().dropped_time_wait, 0U);
+        EXPECT_FALSE(poll().has_value()) << "no second event";
+        EXPECT_EQ(tcp_->table_size(), 0U);
+        if (released) {
+            EXPECT_FALSE(tcp_->in_use(index)) << "the released wait's slot is free";
+            EXPECT_EQ(tcp_->released_in_time_wait(), 0U);
+        } else {
+            EXPECT_EQ(c->state(), State::Closed) << "the wait is over all the same";
+            EXPECT_TRUE(c->owned());
+            c->release();
+            EXPECT_TRUE(collect().empty()) << "no RST: the old connection was Closed";
+        }
+        EXPECT_EQ(tcp_->slots_in_use(), 0U);
+        EXPECT_EQ(wheel_.pending(), 0U);
+    }
 }
 
 // The end of the wait.

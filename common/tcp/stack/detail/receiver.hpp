@@ -544,13 +544,14 @@ namespace aloe::tcp::detail {
             // connection's initial sequence number is the old SND.NXT + 65535 + 2 (`IsnGenerator::after`), above every
             // number the old one used, as Linux's `tcp_timewait_state_process` sets `tw_isn`, where RFC 1122 asks only
             // that it be larger. Its timestamp offset is the flow's, so its timestamps go on from the old connection's
-            // (`Lifecycle::open`). Should the open then refuse the SYN, for the table, the route or the peer's MSS, the
-            // wait is over all the same, as Linux's `tcp_v4_rcv` destroys the timewait sock before the listener sees
-            // the SYN. Where this departs from RFC 1122 4.2.2.13, rule 2, it follows Linux: should the SYN prove an old
-            // duplicate, the connection does not return to TIME-WAIT (Linux's own RED-PEN note: "we violate main RFC
-            // requirement ... It is not good, but not fatal yet"). And where this departs from RFC 6191, it follows
-            // Linux too: on a connection that did not use timestamps the sequence number alone decides, where RFC 6191
-            // honours any SYN whose new connection would use them.
+            // (`Lifecycle::open`). Should the open then refuse the SYN, for want of a route, for the peer's MSS, or for
+            // want of a node of the retransmission queue (`dropped_no_node`) or of a slot, the wait is over all the
+            // same, as Linux's `tcp_v4_rcv` destroys the timewait sock before the listener sees the SYN. Where this
+            // departs from RFC 1122 4.2.2.13, rule 2, it follows Linux: should the SYN prove an old duplicate, the
+            // connection does not return to TIME-WAIT (Linux's own RED-PEN note: "we violate main RFC requirement ...
+            // It is not good, but not fatal yet"). And where this departs from RFC 6191, it follows Linux too: on a
+            // connection that did not use timestamps the sequence number alone decides, where RFC 6191 honours any SYN
+            // whose new connection would use them.
             const bool opening = header.flags.has(wire::TcpFlag::Syn) && !header.flags.has(wire::TcpFlag::Ack) && !rst;
             if (opening && !paws &&
                 (header.sequence.after(block.receive.next()) || block.timestamps.newer_than_recent(segment.ts_value)) &&

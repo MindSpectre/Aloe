@@ -2,7 +2,9 @@
 // no FIN, since what the peer sent was thrown away (RFC 2525 2.17, RFC 1122 4.2.2.13). The five bytes are
 // acknowledged at the flush; the peer offers no window scaling, so the field is the budget of 65535 less the five
 // unread. The RST is abort's, RST and ACK at SND.NXT with the window and the timestamps an ordinary segment carries.
-// Linux's (`tcp_send_active_reset`) carries no option, and Linux would delay the ACK of the data.
+// Linux's carries the timestamps too: `tcp_send_active_reset` sends it through `tcp_transmit_skb`, whose
+// `tcp_established_options` adds them on a connection that uses them, whatever the function's comment "No TCP options
+// attached" says. Linux would delay the ACK of the data.
 0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
 +0 bind(3, ..., ...) = 0
 +0 listen(3, 1) = 0
