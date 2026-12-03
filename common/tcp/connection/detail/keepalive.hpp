@@ -9,7 +9,7 @@ namespace aloe::tcp::detail {
 
     /**
      * @brief Keepalive's state for one connection (RFC 1122 4.2.3.6; Linux's `tcp_keepalive_timer`): when a segment was
-     * last heard, when a probe last left, and how many went unanswered.
+     * last heard, when the last probe went, and how many went unanswered.
      *
      * The stamp is that of the last segment that passed the ACK's checks, which is Linux's pair of stamps in one: the
      * last data segment (`lrcvtime`) and the last accepted ACK (`rcv_tstamp`), whose later one `keepalive_time_elapsed`
@@ -20,7 +20,8 @@ namespace aloe::tcp::detail {
      */
     class Keepalive {
     public:
-        /// How long a probe the device refused waits before it is tried again: Linux's TCP_RESOURCE_PROBE_INTERVAL.
+        /// How long a probe the pool or the device refused waits before it is tried again, when the interval is not
+        /// shorter: Linux's TCP_RESOURCE_PROBE_INTERVAL.
         static constexpr core::Duration refused_retry = std::chrono::milliseconds{500};
 
         /// What an expiry of the timer calls for.
@@ -79,8 +80,9 @@ namespace aloe::tcp::detail {
             return {.step = Step::Probe, .after = interval};
         }
 
-        /// The probe `expire` asked for left. The count saturates: under a user timeout the limit does not stop the
-        /// probes, and a count that wrapped to zero would read as no probe out. Where this departs from Linux, whose
+        /// The probe `expire` asked for went: it left, or it found no next hop, and either way it is unanswered until
+        /// a segment is heard. The count saturates: under a user timeout the limit does not stop the probes, and a
+        /// count that wrapped to zero would read as no probe out. Where this departs from Linux, whose
         /// `__u8 icsk_probes_out` `tcp_keepalive_timer` increments with no bound, so that it wraps after 255.
         void probed(const core::TimePoint now) noexcept {
             probed_ = now;
@@ -96,8 +98,8 @@ namespace aloe::tcp::detail {
 
     private:
         core::TimePoint heard_{};   ///< The last segment that passed the ACK's checks.
-        core::TimePoint probed_{};  ///< The last probe that left; at the start, the handshake's stamp.
-        std::uint8_t out_ = 0;      ///< Probes unanswered, as of the last expiry and the probes sent since.
+        core::TimePoint probed_{};  ///< The last probe that went; at the start, the handshake's stamp.
+        std::uint8_t out_ = 0;      ///< Probes unanswered, as of the last expiry and the probes that went since.
     };
 
 }  // namespace aloe::tcp::detail

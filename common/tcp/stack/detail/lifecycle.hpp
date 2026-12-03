@@ -752,17 +752,13 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * Keepalive's timer ran out (RFC 1122 4.2.3.6, as Linux's `tcp_keepalive_timer` does it; the life-cycle design,
-         * "Keepalive"): `Keepalive::expire` says what to do, and every outcome but the end arms the timer again. It
-         * runs on a connection its owner holds, from Established until TimeWait, Closed or `release()`, each of which
-         * stops or replaces it; with our FIN unacknowledged the queue is never empty, so in effect it probes in
-         * Established, CloseWait and FinWait2. A probe is the zero-window probe's segment, counted apart
-         * (`Transmitter::send_keepalive`), then the interval. Where this departs from Linux: a probe that did not
-         * leave, for the pool or the device, is not counted as unanswered and goes again after
-         * `Keepalive::refused_retry`, Linux's TCP_RESOURCE_PROBE_INTERVAL; Linux does that only for a probe its device
-         * refused, and counts one it could not allocate as sent (`tcp_write_wakeup` returning -1, tcp_timer.c:843-851).
-         * The end: abort's RST, the connection counted as timed out, by keepalive, Closed, and `TimedOut` raised, as
-         * Linux sends `tcp_send_active_reset` and reports ETIMEDOUT (`tcp_write_err`).
+         * Keepalive's timer ran out (RFC 1122 4.2.3.6, as Linux's `tcp_keepalive_timer` does it): `Keepalive::expire`
+         * says what to do, and every outcome but the end arms the timer again. It runs on a connection its owner holds,
+         * from Established until TimeWait, Closed or `release()`, each of which stops or replaces it; with our FIN
+         * unacknowledged the queue is never empty, so in effect it probes in Established, CloseWait and FinWait2. A
+         * probe, and the wait after it, is `probe_keepalive`'s. The end: abort's RST, the connection counted as timed
+         * out, by keepalive, Closed, and `TimedOut` raised, as Linux sends `tcp_send_active_reset` and reports
+         * ETIMEDOUT (`tcp_write_err`).
          */
         void keepalive_expired(ControlBlock& block) noexcept {
             assert(block.owned && block.state != State::TimeWait && block.state != State::Closed &&
@@ -779,12 +775,7 @@ namespace aloe::tcp::detail {
                     arm_keepalive(block, expiry.after);
                     return;
                 case Keepalive::Step::Probe:
-                    if (!transmitter_.send_keepalive(block)) {
-                        arm_keepalive(block, Keepalive::refused_retry);
-                        return;
-                    }
-                    block.keepalive.probed(context_.now);
-                    arm_keepalive(block, expiry.after);
+                    probe_keepalive(block, expiry.after);
                     return;
                 case Keepalive::Step::GiveUp:
                     std::ignore = transmitter_.send_reset(block);
@@ -792,6 +783,32 @@ namespace aloe::tcp::detail {
                     ++context_.counters.connections_keepalive_timed_out;
                     set_closed(block);
                     raise(block, stream::Event::TimedOut);
+                    return;
+            }
+        }
+
+        /**
+         * A keepalive probe (`Transmitter::send_keepalive`), and the timer armed by what became of it. One that left,
+         * counted in `keepalive_probes_sent`, and one that found no next hop, which is not, are both unanswered until a
+         * segment is heard (`Keepalive::probed`), and the next expiry is `interval` away. Linux counts both: a probe
+         * handed to an unresolved neighbour is queued there and counted (`tcp_keepalive_timer`, `tcp_write_wakeup`
+         * returning 0), so a next hop that stopped answering ARP ends the connection after `keepalive_probes`, as here.
+         * A probe the pool or the device refused is not counted, and is tried again after the smaller of
+         * `Keepalive::refused_retry`, Linux's TCP_RESOURCE_PROBE_INTERVAL, and `interval`, which Linux's socket option
+         * sets in whole seconds and so never below it. Linux does that only for a refusal by its local queue
+         * (`tcp_write_wakeup` above 0), and counts a probe it could not allocate as sent (`tcp_write_wakeup` returning
+         * -1, tcp_timer.c:843-851); where this departs from Linux, one the pool could not supply is not counted. So
+         * while every probe is refused by the pool or the device, keepalive does not end the connection.
+         */
+        void probe_keepalive(ControlBlock& block, const core::Duration interval) noexcept {
+            switch (transmitter_.send_keepalive(block)) {
+                case KeepaliveProbe::Left:
+                case KeepaliveProbe::Unresolved:
+                    block.keepalive.probed(context_.now);
+                    arm_keepalive(block, interval);
+                    return;
+                case KeepaliveProbe::Refused:
+                    arm_keepalive(block, std::min(Keepalive::refused_retry, interval));
                     return;
             }
         }

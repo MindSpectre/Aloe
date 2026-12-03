@@ -513,6 +513,58 @@ TEST_P(TcpKeepaliveRefusing, ARefusedProbeIsNotCountedAndIsTriedAgain) {
     EXPECT_EQ(counters().keepalive_probes_sent, 3U);
 }
 
+TEST_P(TcpKeepaliveRefusing, ARefusedProbeIsTriedAgainAfterAShorterInterval) {
+    configure_tcp({.keepalive_idle = 2s, .keepalive_interval = 200ms, .keepalive_probes = 3});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(run_until(1900ms).empty());
+    refuse();
+    EXPECT_TRUE(run_until(2100ms).empty()) << "the probe at the idle time is refused";
+    EXPECT_EQ(counters().keepalive_probes_sent, 0U) << "and not counted";
+    EXPECT_EQ(counters().send_refused, 1U) << "it was tried";
+    allow();
+    // Tried again after the interval, 200 ms, which is shorter than 500 ms; then two more at the interval, and the end.
+    const auto sent = run_until(3s);
+    ASSERT_EQ(stamps(sent), (std::vector<std::int64_t>{2200, 2400, 2600, 2800}));
+    expect_probe(sent[0].frame, c->acknowledged(), peer_.snd_nxt());
+    expect_reset(sent[3].frame, c->committed(), peer_.snd_nxt());
+    EXPECT_EQ(counters().keepalive_probes_sent, 3U);
+}
+
+TEST_P(TcpKeepaliveBrick, AProbeThatFindsNoNextHopCountsAsUnanswered) {
+    // The harness's learned entry, confirmed when the fixture seeded it at the epoch, expires at 120 s, and the peer
+    // answers no ARP: from 150 s on every probe finds no next hop and draws only an ARP request. Each counts as an
+    // unanswered probe, as Linux counts one it hands to an unresolved neighbour, so the probes at 150, 151 and 152 s
+    // end the connection at 153 s, where the RST finds no next hop either. None of them left, and none is counted in
+    // `keepalive_probes_sent`.
+    configure_tcp({.keepalive_idle = 150s, .keepalive_interval = 1s, .keepalive_probes = 3});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto has_tcp = [](const Sent& item) { return item.frame.tcp.has_value(); };
+    EXPECT_TRUE(run_until(149900ms).empty()) << "nothing before the idle time";
+    const auto at_idle = run_until(150s);
+    ASSERT_FALSE(at_idle.empty()) << "an ARP request at 150 s";
+    ASSERT_TRUE(at_idle[0].frame.arp.has_value());
+    EXPECT_EQ(at_idle[0].frame.arp->operation, aloe::wire::ArpOperation::Request);
+    EXPECT_EQ(at_idle[0].frame.arp->target_ip, aloe::testing::harness_ip);
+    EXPECT_TRUE(std::ranges::none_of(at_idle, has_tcp)) << "no probe leaves";
+    EXPECT_GT(counters().send_unresolved, 0U);
+    for (const Duration at : {151s, 152s}) {
+        EXPECT_TRUE(std::ranges::none_of(run_until(at), has_tcp)) << "at " << at.count();
+        EXPECT_EQ(c->state(), State::Established) << "at " << at.count();
+        EXPECT_FALSE(poll().has_value()) << "at " << at.count();
+    }
+    EXPECT_TRUE(std::ranges::none_of(run_until(153s), has_tcp)) << "the RST cannot leave";
+    EXPECT_EQ(c->state(), State::Closed) << "three unanswered at 153 s";
+    expect_timed_out(c);
+    EXPECT_EQ(counters().connections_timed_out, 1U);
+    EXPECT_EQ(counters().connections_keepalive_timed_out, 1U);
+    EXPECT_EQ(counters().keepalive_probes_sent, 0U);
+    EXPECT_EQ(wheel_.pending(), 0U);
+    EXPECT_TRUE(std::ranges::none_of(run_until(160s), has_tcp));
+    EXPECT_EQ(c->state(), State::Closed) << "at 160 s";
+}
+
 TEST_P(TcpKeepaliveBrick, TheNextConnectionOnAFreedSlotStartsClean) {
     auto* c = open();
     ASSERT_NE(c, nullptr);

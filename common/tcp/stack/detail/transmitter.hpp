@@ -41,6 +41,13 @@ namespace aloe::tcp::detail {
         Unresolved,    ///< The next hop never answered ARP: the connection ends `Unresolved`.
     };
 
+    /// What became of a keepalive probe (`Transmitter::send_keepalive`), for the Lifecycle to arm the next expiry by.
+    enum class KeepaliveProbe : std::uint8_t {
+        Left,        ///< It left, counted in `keepalive_probes_sent`.
+        Unresolved,  ///< It found no next hop: the brick learns its neighbours and has no MAC for this one.
+        Refused,     ///< The pool had no packet for it, or the device took none.
+    };
+
     /// Which edge a segment with an ACK states.
     enum class Edge : std::uint8_t {
         Offer,    ///< What the window offers now (`ReceiveWindow::offer`).
@@ -548,16 +555,20 @@ namespace aloe::tcp::detail {
         }
 
         /// A keepalive probe (RFC 1122 4.2.3.6): the zero-window probe's segment (`send_probe`), an empty ACK at
-        /// SND.UNA - 1, counted in `keepalive_probes_sent` and not in `zero_window_probes`, as Linux's
-        /// `tcp_keepalive_timer` sends it through `tcp_write_wakeup` with an empty write queue and counts
-        /// LINUX_MIB_TCPKEEPALIVE apart. False, and nothing counted here, when the pool or the device refused it; the
-        /// refusal was counted by the send.
-        [[nodiscard]] bool send_keepalive(ControlBlock& block) noexcept {
-            if (!send_bare_ack(block, Sequence{block.send.una.value - 1}, Edge::Offer, /*pure=*/false)) {
-                return false;
+        /// SND.UNA - 1, as Linux's `tcp_keepalive_timer` sends it through `tcp_write_wakeup` with an empty write queue.
+        /// One that left is counted in `keepalive_probes_sent` and not in `zero_window_probes`, as Linux counts
+        /// LINUX_MIB_TCPKEEPALIVE apart. One that did not leave was counted by the send, in `send_unresolved` when it
+        /// found no next hop and in `send_refused` when the pool or the device refused it, and says which. `NoRoute`
+        /// and `Oversized` cannot come back for an empty segment of a connection already open; either would read as
+        /// a refusal. A brick that does not learn its neighbours never answers `Unresolved`.
+        [[nodiscard]] KeepaliveProbe send_keepalive(ControlBlock& block) noexcept {
+            const std::expected<void, net::SendError> sent =
+                send_bare_ack(block, Sequence{block.send.una.value - 1}, Edge::Offer, /*pure=*/false);
+            if (sent) {
+                ++context_.counters.keepalive_probes_sent;
+                return KeepaliveProbe::Left;
             }
-            ++context_.counters.keepalive_probes_sent;
-            return true;
+            return sent.error() == net::SendError::Unresolved ? KeepaliveProbe::Unresolved : KeepaliveProbe::Refused;
         }
 
         /// RFC 793's reset for a segment with no connection: with ACK, sequence at its acknowledgement;
@@ -1240,19 +1251,22 @@ namespace aloe::tcp::detail {
 
         /// A header-only ACK at `sequence`, stating the edge `edge` names, from a fresh packet: lent to the device and
         /// forgotten, never kept. `pure` for the connection's pure ACK, which carries the SACK option it owes; false
-        /// for a probe, which owes none. A failure is counted.
-        [[nodiscard]] bool
+        /// for a probe, which owes none. A failure is counted, and is IP's error, or `Refused` when the pool had no
+        /// packet.
+        [[nodiscard]] std::expected<void, net::SendError>
         send_bare_ack(ControlBlock& block, const Sequence sequence, const Edge edge, const bool pure) noexcept {
             std::optional<Packet> packet = context_.ip.allocate();
             if (!packet) {
                 ++context_.counters.send_refused;
-                return false;
+                return std::unexpected{net::SendError::Refused};
             }
-            if (!emit(block, *packet, false, sequence, wire::TcpFlags{wire::TcpFlag::Ack}, false, edge, pure)) {
-                return false;  // the packet goes back to the pool
+            if (const std::expected<void, net::SendError> sent =
+                    emit(block, *packet, false, sequence, wire::TcpFlags{wire::TcpFlag::Ack}, false, edge, pure);
+                !sent) {
+                return sent;  // the packet goes back to the pool
             }
             *packet = Packet{};  // the device frees the buffer when it is done
-            return true;
+            return {};
         }
 
         /// A zero-window probe, Linux's `tcp_xmit_probe_skb`: a pure ACK at `snd_una - 1`, which occupies no sequence
