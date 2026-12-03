@@ -553,8 +553,10 @@ TEST_P(TcpLoan, ReleaseWhileDeferredLeavesNoDanglingEntry) {
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "release aborts with a RST; the flush walks the deferred list and finds nothing";
     EXPECT_TRUE(aloe::testing::is_flags(frames[0], {aloe::wire::TcpFlag::Rst, aloe::wire::TcpFlag::Ack}));
-    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    // Slot and flow both gone: the flow left the table at `Closed` and the slot at `release()`, and only
+    // `table_size()` shows a flow that a freed slot left behind.
     EXPECT_EQ(tcp_->slots_in_use(), 0U);
+    EXPECT_EQ(tcp_->table_size(), 0U);
     return_loans();
     EXPECT_EQ(loans_outstanding(), 0U);
 }

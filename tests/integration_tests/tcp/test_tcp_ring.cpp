@@ -182,8 +182,10 @@ TEST_F(TcpRing, ScriptedPeerConnectsSendsAndCloses) {
     EXPECT_EQ(c.state(), aloe::tcp::State::Closed);
     c.release();
     EXPECT_EQ(wheel_.pending(), 0U);
-    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    // Slot and flow both gone: the flow left the table at `Closed` and the slot at `release()`, and only
+    // `table_size()` shows a flow that a freed slot left behind.
     EXPECT_EQ(tcp_.slots_in_use(), 0U);
+    EXPECT_EQ(tcp_.table_size(), 0U);
     EXPECT_EQ(tcp_.nodes_available(), tcp_.config().receive_pool) << "every mbuf went back";
     EXPECT_EQ(ip_.counters().dropped_martian, 0U);
     EXPECT_EQ(tcp_.counters().dropped_bad_checksum, 0U);
@@ -254,8 +256,10 @@ TEST_F(TcpRing, ScriptedPeerNegotiatesSackAndWindowScaling) {
     EXPECT_EQ(c.state(), aloe::tcp::State::Closed);
     c.release();
     EXPECT_EQ(wheel_.pending(), 0U);
-    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    // Slot and flow both gone: the flow left the table at `Closed` and the slot at `release()`, and only
+    // `table_size()` shows a flow that a freed slot left behind.
     EXPECT_EQ(tcp_.slots_in_use(), 0U);
+    EXPECT_EQ(tcp_.table_size(), 0U);
     EXPECT_EQ(tcp_.nodes_available(), tcp_.config().receive_pool) << "every mbuf went back";
     EXPECT_EQ(tcp_.counters().dropped_paws + tcp_.counters().dropped_bad_checksum, 0U);
     EXPECT_EQ(tcp_.counters().connections_closed, 1U);

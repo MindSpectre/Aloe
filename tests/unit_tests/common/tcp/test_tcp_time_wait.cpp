@@ -862,6 +862,35 @@ TEST_P(TcpTimeWait, AFullTableTakesTheOldestReleasedWait) {
     EXPECT_EQ(counters().dropped_table_full, 0U);
 }
 
+TEST_P(TcpTimeWait, ARestartedWaitKeepsItsPlaceInTheTakeOrder) {
+    // A restart re-arms the wait's timer and leaves the connection where it is in the list a full table takes from, so
+    // a peer that keeps restarting its wait cannot keep the slot from being taken.
+    configure_tcp({.connections = 2});
+    TcpPeer a{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1), TcpSequence{5000U}};
+    TcpPeer b{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 2), TcpSequence{6000U}};
+    auto* first = wait(a);
+    ASSERT_NE(first, nullptr);
+    const std::uint32_t slot_a = first->index();
+    first->release();
+    auto* second = wait(b);
+    ASSERT_NE(second, nullptr);
+    const std::uint32_t slot_b = second->index();
+    second->release();
+    ASSERT_EQ(tcp_->released_in_time_wait(), 2U);
+    receive(fin_again(a));
+    ASSERT_EQ(collect().size(), 1U) << "the ACK of A's FIN again, which restarted A's wait";
+    ASSERT_EQ(counters().dropped_time_wait, 1U);
+
+    TcpPeer third{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 3), TcpSequence{7000U}};
+    auto* c = open_passive(third);
+    ASSERT_NE(c, nullptr);
+    EXPECT_EQ(c->index(), slot_a) << "A was handed to the stack first, and its restart did not move it";
+    EXPECT_EQ(counters().time_wait_taken, 1U);
+    EXPECT_EQ(tcp_->released_in_time_wait(), 1U);
+    EXPECT_EQ(tcp_->connection(slot_b).state(), State::TimeWait) << "B still waits";
+    EXPECT_TRUE(tcp_->in_use(slot_b));
+}
+
 TEST_P(TcpTimeWait, ConnectTakesAReleasedWaitToo) {
     configure_tcp({.connections = 1});
     auto* c = wait(peer_);

@@ -2,6 +2,7 @@
 #include <aloe/core>
 #include <aloe/fabric>
 #include <aloe/frames>
+#include <aloe/net>
 #include <aloe/stream>
 #include <aloe/tcp>
 #include <aloe/wire>
@@ -112,12 +113,31 @@ namespace {
 
     using TcpReleaseRefusing = aloe::testing::TcpRefusingFixture;
 
+    /// The brick over an ARP cache whose entries are stale after 50 ms and gone after 100 ms, with a peer that answers
+    /// no ARP: a connection idle for longer finds no next hop for its FIN. Three polls bound the wait for one.
+    class TcpReleaseNextHopGone : public aloe::testing::TcpFixture {
+    protected:
+        TcpReleaseNextHopGone()
+            : aloe::testing::TcpFixture{aloe::testing::stack_config(), arp_expiring()} {
+            configure_tcp({.unresolved_polls = 3});
+        }
+
+    private:
+        [[nodiscard]] static aloe::net::LearnedNeighboursConfig arp_expiring() {
+            return {.reachable = 50ms, .expire = 100ms};
+        }
+    };
+
     INSTANTIATE_TEST_SUITE_P(Offloads,
                              TcpRelease,
                              ::testing::Values(EmulatedOffloads::None, EmulatedOffloads::Checksums),
                              aloe::testing::offloads_name);
     INSTANTIATE_TEST_SUITE_P(Offloads,
                              TcpReleaseRefusing,
+                             ::testing::Values(EmulatedOffloads::None, EmulatedOffloads::Checksums),
+                             aloe::testing::offloads_name);
+    INSTANTIATE_TEST_SUITE_P(Offloads,
+                             TcpReleaseNextHopGone,
                              ::testing::Values(EmulatedOffloads::None, EmulatedOffloads::Checksums),
                              aloe::testing::offloads_name);
 
@@ -596,6 +616,44 @@ TEST_P(TcpRelease, TheUserTimeoutFreesIt) {
     EXPECT_EQ(tcp_->counters().released_timed_out, 1U);
     EXPECT_EQ(tcp_->counters().connections_timed_out, 0U);
     EXPECT_EQ(tcp_->counters().connections_user_timed_out, 0U);
+}
+
+TEST_P(TcpReleaseNextHopGone, AFinThatFindsNoNextHopEndsItWhenThePollsRunOut) {
+    // The ordinary close of an idle connection over the learning brick, once the neighbour's entry has expired: the FIN
+    // finds no next hop at `close()` and waits for ARP on the poll, every `unresolved_retry`, 10 ms. The release in
+    // FinWait1 hands it to the stack, and the third poll that finds no next hop gives it up: freed in silence, counted
+    // in `released_timed_out`, as a released connection whose peer stopped answering.
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    advance(200ms);  // idle past the entry's expiry at 100 ms; nothing is armed
+    ASSERT_TRUE(collect().empty());
+    c->close();
+    const auto at_close = collect();
+    ASSERT_EQ(at_close.size(), 1U);
+    EXPECT_TRUE(at_close[0].arp.has_value()) << "an ARP request, and no FIN";
+    ASSERT_EQ(c->state(), State::FinWait1);
+    const std::uint32_t index = c->index();
+    c->release();
+    EXPECT_EQ(tcp_->counters().connections_released, 1U);
+    for (std::int64_t poll_count = 1; poll_count < 3; ++poll_count) {
+        advance(10ms);
+        const auto frames = collect();
+        EXPECT_TRUE(std::ranges::none_of(frames, [](const ParsedFrame& frame) { return frame.tcp.has_value(); }))
+            << "no FIN at poll " << poll_count;
+        EXPECT_TRUE(tcp_->in_use(index)) << "held after poll " << poll_count;
+    }
+    advance(10ms);
+    EXPECT_TRUE(std::ranges::none_of(collect(), [](const ParsedFrame& frame) { return frame.tcp.has_value(); }))
+        << "nothing sent at the end";
+    EXPECT_FALSE(tcp_->in_use(index)) << "freed at the third poll";
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+    EXPECT_EQ(tcp_->table_size(), 0U);
+    EXPECT_EQ(tcp_->counters().released_timed_out, 1U);
+    EXPECT_EQ(tcp_->counters().connections_unresolved, 0U) << "counted for an owned connection only";
+    EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+    EXPECT_EQ(tcp_->pending_events(), 0U);
+    EXPECT_FALSE(poll().has_value()) << "no event";
+    EXPECT_EQ(wheel_.pending(), 0U) << "nothing left armed";
 }
 
 TEST_P(TcpRelease, AReleasedFinWait2IsFreedByItsTimer) {

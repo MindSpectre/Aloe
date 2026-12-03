@@ -485,11 +485,16 @@ TEST_P(TcpKeepaliveBrick, SegmentsEveryTickForAnHourProbeNothing) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(wheel_.pending(), 1U) << "keepalive's timer, armed at Established";
+    const std::size_t fired = timers_fired_;
     for (int second = 1; second <= 3600; ++second) {
         advance(1s);
         receive(peer_.ack());
         ASSERT_EQ(wheel_.pending(), 1U) << "at " << second << " s: one timer, keepalive's, and no other";
     }
+    // The timer is not pushed out by the segments: it fires, and each expiry waits the rest of the idle time. The
+    // wheel fires before each second's segment, so the expiry at 10 s finds the segment heard at 9 s and waits 9 s
+    // more, and so on: an expiry every 9 s from 10 s, 399 in the hour. A timer re-armed per segment would fire none.
+    EXPECT_EQ(timers_fired_ - fired, 399U);
     EXPECT_TRUE(collect().empty());
     EXPECT_EQ(counters().keepalive_probes_sent, 0U);
     EXPECT_EQ(c->state(), State::Established);

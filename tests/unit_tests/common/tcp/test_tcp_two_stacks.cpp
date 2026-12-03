@@ -475,8 +475,10 @@ TEST_P(TcpTwoStacks, EchoAcrossMssAndClose) {
     EXPECT_EQ(sc.dropped_bad_checksum + cc.dropped_bad_checksum, 0U);
     EXPECT_EQ(sc.dropped_out_of_window + cc.dropped_out_of_window, 0U);
     EXPECT_EQ(sc.dropped_no_slot + sc.dropped_no_node, 0U);
-    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    // Slot and flow both gone: the flow left the table at `Closed` and the slot at `release()`, and only
+    // `table_size()` shows a flow that a freed slot left behind.
     EXPECT_EQ(server_.tcp.slots_in_use(), 0U);
+    EXPECT_EQ(server_.tcp.table_size(), 0U);
     EXPECT_EQ(server_.wheel.pending(), 0U);
     // The life-cycle design: "A connection enters it when the close that this side began is complete": the client
     // closed first, so its connection, released at Closed, waits in TimeWait, and the server, which closed second, has
