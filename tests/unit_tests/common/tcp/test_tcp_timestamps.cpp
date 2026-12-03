@@ -230,3 +230,23 @@ TEST(TcpTimestampsTimeWait, ARstIsExemptOnlyOnceTsRecentIsSixtySecondsOld) {
     off.answer(500, set);
     EXPECT_FALSE(off.rejects_in_time_wait(400, false, set)) << "a connection without the option rejects nothing";
 }
+
+// RFC 6191's test of a SYN in TIME_WAIT, as Linux's `tcp_timewait_state_process` makes it: a stamp strictly newer than
+// TS.Recent, in the option's signed arithmetic, on a connection that used the option.
+TEST(TcpTimestampsTimeWait, ASynStampIsNewerOnlyAboveTsRecent) {
+    aloe::tcp::detail::Timestamps stamps;
+    stamps.offer(true, 0);
+    const aloe::core::TimePoint set = aloe::core::TimePoint{} + 1s;
+    stamps.answer(500, set);  // TS.Recent 500
+    EXPECT_TRUE(stamps.newer_than_recent(501));
+    EXPECT_FALSE(stamps.newer_than_recent(500)) << "TS.Recent itself is not newer";
+    EXPECT_FALSE(stamps.newer_than_recent(499));
+    EXPECT_TRUE(stamps.newer_than_recent(500U + 0x7FFFFFFFU)) << "ahead by less than half the space";
+    EXPECT_FALSE(stamps.newer_than_recent(500U + 0x80000001U)) << "further ahead reads as behind";
+    EXPECT_FALSE(stamps.newer_than_recent(std::nullopt)) << "a SYN without the option";
+
+    aloe::tcp::detail::Timestamps off;
+    off.offer(true, 0);
+    off.answer(std::nullopt, set);  // the peer's SYN carried no option: the connection runs without it
+    EXPECT_FALSE(off.newer_than_recent(1000)) << "a connection without the option has no TS.Recent to compare with";
+}

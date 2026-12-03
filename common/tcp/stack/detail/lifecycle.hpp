@@ -131,10 +131,13 @@ namespace aloe::tcp::detail {
             return &block;
         }
 
-        /// A slot for a SYN a listener took: bound, SynReceived, not owned, opened; null when the table is full and no
-        /// released wait gives way.
-        [[nodiscard]] ControlBlock*
-        accept_slot(const Endpoint local, const Endpoint remote, const std::uint32_t base_hash) noexcept {
+        /// A slot for a SYN a listener took: bound, SynReceived, not owned, opened, with `isn` as its initial sequence
+        /// number when one is given (`IsnGenerator::after`, for a SYN that ended a wait on the four-tuple) and the
+        /// flow's otherwise; null when the table is full and no released wait gives way.
+        [[nodiscard]] ControlBlock* accept_slot(const Endpoint local,
+                                                const Endpoint remote,
+                                                const std::uint32_t base_hash,
+                                                const std::optional<Sequence> isn = std::nullopt) noexcept {
             const std::optional<std::uint32_t> slot = take_slot();
             if (!slot) {
                 return nullptr;
@@ -144,7 +147,7 @@ namespace aloe::tcp::detail {
             bind_flow(block, local, remote, base_hash);
             block.state = State::SynReceived;
             block.owned = false;
-            open(block);
+            open(block, isn);
             return &block;
         }
 
@@ -701,11 +704,12 @@ namespace aloe::tcp::detail {
             block.indexed = true;
         }
 
-        /// Numbers the connection's SYN from its flow's ISN at the context's stamp and starts its sender from scratch:
-        /// RFC 6582's `recover` just below the ISN, no round-trip sample, the initial RTO and no retry; makes the
-        /// timestamps and SACK-permitted offers, the timestamps with the flow's offset. The caller bound the endpoints.
-        void open(ControlBlock& block) noexcept {
-            const IsnGenerator::Numbers numbers = isn_.numbers(block.local, block.remote, context_.now);
+        /// Numbers the connection's SYN from its flow's ISN at the context's stamp, or from `isn` when one is given,
+        /// and starts its sender from scratch: RFC 6582's `recover` just below the ISN, no round-trip sample, the
+        /// initial RTO and no retry; makes the timestamps and SACK-permitted offers, the timestamps with the flow's
+        /// offset in either case. The caller bound the endpoints.
+        void open(ControlBlock& block, const std::optional<Sequence> isn = std::nullopt) noexcept {
+            const IsnGenerator::Numbers numbers = isn_.numbers(block.local, block.remote, context_.now, isn);
             block.send.open(numbers.isn);
             block.recovery.open(block.send.iss);
             block.rtt.reset(context_.config.rto_initial);

@@ -16,6 +16,7 @@
 #include <detail/ack_policy.hpp>
 #include <detail/ack_processor.hpp>
 #include <detail/control_block.hpp>
+#include <detail/isn_generator.hpp>
 #include <detail/lifecycle.hpp>
 #include <detail/reassembly_queue.hpp>
 #include <detail/receive_window.hpp>
@@ -237,8 +238,11 @@ namespace aloe::tcp::detail {
         }
 
         /// A SYN to a listener. The checks that refuse it come first, before the retransmission-queue node and the slot
-        /// are looked at, so a refused SYN takes neither.
-        void passive_open(Datagram& datagram, const Segment& segment) noexcept {
+        /// are looked at, so a refused SYN takes neither. `isn` is the initial sequence number of a connection that
+        /// takes the four-tuple from one in TimeWait (`receive_time_wait`); without it the flow's is used.
+        void passive_open(Datagram& datagram,
+                          const Segment& segment,
+                          const std::optional<Sequence> isn = std::nullopt) noexcept {
             // The route question first: a SYN whose source has no next hop is answered with nothing, since no SYN-ACK
             // and no RST could reach it, and takes no slot that would wait out the retry schedule.
             if (!context_.ip.next_hop(datagram.source)) {
@@ -261,7 +265,8 @@ namespace aloe::tcp::detail {
             ControlBlock* opened = lifecycle_.accept_slot(
                 Endpoint{.address = context_.ip.address(), .port = segment.header.destination_port},
                 Endpoint{.address = datagram.source, .port = segment.header.source_port},
-                segment.base_hash);
+                segment.base_hash,
+                isn);
             if (opened == nullptr) {
                 ++context_.counters.dropped_table_full;
                 return;
@@ -498,15 +503,14 @@ namespace aloe::tcp::detail {
 
         /**
          * A segment for a connection in TimeWait, step by step as Linux's `tcp_timewait_state_process`
-         * (tcp_minisocks.c:118-289) takes it (the life-cycle design, "TIME_WAIT"), with none of the first checks of a
-         * synchronized connection: the acknowledgement number is never read and no challenge ACK is sent. Every segment
-         * is counted in `dropped_time_wait`, since none is taken. The design's step 2, a newer SYN that opens a new
-         * connection on the four-tuple, is not here: every SYN is step 4's.
+         * (tcp_minisocks.c:118-289) and its caller `tcp_v4_rcv` (tcp_ipv4.c:2313-2348) take it (the life-cycle design,
+         * "TIME_WAIT"), with none of the first checks of a synchronized connection: the acknowledgement number is never
+         * read and no challenge ACK is sent. Every segment is counted in `dropped_time_wait` but the SYN that step 2
+         * takes, which ends the wait and opens a new connection on the four-tuple.
          */
-        void receive_time_wait(ControlBlock& block, Datagram& /*datagram*/, const Segment& segment) noexcept {
+        void receive_time_wait(ControlBlock& block, Datagram& datagram, const Segment& segment) noexcept {
             const wire::TcpHeader& header = segment.header;
             const bool rst                = header.flags.has(wire::TcpFlag::Rst);
-            ++context_.counters.dropped_time_wait;
 
             // 0. PAWS, when the connection uses timestamps, as the wait applies it: a RST is held to it too, unless
             // TS.Recent is at least 60 s old, where RFC 7323 5.2 exempts every RST and Linux's `tcp_paws_reject` does
@@ -519,6 +523,7 @@ namespace aloe::tcp::detail {
             // from RFC 9293, which restarts it only for a FIN that comes again, it follows Linux, which restarts it for
             // an empty segment at RCV.NXT too.
             if (!paws && header.sequence == block.receive.next() && (segment.length() == 0 || rst)) {
+                ++context_.counters.dropped_time_wait;
                 if (rst) {
                     lifecycle_.end_wait(block, WaitEnd::Reset);  // the block is not read again
                     return;
@@ -528,19 +533,50 @@ namespace aloe::tcp::detail {
                 return;
             }
 
+            // 2. A SYN without RST or ACK, past PAWS, that is provably newer than the old connection, to a port with a
+            // listener: RFC 6191, by RFC 1122 4.2.2.13's rule that a SYN may reopen a connection in TIME-WAIT when its
+            // sequence number is above the old one's, extended to timestamps. Its sequence number is above RCV.NXT,
+            // or, on a connection that used timestamps, its stamp is strictly newer than TS.Recent. The wait ends,
+            // counted in `time_wait_reopened`, and the SYN is taken as any SYN to that listener is, but that the new
+            // connection's initial sequence number is the old SND.NXT + 65535 + 2 (`IsnGenerator::after`), above every
+            // number the old one used, as Linux's `tcp_timewait_state_process` sets `tw_isn`, where RFC 1122 asks only
+            // that it be larger. Its timestamp offset is the flow's, so its timestamps go on from the old connection's
+            // (`Lifecycle::open`). Should the open then refuse the SYN, for the table, the route or the peer's MSS, the
+            // wait is over all the same, as Linux's `tcp_v4_rcv` destroys the timewait sock before the listener sees
+            // the SYN. Where this departs from RFC 1122 4.2.2.13, rule 2, it follows Linux: should the SYN prove an old
+            // duplicate, the connection does not return to TIME-WAIT (Linux's own RED-PEN note: "we violate main RFC
+            // requirement ... It is not good, but not fatal yet"). And where this departs from RFC 6191, it follows
+            // Linux too: on a connection that did not use timestamps the sequence number alone decides, where RFC 6191
+            // honours any SYN whose new connection would use them.
+            const bool opening = header.flags.has(wire::TcpFlag::Syn) && !header.flags.has(wire::TcpFlag::Ack) && !rst;
+            if (opening && !paws &&
+                (header.sequence.after(block.receive.next()) || block.timestamps.newer_than_recent(segment.ts_value)) &&
+                lifecycle_.table().listening(header.destination_port)) {
+                // Read before the wait ends: `end_wait` frees a released block, and an owned one is Closed.
+                const Sequence isn = IsnGenerator::after(block.send.nxt);
+                lifecycle_.end_wait(block, WaitEnd::Reopened);  // the block is not read again
+                passive_open(datagram, segment, isn);
+                return;
+            }
+            ++context_.counters.dropped_time_wait;
+
             // 3. Any other RST is dropped in silence: where this departs from RFC 9293 3.10.7.4, which applies RFC
             // 5961's challenge in TIME-WAIT too, it follows Linux, which checks no acknowledgement number there either.
             if (rst) {
                 return;
             }
 
-            // 4. Everything else: a FIN that comes again, data, an ACK out of place, a SYN. It restarts the wait when
-            // it carries an ACK or failed PAWS, as Linux's does, a restart RFC 9293 keeps for the FIN alone; a SYN
-            // without ACK that passed PAWS may be a new connection's with a number below RCV.NXT, so it restarts
-            // nothing. It is answered with <SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>, the edge restated (`answer_refused`):
-            // at once when it occupies sequence space, so a FIN that comes again is acknowledged every time, and
-            // through the limiter when it occupies none or carries a SYN. A SYN is answered so, as Linux answers it,
-            // where RFC 6191 drops in silence one that is not newer.
+            // 4. Everything else: a FIN that comes again, data, an ACK out of place, a SYN that is not newer or that
+            // found no listener. It restarts the wait when it carries an ACK or failed PAWS, as Linux's does, a restart
+            // RFC 9293 keeps for the FIN alone; a SYN without ACK that passed PAWS may be a new connection's with a
+            // number below RCV.NXT, so it restarts nothing, and nor does one that found no listener, which Linux
+            // answers from `tcp_v4_rcv` without the restart. It is answered with <SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>,
+            // the edge restated (`answer_refused`): at once when it occupies sequence space, so a FIN that comes again
+            // is acknowledged every time, and through the limiter when it occupies none or carries a SYN. A SYN is
+            // answered so, as Linux answers it, where RFC 6191 drops in silence one that is not newer. Where this
+            // departs from Linux: a SYN that step 2 would have taken but for the listener goes through the limiter too,
+            // where `tcp_v4_rcv` sends its ACK through `tcp_v4_timewait_ack` with no limit, since
+            // `tcp_timewait_state_process` returned TCP_TW_SYN before its `tcp_timewait_check_oow_rate_limit`.
             if (header.flags.has(wire::TcpFlag::Ack) || paws) {
                 lifecycle_.restart_wait(block);
             }

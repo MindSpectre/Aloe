@@ -95,6 +95,16 @@ namespace aloe::tcp::detail {
         }
 
         /**
+         * Whether a SYN's `value` is strictly newer than TS.Recent, in the option's signed 32-bit arithmetic, on a
+         * connection that uses the option: RFC 6191's test of a SYN in TIME-WAIT, as Linux's
+         * `tcp_timewait_state_process` makes it, `(s32)(tw_ts_recent - rcv_tsval) < 0`. False for a SYN without the
+         * option and on a connection without it, whose TS.Recent was never set.
+         */
+        [[nodiscard]] bool newer_than_recent(const std::optional<std::uint32_t> value) const noexcept {
+            return enabled_ && recent_valid_ && value && static_cast<std::int32_t>(recent_ - *value) < 0;
+        }
+
+        /**
          * RFC 7323's TS.Recent rule, for a segment that passed the sequence check, `arrived` its sequence number before
          * any trim: its value replaces TS.Recent when it is not older, or TS.Recent is past the PAWS window, and the
          * segment starts at or before Last.ACK.sent, so the echo is the value of the segment the last ACK sent
