@@ -124,10 +124,10 @@ namespace {
 }  // namespace
 
 TEST_P(TcpRelease, ReleaseAfterCloseSendsNoReset) {
-    std::uint16_t port = aloe::testing::tcp_peer_port;
+    std::uint16_t peer_port = aloe::testing::tcp_peer_port;
     for (const Stage& stage : closing_stages) {
         SCOPED_TRACE(stage.name);
-        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        TcpPeer peer{aloe::testing::peer_spec(++peer_port), TcpSequence{5000U}};
         Connection* c = closing(peer, stage.state);
         ASSERT_NE(c, nullptr);
         const std::uint32_t index    = c->index();
@@ -145,10 +145,10 @@ TEST_P(TcpRelease, ReleaseAfterCloseSendsNoReset) {
 }
 
 TEST_P(TcpRelease, ReleaseWithUnreadBytesResets) {
-    std::uint16_t port = aloe::testing::tcp_peer_port;
+    std::uint16_t peer_port = aloe::testing::tcp_peer_port;
     for (const Stage& stage : closing_stages) {
         SCOPED_TRACE(stage.name);
-        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        TcpPeer peer{aloe::testing::peer_spec(++peer_port), TcpSequence{5000U}};
         Connection* c = closing(peer, stage.state, 4);
         ASSERT_NE(c, nullptr);
         const TcpSequence next     = c->committed();  // SND.NXT, past our FIN
@@ -250,7 +250,7 @@ TEST_P(TcpRelease, DataForAReleasedConnectionIsReset) {
         State state = State::FinWait1;
         Data data   = Data::Payload;
     };
-    std::uint16_t port          = aloe::testing::tcp_peer_port;
+    std::uint16_t peer_port     = aloe::testing::tcp_peer_port;
     std::uint64_t reset_on_data = 0;
     for (const Case& run : {
              Case{.name = "payload at RCV.NXT in FinWait1",        .state = State::FinWait1, .data = Data::Payload       },
@@ -265,7 +265,7 @@ TEST_P(TcpRelease, DataForAReleasedConnectionIsReset) {
                   .data  = Data::FinAboveRcvNxt                                                                          },
     }) {
         SCOPED_TRACE(run.name);
-        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        TcpPeer peer{aloe::testing::peer_spec(++peer_port), TcpSequence{5000U}};
         Connection* c = closing(peer, run.state);
         ASSERT_NE(c, nullptr);
         c->release();
@@ -297,10 +297,10 @@ TEST_P(TcpRelease, DataForAReleasedConnectionIsReset) {
 TEST_P(TcpRelease, DataAfterThePeersFinIsNotAReset) {
     // In Closing and LastAck the peer's FIN has arrived: payload past it is refused as on an owned connection, counted
     // in `dropped_unexpected` and acknowledged at once, and the close goes on.
-    std::uint16_t port = aloe::testing::tcp_peer_port;
+    std::uint16_t peer_port = aloe::testing::tcp_peer_port;
     for (const State state : {State::Closing, State::LastAck}) {
         SCOPED_TRACE(state == State::Closing ? "Closing" : "LastAck");
-        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        TcpPeer peer{aloe::testing::peer_spec(++peer_port), TcpSequence{5000U}};
         Connection* c = closing(peer, state);
         ASSERT_NE(c, nullptr);
         const std::uint32_t index         = c->index();
@@ -423,10 +423,10 @@ TEST_P(TcpRelease, TheSmallerCapApplies) {
 
 TEST_P(TcpRelease, AnAnsweredClosedWindowDoesNotKeepIt) {
     configure_tcp({.released_retries = 2});
-    std::uint16_t port = aloe::testing::tcp_peer_port;
+    std::uint16_t peer_port = aloe::testing::tcp_peer_port;
     for (const bool released : {true, false}) {
         SCOPED_TRACE(released ? "released" : "owned");
-        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        TcpPeer peer{aloe::testing::peer_spec(++peer_port), TcpSequence{5000U}};
         Connection* c = open_passive(peer);
         ASSERT_NE(c, nullptr);
         const std::uint32_t index = c->index();
@@ -473,10 +473,10 @@ TEST_P(TcpRelease, AnAnsweredClosedWindowDoesNotKeepIt) {
 
 TEST_P(TcpRelease, ResendsIntoAnAnsweredClosedWindowDoNotKeepIt) {
     configure_tcp({.released_retries = 2});
-    std::uint16_t port = aloe::testing::tcp_peer_port;
+    std::uint16_t peer_port = aloe::testing::tcp_peer_port;
     for (const bool released : {true, false}) {
         SCOPED_TRACE(released ? "released" : "owned");
-        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        TcpPeer peer{aloe::testing::peer_spec(++peer_port), TcpSequence{5000U}};
         Connection* c = open_passive(peer);
         ASSERT_NE(c, nullptr);
         const std::uint32_t index = c->index();
@@ -840,7 +840,7 @@ TEST_P(TcpRelease, AnEndInsideASegmentLeavesNothingBehind) {
         State state   = State::LastAck;
         bool reset    = false;  ///< The one frame the end sends: the RST for the data.
     };
-    std::uint16_t port = aloe::testing::tcp_peer_port;
+    std::uint16_t peer_port = aloe::testing::tcp_peer_port;
     for (const Case& run : {
              Case{.name   = "the ACK of our FIN in LastAck",
                   .ending = Ending::LastAckAcknowledged,
@@ -854,7 +854,7 @@ TEST_P(TcpRelease, AnEndInsideASegmentLeavesNothingBehind) {
         SCOPED_TRACE(run.name);
         const std::size_t nodes      = tcp_->nodes_available();
         const std::size_t send_nodes = tcp_->send_nodes_available();
-        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        TcpPeer peer{aloe::testing::peer_spec(++peer_port), TcpSequence{5000U}};
         Connection* c = closing(peer, run.state);
         ASSERT_NE(c, nullptr);
         const TcpSequence committed = c->committed();

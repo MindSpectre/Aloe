@@ -714,11 +714,11 @@ TEST_P(TcpTimeWait, ARefusedOpenEndsTheWaitAllTheSame) {
 TEST_P(TcpTimeWait, AnOpenRefusedForThePeersMssEndsTheWaitAllTheSame) {
     // A SYN that ends the wait, above RCV.NXT, whose MSS, 40, is below `min_peer_mss`, 48: the open refuses it with RFC
     // 793's reset, and the wait is over all the same, owned or released.
-    std::uint16_t port    = aloe::testing::tcp_peer_port;
-    std::uint64_t refused = 0;
+    std::uint16_t peer_port = aloe::testing::tcp_peer_port;
+    std::uint64_t refused   = 0;
     for (const bool released : {false, true}) {
         SCOPED_TRACE(released ? "a released wait" : "an owned wait");
-        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        TcpPeer peer{aloe::testing::peer_spec(++peer_port), TcpSequence{5000U}};
         auto* c = wait(peer);
         ASSERT_NE(c, nullptr);
         ASSERT_TRUE(poll().has_value()) << "PeerClosed and Closed";
@@ -726,7 +726,7 @@ TEST_P(TcpTimeWait, AnOpenRefusedForThePeersMssEndsTheWaitAllTheSame) {
         if (released) {
             c->release();
         }
-        TcpPeer fresh{aloe::testing::peer_spec(port), peer.snd_nxt() + 1U};
+        TcpPeer fresh{aloe::testing::peer_spec(peer_port), peer.snd_nxt() + 1U};
         fresh.spec().mss = 40;
         receive(fresh.syn());
         ++refused;
@@ -902,7 +902,7 @@ TEST_P(TcpTimeWait, AnOwnedWaitIsNeverTaken) {
 TEST_P(TcpTimeWait, ConnectDuringTheWaitTakesTheNextPort) {
     auto* c = open_active(peer_);
     ASSERT_NE(c, nullptr);
-    const std::uint16_t port = c->local().port;
+    const std::uint16_t waiting_port = c->local().port;
     c->close();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
@@ -914,7 +914,7 @@ TEST_P(TcpTimeWait, ConnectDuringTheWaitTakesTheNextPort) {
     const auto again =
         tcp_->connect({.address = aloe::testing::harness_ip, .port = aloe::testing::tcp_peer_port}, now_);
     ASSERT_TRUE(again.has_value());
-    EXPECT_NE((*again)->local().port, port) << "the four-tuple in the wait is skipped";
+    EXPECT_NE((*again)->local().port, waiting_port) << "the four-tuple in the wait is skipped";
     EXPECT_EQ(tcp_->table_size(), 2U);
     EXPECT_EQ(tcp_->released_in_time_wait(), 1U) << "a free slot was there: nothing taken";
 }
@@ -1036,7 +1036,7 @@ TEST_P(TcpTimeWait, TheEndOfAWaitLeavesNothingBehind) {
         std::string_view name{};
         Ending ending = Ending::Expiry;
     };
-    std::uint16_t port = aloe::testing::tcp_peer_port;
+    std::uint16_t peer_port = aloe::testing::tcp_peer_port;
     // The take last: it leaves the table full.
     for (const Case& run : {
              Case{.name = "expiry", .ending = Ending::Expiry},
@@ -1044,7 +1044,7 @@ TEST_P(TcpTimeWait, TheEndOfAWaitLeavesNothingBehind) {
              Case{.name = "a take", .ending = Ending::Take  },
     }) {
         SCOPED_TRACE(run.name);
-        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        TcpPeer peer{aloe::testing::peer_spec(++peer_port), TcpSequence{5000U}};
         auto* c = wait(peer);
         ASSERT_NE(c, nullptr);
         const std::uint32_t index = c->index();
@@ -1063,9 +1063,9 @@ TEST_P(TcpTimeWait, TheEndOfAWaitLeavesNothingBehind) {
             case Ending::Take: {
                 // The other slot to an owned connection, so the table is full; a third peer's open takes the wait's
                 // slot, and its handshake completes, which leaves it no timer.
-                TcpPeer owner{aloe::testing::peer_spec(++port), TcpSequence{6000U}};
+                TcpPeer owner{aloe::testing::peer_spec(++peer_port), TcpSequence{6000U}};
                 ASSERT_NE(open_passive(owner), nullptr);
-                TcpPeer newcomer{aloe::testing::peer_spec(++port), TcpSequence{7000U}};
+                TcpPeer newcomer{aloe::testing::peer_spec(++peer_port), TcpSequence{7000U}};
                 auto* taken = open_passive(newcomer);
                 ASSERT_NE(taken, nullptr);
                 EXPECT_EQ(taken->index(), index);
