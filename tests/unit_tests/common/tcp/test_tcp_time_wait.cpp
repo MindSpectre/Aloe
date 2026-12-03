@@ -307,6 +307,36 @@ TEST_P(TcpTimeWait, AnEmptySegmentOutOfPlaceIsAnsweredThroughTheLimiter) {
     EXPECT_EQ(c->state(), State::TimeWait);
 }
 
+TEST_P(TcpTimeWait, TheWaitStartsWithNoLimiterStamp) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    // A limited answer on the established connection: an empty segment past the offered edge, answered at 0 ms.
+    receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt() + 100000U, peer_.rcv_nxt()));
+    ASSERT_EQ(collect().size(), 1U) << "the limited answer, which stamps the limiter";
+    ASSERT_EQ(counters().acks_rate_limited, 0U);
+    // The close this side began completes at 100 ms, within the 500 ms of that stamp.
+    advance(100ms);
+    c->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer_.ack(fin[0]));
+    receive(peer_.fin());
+    ASSERT_EQ(collect().size(), 1U) << "the ACK of the peer's FIN";
+    ASSERT_EQ(c->state(), State::TimeWait);
+    // At 200 ms, an empty segment out of place in the wait: Linux's `tcp_time_wait` starts the wait with no stamp, so
+    // its first limited answer goes, however recent the connection's last one.
+    advance(100ms);
+    const auto out_of_place = peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt() + 100U, peer_.rcv_nxt());
+    receive(out_of_place);
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "the wait's first limited answer goes";
+    expect_wait_ack(frames[0], c->committed(), peer_.snd_nxt());
+    EXPECT_EQ(counters().acks_rate_limited, 0U);
+    receive(out_of_place);
+    EXPECT_TRUE(collect().empty()) << "the second, right after, is held back";
+    EXPECT_EQ(counters().acks_rate_limited, 1U);
+}
+
 TEST_P(TcpTimeWait, ARstAtRcvNxtEndsTheWait) {
     auto* c = wait(peer_);
     ASSERT_NE(c, nullptr);

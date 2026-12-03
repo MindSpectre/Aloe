@@ -575,12 +575,12 @@ namespace aloe::tcp::detail {
          * The close this side began is complete, in FinWait2 or Closing (the life-cycle design, "TIME_WAIT"), where
          * Linux's `tcp_rcv_state_process` calls `tcp_time_wait(sk, TCP_TIME_WAIT, 0)` (tcp_input.c:4997, 7455): counted
          * in `time_waits`; TimeWait; the protocol over as at Closed (`end_protocol`), but the flow stays in the table
-         * and the block keeps RCV.NXT, SND.NXT, the edge last offered, the timestamps and the limiter's stamp, which
-         * the wait's answers state, and its in-order packets, readable until `release()`; the wait's timer armed for
-         * `time_wait`. An owned connection raises `Closed`, once, here; a released one joins the list of waits, whose
-         * oldest a full table takes. Where this departs from Linux: TimeWait is a state of the connection's own slot,
-         * which its owner reads through `state()`, where Linux's socket reads CLOSE at once and a separate timewait
-         * sock keeps the four-tuple (`tcp_time_wait`, tcp_minisocks.c:333-394).
+         * and the block keeps RCV.NXT, SND.NXT, the edge last offered and the timestamps, which the wait's answers
+         * state, and its in-order packets, readable until `release()`; the limiter starts with no stamp; the wait's
+         * timer armed for `time_wait`. An owned connection raises `Closed`, once, here; a released one joins the list
+         * of waits, whose oldest a full table takes. Where this departs from Linux: TimeWait is a state of the
+         * connection's own slot, which its owner reads through `state()`, where Linux's socket reads CLOSE at once and
+         * a separate timewait sock keeps the four-tuple (`tcp_time_wait`, tcp_minisocks.c:333-394).
          */
         void enter_wait(ControlBlock& block) noexcept {
             assert((block.state == State::FinWait2 || block.state == State::Closing) &&
@@ -588,6 +588,10 @@ namespace aloe::tcp::detail {
             ++context_.counters.time_waits;
             block.state = State::TimeWait;
             end_protocol(block);
+            // The wait starts with no limiter stamp, as Linux's `tcp_time_wait` starts its timewait sock
+            // (`tw_last_oow_ack_time = 0`, tcp_minisocks.c:351): its first limited answer always goes, however recent
+            // the connection's last one.
+            block.answers = {};
             restart_wait(block);
             if (block.owned) {
                 raise(block, stream::Event::Closed);
