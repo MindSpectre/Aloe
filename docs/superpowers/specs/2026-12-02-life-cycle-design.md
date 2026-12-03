@@ -786,6 +786,17 @@ text above disagree, the ruling is what was built:
   the branch point; the benchmark page already said that step 6's later parts gate against `main` at the step's base,
   7dae733, and that rule stands. A run of `main` at this part's branch point, 34132a4, is taken beside it to tell this
   part's share.
+- **A keepalive probe that finds no next hop counts as unanswered.** "Keepalive", step 5, says a probe the device
+  refused is not counted; that stands for the pool and the device, with the retry after the smaller of 500 ms and the
+  interval. Over a learning brick a next hop that stopped answering ARP made every probe unresolved, and keepalive
+  could never end the connection, which is the case it exists for; Linux counts a probe it hands to an unresolved
+  neighbour. One limit is left and is on the TCP page: while every probe is refused by the pool or the device,
+  keepalive does not end the connection. A rule that refusals which outlast one interval count as one unanswered
+  probe would close it; it is not built.
+- **The list of waits is in the order connections were handed to the stack**, not by time spent in `TimeWait`.
+  "TIME_WAIT" says a full table takes the released connection "that has been in `TimeWait` longest"; a connection
+  that entered the wait first and was released later is behind one released earlier. A restart does not move a
+  connection in the list.
 
 ## Left to the builder
 
