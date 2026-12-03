@@ -1152,12 +1152,13 @@ the limiter is read only by the answers to a segment that failed a check. Measur
 against 230 ns at p99. A first rerun's headline runs had given 770 against 720 ns at p99, which neither its breakdown
 runs nor a second rerun reproduced. The benchmark page records both.
 
-The life cycle adds three things to an in-order segment on an established connection: one store of keepalive's stamp
-at the ACK step, into the part beside the timestamps that step already writes, made whether keepalive is on or off; one
-comparison of `owned` after the ACK step, which is false at once for a connection an application holds; and one in the
-function that raises every event. The dispatch by state has as many cases as before, `TimeWait` in the place of
-`Closed`, and no wheel timer is armed or cancelled for keepalive but at `Established` and at its own expiry. An in-order
-ACK and a send add nothing. The benchmark's rerun for these is owed, as its page says.
+The life cycle adds three things to that path. Every segment that passes the ACK step, an in-order data segment and an
+in-order ACK alike, pays two: one store of keepalive's stamp, into the part beside the timestamps that step already
+writes, made whether keepalive is on or off, and one comparison of `owned` after the step, which is false at once for a
+connection an application holds. Each `Readable` and `Acked` pays the third, one comparison of `owned` in the function
+that raises every event. The dispatch by state has as many cases as before, `TimeWait` in the place of `Closed`, and no
+wheel timer is armed or cancelled for keepalive but at `Established` and at its own expiry. A send adds nothing: the
+`Transmitter` reads `owned` only on its timer paths. The benchmark's rerun for these is owed, as its page says.
 
 **A silent peer holds what the caps allow.** A peer that never acknowledges keeps a connection's entries, and
 their packets, until `data_retries` or the user timeout ends the connection. `send_segments` bounds what one
@@ -1429,9 +1430,10 @@ peer's FIN do not count, as in Linux.
 | `SynSent`                                    | any          | The slot is freed, with no RST, as `abort` sends none there.                            |
 
 So a program calls `close()` when it has nothing more to send, reads what it wants, and calls `release()` when it wants
-nothing more. One that releases with bytes still unread, or without having called `close()`, resets the connection,
-which is the truth: something was thrown away (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's `__tcp_close`). Whichever row
-applies, the handle is invalid after `release()`, and no event for the connection is raised or delivered again.
+nothing more. One that releases with bytes still unread while its close is under way, or on a connection still open
+with no `close()`, resets the connection, which is the truth: something was thrown away (RFC 1122 4.2.2.13, RFC 2525
+2.17; Linux's `__tcp_close`). Whichever row applies, the handle is invalid after `release()`, and no event for the
+connection is raised or delivered again.
 
 **The table hashes on its own; placement chooses ports.** The flow table mixes a base hash into its own
 bucket hash. When the card hashes IPv4 TCP tuples the base hash is the card's RSS hash, so a received segment
