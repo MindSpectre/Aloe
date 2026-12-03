@@ -149,6 +149,15 @@ namespace aloe::scenario {
         if (options.time_wait) {
             tcp.time_wait = *options.time_wait;
         }
+        if (options.keepalive_idle) {
+            tcp.keepalive_idle = *options.keepalive_idle;
+        }
+        if (options.keepalive_interval) {
+            tcp.keepalive_interval = *options.keepalive_interval;
+        }
+        if (options.keepalive_probes) {
+            tcp.keepalive_probes = *options.keepalive_probes;
+        }
         if (options.retransmit_defers) {
             tcp.retransmit_defers = *options.retransmit_defers;
         }

@@ -1,0 +1,28 @@
+// Keepalive, on with an idle time of 1000 ms, an interval of 500 ms and two probes. The connection is silent from the
+// handshake's ACK at 0: the first probe goes at +1.0, the second 500 ms after it, and the peer answers the second at
+// once, at 1.5. Unanswered, the expiry at 2.0 would have found two probes out and ended the connection there, as
+// `unanswered-probes-end-it.pkt` shows. Answered, it finds 500 ms of silence and waits the other 500 ms; at 2.5 the
+// answer is not older than the last probe, so the count starts again from zero: a probe at 2.5, one at 3.0, and at
+// 3.5, two unanswered, abort's RST, RST and ACK at SND.NXT, and `read` fails with ETIMEDOUT. Each probe is the
+// zero-window probe's segment, a pure ACK one below SND.UNA, stamped with the clock then. Linux sends the same segments
+// (`tcp_ack` clears the count at the answer, where Aloe compares the stamps at the next expiry), but for the RST, which
+// carries no option there (`tcp_send_active_reset`).
+--tcp_keepalive_idle_ms=1000
+--tcp_keepalive_interval_ms=500
+--tcp_keepalive_probes=2
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>
++0 accept(3, ..., ...) = 4
+
++1.0 > . 0:0(0) ack 1 win 65535 <nop,nop,TS val 1000 ecr 100>
++0.5 > . 0:0(0) ack 1 win 65535 <nop,nop,TS val 1500 ecr 100>
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 1500>
++1.0 > . 0:0(0) ack 1 win 65535 <nop,nop,TS val 2500 ecr 100>
++0.5 > . 0:0(0) ack 1 win 65535 <nop,nop,TS val 3000 ecr 100>
++0.5 > R. 1:1(0) ack 1 win 65535 <nop,nop,TS val 3500 ecr 100>
++0 read(4, ..., 1) = -1 ETIMEDOUT

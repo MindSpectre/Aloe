@@ -1,0 +1,23 @@
+// Keepalive, on with an idle time of 1000 ms, an interval of 500 ms and two probes, and a peer that answers none. The
+// connection is silent from the handshake's ACK at 0: the first probe goes at +1.0, the idle time, and the second at
+// +0.5 after it, the interval; each is the zero-window probe's segment, a pure ACK one below SND.UNA, stamped with the
+// clock then. The next expiry, 500 ms after the second, finds two unanswered, the limit, and gives the connection up:
+// abort's RST, RST and ACK at SND.NXT with the window and the timestamps, and `TimedOut`, which `read` reports as
+// ETIMEDOUT. Linux gives up the same way, at the expiry after the last probe (`tcp_keepalive_timer`), but its RST
+// carries no option (`tcp_send_active_reset`).
+--tcp_keepalive_idle_ms=1000
+--tcp_keepalive_interval_ms=500
+--tcp_keepalive_probes=2
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>
++0 accept(3, ..., ...) = 4
+
++1.0 > . 0:0(0) ack 1 win 65535 <nop,nop,TS val 1000 ecr 100>
++0.5 > . 0:0(0) ack 1 win 65535 <nop,nop,TS val 1500 ecr 100>
++0.5 > R. 1:1(0) ack 1 win 65535 <nop,nop,TS val 2000 ecr 100>
++0 read(4, ..., 1) = -1 ETIMEDOUT
