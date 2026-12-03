@@ -452,6 +452,64 @@ TEST_P(TcpRelease, AnAnsweredClosedWindowDoesNotKeepIt) {
     }
 }
 
+TEST_P(TcpRelease, ResendsIntoAnAnsweredClosedWindowDoNotKeepIt) {
+    configure_tcp({.released_retries = 2});
+    std::uint16_t port = aloe::testing::tcp_peer_port;
+    for (const bool released : {true, false}) {
+        SCOPED_TRACE(released ? "released" : "owned");
+        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        Connection* c = open_passive(peer);
+        ASSERT_NE(c, nullptr);
+        const std::uint32_t index = c->index();
+        ASSERT_EQ(c->send(text("data")), 4U);
+        c->close();
+        ASSERT_EQ(collect().size(), 2U) << "the data and the FIN";
+        peer.set_window(0);
+        receive(peer.ack());  // acknowledges nothing new and closes the window, with the data and the FIN in flight
+        ASSERT_TRUE(collect().empty());
+        ASSERT_FALSE(c->probing()) << "something is in flight: the RTO runs, not the probe";
+        if (released) {
+            c->release();
+        }
+        // The RTO runs out 200 ms, 400 ms and 800 ms apart, at 200 ms, 600 ms and 1.4 s. Each expiry marks the data and
+        // the FIN lost (no SACK: every entry) and resends the head, the data; the peer answers with the window still
+        // zero, and that ACK's resend pass sends the FIN, which the congestion window allows and the peer's window does
+        // not gate. The answers are no third duplicate: each expiry clears the count. A released connection's every
+        // expiry counts towards its cap, answered or not, so the third finds two and ends it with nothing sent; an
+        // owned one counts its expiries at a closed window with the zero-window probes, which every answer clears, so
+        // it resends a third time and stays.
+        for (std::int64_t step = 1; step <= 14; ++step) {
+            advance(100ms);
+            const auto frames = collect();
+            if (step == 2 || step == 6 || (!released && step == 14)) {
+                ASSERT_EQ(frames.size(), 1U) << "the data again at " << step * 100 << " ms";
+                EXPECT_FALSE(frames[0].tcp->flags.has(TcpFlag::Fin));
+                EXPECT_EQ(aloe::frames::tcp_payload(frames[0]).size(), 4U);
+                receive(peer.ack());  // answered, the window still zero
+                const auto fin = collect();
+                ASSERT_EQ(fin.size(), 1U) << "the FIN, by the answer's resend pass";
+                EXPECT_EQ(fin[0].tcp->flags, (TcpFlags{TcpFlag::Fin, TcpFlag::Ack}));
+            } else {
+                EXPECT_TRUE(frames.empty()) << "nothing at " << step * 100 << " ms";
+            }
+            if (step < 14) {
+                EXPECT_TRUE(tcp_->in_use(index)) << "held at " << step * 100 << " ms";
+            }
+        }
+        if (released) {
+            EXPECT_FALSE(tcp_->in_use(index)) << "freed at the third expiry";
+            EXPECT_EQ(tcp_->counters().released_timed_out, 1U);
+        } else {
+            EXPECT_TRUE(tcp_->in_use(index)) << "an owned connection the peer answers is kept";
+            EXPECT_EQ(c->state(), State::FinWait1);
+            EXPECT_EQ(tcp_->counters().connections_timed_out, 0U);
+            for (auto event = poll(); event.has_value(); event = poll()) {
+                EXPECT_FALSE(event->events.timed_out());
+            }
+        }
+    }
+}
+
 TEST_P(TcpRelease, AnAckOfNewDataClearsTheCount) {
     configure_tcp({.released_retries = 2});
     auto* c = open_passive(peer_);
@@ -563,6 +621,30 @@ TEST_P(TcpRelease, ReleaseOfAReleasedConnectionIsRejected) {
     EXPECT_DEBUG_DEATH(c->release(), "release of a connection the stack holds");
     EXPECT_EQ(tcp_->slots_in_use(), 1U);
     EXPECT_TRUE(collect().empty());
+}
+
+TEST_P(TcpRelease, AbortOfAReleasedConnectionIsRejected) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    const std::uint32_t index = c->index();
+    c->release();
+    // A debug build asserts in a forked child; a release build ignores the call, which would otherwise leave the slot
+    // taken, unowned and Closed, with nothing to free it.
+    EXPECT_DEBUG_DEATH(tcp_->connection(index).abort(), "abort of a connection the stack holds");
+    EXPECT_TRUE(tcp_->in_use(index));
+    EXPECT_EQ(tcp_->connection(index).state(), State::FinWait1);
+    EXPECT_TRUE(collect().empty()) << "no RST";
+    receive(peer_.ack(fin[0]));
+    receive(peer_.fin());
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "the ACK of the peer's FIN";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+    EXPECT_FALSE(tcp_->in_use(index)) << "the close completed";
+    EXPECT_EQ(tcp_->counters().connections_closed, 1U);
+    EXPECT_EQ(tcp_->counters().resets_sent, 0U);
 }
 
 TEST_P(TcpRelease, AnEndInsideASegmentLeavesNothingBehind) {

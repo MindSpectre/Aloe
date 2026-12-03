@@ -276,6 +276,12 @@ namespace aloe::tcp::detail {
         }
 
         void abort(ControlBlock& block) noexcept {
+            // A connection the stack holds was released: its handle has been invalid since. A release build ignores
+            // the call, which would otherwise leave the slot taken, unowned and Closed, with nothing to free it.
+            assert((!block.taken || block.owned) && "abort of a connection the stack holds");
+            if (block.taken && !block.owned) {
+                return;
+            }
             if (block.state == State::Closed) {
                 return;
             }
@@ -451,6 +457,12 @@ namespace aloe::tcp::detail {
             block.events = {};
             events_.remove(block);
             block.prepared.reset();
+            // Where this departs from Linux: `__tcp_close` frees only `sk_receive_queue`, the in-order data
+            // (tcp.c:3168-3176), and its orphan keeps its out-of-order queue, and with it its SACK blocks, until it
+            // becomes a timewait sock. Here what is held above a gap goes back too, as the design's "A released
+            // connection" says and as a released connection holds no packet of the receive pool. On the wire: no SACK
+            // block is reported after the release, and with nothing held there is no end of the highest range held,
+            // so a RST there is challenged like any other inside the window.
             return_chain(block);
             block.sack.drop();
             ++context_.counters.connections_released;
