@@ -416,6 +416,28 @@ TEST_P(TcpKeepaliveBrick, ItDoesNotProbeAReleasedConnectionOrAWait) {
     EXPECT_EQ(waiting->state(), State::TimeWait);
 }
 
+TEST_P(TcpKeepaliveBrick, AReleaseBeforeTheAckOfTheFinStopsKeepalive) {
+    // Released in FinWait1, nothing takes the third timer over, as the FIN-WAIT-2 timer and the wait do above: the
+    // release itself stops keepalive's (`hand_over`), and only the FIN's resends follow, at the RTO, doubling.
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    c->close();
+    ASSERT_EQ(collect().size(), 1U) << "the FIN";
+    c->release();
+    ASSERT_EQ(tcp_->connection(index).state(), State::FinWait1);
+    EXPECT_EQ(wheel_.pending(), 1U) << "the RTO's timer alone";
+    const auto sent = run_until(4s);
+    EXPECT_EQ(stamps(sent), (std::vector<std::int64_t>{200, 600, 1400, 3000}));
+    for (const Sent& item : sent) {
+        ASSERT_TRUE(item.frame.tcp.has_value());
+        EXPECT_EQ(item.frame.tcp->flags, (TcpFlags{TcpFlag::Fin, TcpFlag::Ack}));
+        EXPECT_EQ(item.frame.tcp->sequence, tcp_->connection(index).acknowledged()) << "the FIN again, at SND.UNA";
+    }
+    EXPECT_EQ(counters().keepalive_probes_sent, 0U);
+    EXPECT_EQ(wheel_.pending(), 1U);
+}
+
 TEST_P(TcpKeepaliveBrick, ItDoesNotProbeBeforeEstablished) {
     configure_tcp(keepalive_config());
     ASSERT_TRUE(tcp_->listen(aloe::testing::tcp_listen_port).has_value());

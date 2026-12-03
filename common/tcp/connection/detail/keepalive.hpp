@@ -80,7 +80,8 @@ namespace aloe::tcp::detail {
         }
 
         /// The probe `expire` asked for left. The count saturates: under a user timeout the limit does not stop the
-        /// probes, and a count that wrapped to zero would read as no probe out.
+        /// probes, and a count that wrapped to zero would read as no probe out. Where this departs from Linux, whose
+        /// `__u8 icsk_probes_out` `tcp_keepalive_timer` increments with no bound, so that it wraps after 255.
         void probed(const core::TimePoint now) noexcept {
             probed_ = now;
             if (out_ < std::numeric_limits<std::uint8_t>::max()) {
