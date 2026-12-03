@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <aloe/core>
 #include <aloe/fabric>
 #include <aloe/frames>
 #include <aloe/stream>
@@ -21,9 +22,10 @@
 // finishes the close, with no RST; with bytes unread `release()` resets, as Linux's `__tcp_close` does. A released
 // connection raises no event and takes no payload; it ends when its close completes, when data arrives before the
 // peer's FIN (a RST built from the segment; after the FIN data is refused, as on an owned connection), when its resends
-// reach the smaller of `released_retries` and `data_retries` or the user timeout,
-// or when the peer resets it, and every end frees its slot. A fixture's handshake has a round trip of zero, so the RTO
-// is `rto_min`, 200 ms, doubling, and the wheel fires a timer once per advance: time moves in steps of 100 ms.
+// reach the smaller of `released_retries` and `data_retries` or the user timeout, when in FinWait2 the peer's FIN does
+// not come within `max(fin_wait2_timeout, 3.5 RTO)`, or when the peer resets it, and every end frees its slot. A
+// fixture's handshake has a round trip of zero, so the RTO is `rto_min`, 200 ms, doubling, and the wheel fires a timer
+// once per advance: time moves in steps of at most one interval of the schedule under test.
 namespace {
 
     using namespace std::chrono_literals;
@@ -577,6 +579,163 @@ TEST_P(TcpRelease, TheUserTimeoutFreesIt) {
     EXPECT_EQ(tcp_->counters().released_timed_out, 1U);
     EXPECT_EQ(tcp_->counters().connections_timed_out, 0U);
     EXPECT_EQ(tcp_->counters().connections_user_timed_out, 0U);
+}
+
+TEST_P(TcpRelease, AReleasedFinWait2IsFreedByItsTimer) {
+    configure_tcp({.fin_wait2_timeout = 2s});
+    Connection* c = closing(peer_, State::FinWait2);
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    c->release();
+    // The wait runs from the release for max(fin_wait2_timeout, 3.5 RTO): the RTO is 200 ms, so the setting decides.
+    for (std::int64_t step = 1; step <= 3; ++step) {
+        advance(500ms);
+        EXPECT_TRUE(collect().empty()) << "nothing at " << step * 500 << " ms";
+        EXPECT_TRUE(tcp_->in_use(index)) << "held at " << step * 500 << " ms";
+    }
+    advance(500ms);
+    EXPECT_TRUE(collect().empty()) << "nothing sent at the end";
+    EXPECT_FALSE(tcp_->in_use(index)) << "freed at 2 s";
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+    EXPECT_EQ(tcp_->counters().released_fin_wait2_timeouts, 1U);
+    EXPECT_EQ(tcp_->counters().released_timed_out, 0U);
+    EXPECT_EQ(tcp_->counters().connections_closed, 0U);
+    EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+    EXPECT_EQ(tcp_->pending_events(), 0U);
+    EXPECT_FALSE(poll().has_value());
+    EXPECT_EQ(wheel_.pending(), 0U);
+}
+
+TEST_P(TcpRelease, TheTimeRunsFromTheAckOfTheFin) {
+    configure_tcp({.fin_wait2_timeout = 2s});
+    Connection* c = closing(peer_, State::FinWait1);
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    const TcpSequence fin_end = c->committed();
+    const auto& held          = tcp_->connection(index);
+    c->release();
+    // The peer acknowledges our FIN 100 ms after the release, before the RTO's first expiry at 200 ms, so nothing went
+    // again; the ACK's sample of 100 ms leaves the RTO at 212.5 ms, 12.5 ms of srtt over the 200 ms floor, and 3.5
+    // times it is below 2 s: the wait is 2 s from the ACK, to 2.1 s.
+    advance(100ms);
+    receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt(), fin_end));
+    EXPECT_TRUE(collect().empty());
+    ASSERT_EQ(held.state(), State::FinWait2);
+    ASSERT_LT(held.rto() * 7 / 2, 2s) << "the setting decides";
+    for (std::int64_t step = 2; step <= 20; ++step) {
+        advance(100ms);
+        EXPECT_TRUE(collect().empty()) << "nothing at " << step * 100 << " ms";
+        EXPECT_TRUE(tcp_->in_use(index)) << "held at " << step * 100 << " ms";
+    }
+    advance(100ms);
+    EXPECT_TRUE(collect().empty());
+    EXPECT_FALSE(tcp_->in_use(index)) << "freed at 2.1 s";
+    EXPECT_EQ(tcp_->counters().released_fin_wait2_timeouts, 1U);
+}
+
+TEST_P(TcpRelease, APureAckDoesNotExtendIt) {
+    configure_tcp({.fin_wait2_timeout = 2s});
+    Connection* c = closing(peer_, State::FinWait2);
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    c->release();
+    // In FinWait2 nothing the peer sends but its FIN changes the timer: a pure ACK every 500 ms, the last at 1.5 s, and
+    // the wait still ends 2 s after the release.
+    for (std::int64_t step = 1; step <= 3; ++step) {
+        advance(500ms);
+        ASSERT_TRUE(tcp_->in_use(index)) << "held at " << step * 500 << " ms";
+        receive(peer_.ack());
+        EXPECT_TRUE(collect().empty()) << "a pure ACK draws nothing";
+    }
+    advance(500ms);
+    EXPECT_FALSE(tcp_->in_use(index)) << "freed at 2 s all the same";
+    EXPECT_EQ(tcp_->counters().released_fin_wait2_timeouts, 1U);
+    EXPECT_TRUE(collect().empty());
+}
+
+TEST_P(TcpRelease, TheWaitIsAtLeastThreeAndAHalfRtos) {
+    configure_tcp({.fin_wait2_timeout = 100ms});
+    Connection* c = closing(peer_, State::FinWait2);
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    ASSERT_EQ(c->rto(), 200ms) << "rto_min: every sample was zero";
+    c->release();
+    // max(100 ms, 3.5 * 200 ms): 700 ms, as Linux's tcp_fin_time floors tcp_fin_timeout.
+    for (std::int64_t step = 1; step <= 6; ++step) {
+        advance(100ms);
+        EXPECT_TRUE(tcp_->in_use(index)) << "held at " << step * 100 << " ms";
+    }
+    advance(100ms);
+    EXPECT_FALSE(tcp_->in_use(index)) << "freed at 700 ms";
+    EXPECT_EQ(tcp_->counters().released_fin_wait2_timeouts, 1U);
+    EXPECT_TRUE(collect().empty());
+}
+
+TEST_P(TcpRelease, TheLateFinFindsNoConnection) {
+    configure_tcp({.fin_wait2_timeout = 2s});
+    Connection* c = closing(peer_, State::FinWait2);
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    const TcpSequence fin_end = c->committed();
+    c->release();
+    for (int step = 0; step < 4; ++step) {
+        advance(500ms);
+    }
+    ASSERT_FALSE(tcp_->in_use(index)) << "freed at 2 s";
+    ASSERT_TRUE(collect().empty());
+    receive(peer_.fin());  // acknowledges our FIN
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "one RST";
+    expect_reset_from_segment(frames[0], fin_end);
+    EXPECT_EQ(tcp_->counters().dropped_no_connection, 1U);
+    EXPECT_EQ(tcp_->counters().connections_closed, 0U);
+    EXPECT_EQ(tcp_->pending_events(), 0U);
+}
+
+TEST_P(TcpRelease, ThePeersFinBeforeTheTimerCompletesTheClose) {
+    configure_tcp({.fin_wait2_timeout = 2s});
+    Connection* c = closing(peer_, State::FinWait2);
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    c->release();
+    advance(500ms);
+    advance(500ms);
+    ASSERT_TRUE(tcp_->in_use(index));
+    receive(peer_.fin());
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "the ACK of the peer's FIN";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+    EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_EQ(tcp_->counters().connections_closed, 1U);
+    EXPECT_FALSE(tcp_->in_use(index));
+    EXPECT_EQ(wheel_.pending(), 0U) << "the FIN-WAIT-2 timer went with the slot";
+    EXPECT_EQ(tcp_->counters().released_fin_wait2_timeouts, 0U);
+}
+
+TEST_P(TcpRelease, AnOwnedFinWait2HasNoTimer) {
+    Connection* c = closing(peer_, State::FinWait2);
+    ASSERT_NE(c, nullptr);
+    // Linux's held socket in FIN_WAIT2 has no timer (tcp_input.c:7414-7418): only a released connection waits on one.
+    for (int minute = 1; minute <= 60; ++minute) {
+        advance(1min);
+        ASSERT_EQ(wheel_.pending(), 0U) << "nothing armed at minute " << minute;
+    }
+    EXPECT_EQ(c->state(), State::FinWait2);
+    EXPECT_TRUE(c->owned());
+    EXPECT_TRUE(collect().empty());
+    EXPECT_FALSE(poll().has_value());
+}
+
+TEST_P(TcpRelease, TheConfigurationRefusesABadFinWait2Timeout) {
+    EXPECT_THROW(configure_tcp({.fin_wait2_timeout = 0ms}), std::invalid_argument);
+    EXPECT_THROW(configure_tcp({.fin_wait2_timeout = -1s}), std::invalid_argument);
+    EXPECT_THROW(configure_tcp({.fin_wait2_timeout = wheel_.resolution() / 2}), std::invalid_argument);
+    EXPECT_THROW(configure_tcp({.fin_wait2_timeout = aloe::core::Duration::max() / 4 + aloe::core::Duration{1}}),
+                 std::invalid_argument);
+    EXPECT_NO_THROW(configure_tcp({.fin_wait2_timeout = wheel_.resolution()})) << "the resolution itself is allowed";
+    EXPECT_NO_THROW(configure_tcp({}));
+    ASSERT_NE(tcp_, nullptr);
+    EXPECT_EQ(tcp_->config().fin_wait2_timeout, 60s) << "the default";
 }
 
 TEST_P(TcpRelease, ARstAtRcvNxtFreesAReleasedConnection) {

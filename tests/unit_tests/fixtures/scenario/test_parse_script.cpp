@@ -323,6 +323,15 @@ TEST(ParseScript, ParsesTheReleasedRetriesLine) {
     EXPECT_FALSE(parse_script("--tcp_released_retries=256\n").has_value()) << "a count of expiries fits eight bits";
 }
 
+TEST(ParseScript, ParsesTheFinWait2TimeoutLine) {
+    const auto script = parse_script("--tcp_fin_wait2_timeout_ms=1000\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value()) << script.error().message;
+    EXPECT_EQ(script->tcp, (aloe::scenario::ScriptTcpOptions{.fin_wait2_timeout = 1000ms}));
+    const auto twice = parse_script("--tcp_fin_wait2_timeout_ms=1000\n--tcp_fin_wait2_timeout_ms=2000\n");
+    ASSERT_FALSE(twice.has_value());
+    EXPECT_NE(twice.error().message.find("given twice"), std::string_view::npos);
+}
+
 TEST(ParseScript, ARepeatedReceiveSideLineIsAnError) {
     const auto twice = parse_script("--tcp_sack=1\n--tcp_sack=1\n");
     ASSERT_FALSE(twice.has_value());

@@ -114,6 +114,7 @@ namespace aloe::scenario {
         std::optional<std::uint8_t> retries{};
         std::optional<std::uint8_t> data_retries{};
         std::optional<std::uint8_t> released_retries{};
+        std::optional<core::Duration> fin_wait2_timeout{};
         std::optional<std::uint8_t> retransmit_defers{};
         std::optional<std::size_t> send_segments{};
         std::optional<bool> timestamps{};

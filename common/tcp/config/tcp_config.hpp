@@ -63,22 +63,25 @@ namespace aloe::tcp {
         std::size_t receive_segments = 512;
         std::uint32_t receive_window =
             0;  ///< The byte window when set, capped at what the slots hold; zero is half of what they hold.
-        std::size_t receive_pool      = 2048;  ///< Shared retained-packet nodes per shard.
+        std::size_t receive_pool         = 2048;  ///< Shared retained-packet nodes per shard.
         /// Hard cap on queued data segments per connection: the send cap. The FIN may take one entry beyond it.
-        std::size_t send_segments     = 32;
-        std::size_t send_pool         = 2048;   ///< Shared retransmission-queue nodes per shard.
-        std::uint16_t ephemeral_first = 32768;  ///< `connect`'s local ports, inclusive.
-        std::uint16_t ephemeral_last  = 60999;
-        core::Duration rto_initial    = std::chrono::seconds{1};  ///< The RTO before the first round-trip sample.
-        core::Duration rto_min        = std::chrono::milliseconds{200};  ///< Linux's TCP_RTO_MIN.
-        core::Duration rto_max        = std::chrono::seconds{120};       ///< Linux's TCP_RTO_MAX.
-        std::uint8_t retries          = 5;  ///< SYN and SYN-ACK retransmits before TimedOut.
+        std::size_t send_segments        = 32;
+        std::size_t send_pool            = 2048;   ///< Shared retransmission-queue nodes per shard.
+        std::uint16_t ephemeral_first    = 32768;  ///< `connect`'s local ports, inclusive.
+        std::uint16_t ephemeral_last     = 60999;
+        core::Duration rto_initial       = std::chrono::seconds{1};  ///< The RTO before the first round-trip sample.
+        core::Duration rto_min           = std::chrono::milliseconds{200};  ///< Linux's TCP_RTO_MIN.
+        core::Duration rto_max           = std::chrono::seconds{120};       ///< Linux's TCP_RTO_MAX.
+        std::uint8_t retries             = 5;  ///< SYN and SYN-ACK retransmits before TimedOut.
         /// Data and FIN retransmits since the last ACK of new data, or unanswered zero-window probes and resends into
         /// the peer's closed window since the last acceptable ACK, before TimedOut.
-        std::uint8_t data_retries     = 15;
+        std::uint8_t data_retries        = 15;
         /// Expiries of the retransmission timer or the probe timer before a released connection is given up; the
         /// smaller of it and `data_retries` applies. Linux's tcp_orphan_retries, as a count.
-        std::uint8_t released_retries = 8;
+        std::uint8_t released_retries    = 8;
+        /// The least a released connection waits in FinWait2 for the peer's FIN; the wait is the larger of it and 3.5
+        /// times the RTO. Linux's tcp_fin_timeout.
+        core::Duration fin_wait2_timeout = std::chrono::seconds{60};
         core::Duration user_timeout =
             core::Duration::zero();  ///< RFC 5482: unacknowledged this long ends the connection; zero is off.
         bool timestamps     = true;  ///< Offer and use RFC 7323 timestamps.
@@ -158,6 +161,11 @@ namespace aloe::tcp {
             // Not held against data_retries: the smaller applies, so lowering data_retries alone stays valid.
             if (released_retries == 0) {
                 throw std::invalid_argument{"TcpConfig: released_retries must be positive"};
+            }
+            if (fin_wait2_timeout <= core::Duration::zero() || fin_wait2_timeout < resolution ||
+                fin_wait2_timeout > core::Duration::max() / 4) {
+                throw std::invalid_argument{"TcpConfig: fin_wait2_timeout must be positive, at least the timer wheel's "
+                                            "resolution and fit a quarter of core::Duration"};
             }
             if (data_retries >= 63) {
                 throw std::invalid_argument{"TcpConfig: data_retries must be below 63"};

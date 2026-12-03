@@ -77,9 +77,10 @@ namespace aloe::tcp {
                        config.validate(ip.max_l4_size(), wheel.resolution()),
                        *this,
                        &Stack::on_timer_fired,
-                       &Stack::on_ack_timer_fired},
+                       &Stack::on_ack_timer_fired,
+                       &Stack::on_life_timer_fired},
               transmitter_{context_, wheel},
-              lifecycle_{context_, transmitter_},
+              lifecycle_{context_, transmitter_, wheel},
               acks_{context_, transmitter_},
               receiver_{context_, lifecycle_, acks_, transmitter_} {
             if (!ip.resolves_neighbours()) {
@@ -104,6 +105,7 @@ namespace aloe::tcp {
             for (ControlBlock& block : context_.blocks) {
                 transmitter_.disarm(block);
                 transmitter_.disarm_ack(block);
+                lifecycle_.disarm_life(block);
                 block.prepared.reset();
                 block.receive.release(context_.pool);
                 block.reassembly.release(context_.pool);
@@ -264,6 +266,12 @@ namespace aloe::tcp {
             if (block.stack.transmitter_.send_delayed_ack(block)) {
                 block.stack.lifecycle_.maybe_finish(block);
             }
+        }
+
+        /// The third timer's callback: the Lifecycle's, by what the timer was armed for.
+        static void on_life_timer_fired(loop::Timer& timer) noexcept {
+            ControlBlock& block = static_cast<ControlBlock::TimerNode&>(timer).block;
+            block.stack.lifecycle_.on_life_timer(block);
         }
 
         // The handle's verbs: the Receiver's consume, the Transmitter's send side and what it holds as in flight, and

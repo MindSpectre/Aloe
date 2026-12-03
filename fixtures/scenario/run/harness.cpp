@@ -143,6 +143,9 @@ namespace aloe::scenario {
         if (options.released_retries) {
             tcp.released_retries = *options.released_retries;
         }
+        if (options.fin_wait2_timeout) {
+            tcp.fin_wait2_timeout = *options.fin_wait2_timeout;
+        }
         if (options.retransmit_defers) {
             tcp.retransmit_defers = *options.retransmit_defers;
         }

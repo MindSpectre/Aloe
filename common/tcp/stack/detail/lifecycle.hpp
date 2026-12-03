@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <aloe/core>
+#include <aloe/loop>
 #include <aloe/stream>
 #include <aloe/wire>
 #include <cassert>
@@ -9,6 +11,7 @@
 #include <expected>
 #include <optional>
 #include <tuple>
+#include <utility>
 
 #include <detail/ack_policy.hpp>
 #include <detail/connection_list.hpp>
@@ -27,8 +30,9 @@ namespace aloe::tcp::detail {
      * @brief A connection's life: the slot taken and bound, the handshake's numbers computed, every change of state
      * from the open to `Closed`, the events raised, the end of a connection whose timer gave up, `close`, `abort`
      * and `release`, and the connection `release` hands to the stack during its close and every way that one ends. It
-     * owns the connection table, the ISN generator and the event list, and calls down into the Transmitter. No other
-     * part writes a connection's state: the Receiver says what arrived and the Lifecycle moves the connection on.
+     * owns the connection table, the ISN generator and the event list, arms and cancels each connection's third timer,
+     * `life_timer`, and calls down into the Transmitter. No other part writes a connection's state: the Receiver says
+     * what arrived and the Lifecycle moves the connection on.
      */
     template <typename Ip, typename CongestionControl>
     class Lifecycle {
@@ -38,10 +42,12 @@ namespace aloe::tcp::detail {
         using Transmitter  = detail::Transmitter<Ip, CongestionControl>;
         using Sequence     = wire::TcpSequence;
 
-        /// Draws the ISN generator's key: throws `std::system_error` when the kernel gives no random bytes.
-        Lifecycle(Context& context, Transmitter& transmitter)
+        /// Draws the ISN generator's key: throws `std::system_error` when the kernel gives no random bytes. `wheel` is
+        /// the shard's, which the third timer of every connection is armed on.
+        Lifecycle(Context& context, Transmitter& transmitter, loop::TimerWheel& wheel)
             : context_{context},
               transmitter_{transmitter},
+              wheel_{wheel},
               table_{context.config, context.ip.queue().steering()},
               isn_{IsnGenerator::draw_key()} {
         }
@@ -240,12 +246,18 @@ namespace aloe::tcp::detail {
             }
         }
 
-        /// Our FIN was acknowledged, so the queue is empty: FinWait1 waits for the peer's FIN in FinWait2; Closing and
-        /// LastAck are done, and `Closed` follows once no ACK is owed (`maybe_finish`).
+        /// Our FIN was acknowledged, so the queue is empty: FinWait1 waits for the peer's FIN in FinWait2, a released
+        /// connection on the FIN-WAIT-2 timer from now, as Linux's `tcp_rcv_state_process` makes an orphan a timewait
+        /// sock of substate FIN_WAIT2 (`tcp_time_wait(sk, TCP_FIN_WAIT2, tmo)`, tcp_input.c:7447) and leaves a held
+        /// socket with no timer (7414-7418); Closing and LastAck are done, and `Closed` follows once no ACK is owed
+        /// (`maybe_finish`).
         void fin_acknowledged(ControlBlock& block) noexcept {
             switch (block.state) {
                 case State::FinWait1:
                     block.state = State::FinWait2;
+                    if (!block.owned) {
+                        arm_fin_wait2(block);
+                    }
                     break;
                 case State::Closing:
                 case State::LastAck:
@@ -341,7 +353,7 @@ namespace aloe::tcp::detail {
             free_slot(block);
         }
 
-        // The timer.
+        // The timers.
         /// Called by the wheel through the stack's trampoline with the timer unarmed. The Transmitter resends, probes
         /// or polls and re-arms (`Transmitter::on_timer`); what is left here is the end of a connection it gave up on.
         void on_timer(ControlBlock& block) noexcept {
@@ -358,6 +370,37 @@ namespace aloe::tcp::detail {
                     fail_unresolved(block);
                     return;
             }
+        }
+
+        /**
+         * The third timer fired, unarmed by the wheel; `life_kind`, cleared first, says what for. The FIN-WAIT-2 timer:
+         * the peer's FIN never came, so the released connection ends, counted in `released_fin_wait2_timeouts`, its
+         * slot freed and nothing sent, as Linux's timewait sock of substate FIN_WAIT2 is killed in silence at its
+         * expiry (`tw_timer_handler`, `inet_twsk_kill`); a FIN that comes later finds no connection and is reset.
+         */
+        void on_life_timer(ControlBlock& block) noexcept {
+            const LifeTimerKind kind = std::exchange(block.life_kind, LifeTimerKind::None);
+            switch (kind) {
+                case LifeTimerKind::FinWait2: {
+                    [[maybe_unused]] const bool ended = end_unowned(block, &TcpCounters::released_fin_wait2_timeouts);
+                    assert(ended && "only a released connection waits on the FIN-WAIT-2 timer");
+                    return;
+                }
+                case LifeTimerKind::None:
+                case LifeTimerKind::Keepalive:
+                case LifeTimerKind::TimeWait:
+                    assert(false && "the third timer is armed only as the FIN-WAIT-2 timer");
+                    return;
+            }
+        }
+
+        /// The third timer stopped, whatever it was armed for, and its use cleared; one branch and no wheel operation
+        /// when it was not armed.
+        void disarm_life(ControlBlock& block) noexcept {
+            if (block.life_timer.armed()) {
+                wheel_.cancel(block.life_timer);
+            }
+            block.life_kind = LifeTimerKind::None;
         }
 
     private:
@@ -385,6 +428,7 @@ namespace aloe::tcp::detail {
             }
             transmitter_.disarm(block);
             transmitter_.disarm_ack(block);
+            disarm_life(block);
             if (block.indexed) {
                 // A Closed connection left the table at set_closed, and its key may since name another connection's
                 // flow: only a block still indexed erases it.
@@ -423,6 +467,7 @@ namespace aloe::tcp::detail {
             block.state = State::Closed;
             transmitter_.disarm(block);
             transmitter_.disarm_ack(block);  // no ACK is owed to a closed connection's peer
+            disarm_life(block);
             block.unresolved_polls = 0;
             transmitter_.forget(block);
             block.finish_pending = false;
@@ -450,9 +495,13 @@ namespace aloe::tcp::detail {
          * unread) and above a gap, go back to the pool and its SACK blocks with them, since payload it is sent now
          * resets it before the peer's FIN and is refused after it. Otherwise it goes on as a full connection: its FIN
          * and unacknowledged data are resent, the peer's FIN is taken, and every segment meets the first checks.
-         * Counted in `connections_released`.
+         * Whatever the third timer was armed for stops first; in FinWait2 it is then armed as the FIN-WAIT-2 timer,
+         * from now, as Linux's `__tcp_close` turns an orphan already in FIN_WAIT2 into a timewait sock of that substate
+         * (tcp.c:3265-3284); from FinWait1 it is armed when our FIN is acknowledged (`fin_acknowledged`). Counted in
+         * `connections_released`.
          */
         void hand_over(ControlBlock& block) noexcept {
+            disarm_life(block);
             block.owned  = false;
             block.events = {};
             events_.remove(block);
@@ -466,6 +515,9 @@ namespace aloe::tcp::detail {
             return_chain(block);
             block.sack.drop();
             ++context_.counters.connections_released;
+            if (block.state == State::FinWait2) {
+                arm_fin_wait2(block);
+            }
         }
 
         /// A connection nobody owns ends: a half-open one counted in `handshakes_failed`, a released one in `released`;
@@ -516,6 +568,20 @@ namespace aloe::tcp::detail {
             block.retransmit_count = 0;
         }
 
+        /**
+         * A released connection in FinWait2 waits for the peer's FIN `max(fin_wait2_timeout, 3.5 RTO)` from now, the
+         * RTO as it stands, backoff included: Linux's `tcp_fin_time`, which floors `tcp_fin_timeout` at
+         * `(rto << 2) - (rto >> 1)`. Nothing the peer sends but its FIN changes it, and nothing arms it again.
+         */
+        void arm_fin_wait2(ControlBlock& block) noexcept {
+            const core::Duration rto  = block.rtt.rto();
+            // 3.5 times the RTO, `rto * 7 / 2` to the nanosecond, written so that an RTO at `rto_max`'s bound, a
+            // quarter of core::Duration, does not overflow.
+            const core::Duration wait = std::max(context_.config.fin_wait2_timeout, rto * 3 + rto / 2);
+            block.life_kind           = LifeTimerKind::FinWait2;
+            wheel_.arm(block.life_timer, context_.now + wait);
+        }
+
         /// Both chains back to the pool: the in-order one and the one above a gap.
         void return_chain(ControlBlock& block) noexcept {
             block.receive.release(context_.pool);
@@ -549,6 +615,7 @@ namespace aloe::tcp::detail {
 
         Context& context_;
         Transmitter& transmitter_;
+        loop::TimerWheel& wheel_;  ///< The shard's: each connection's third timer is armed on it.
         ConnectionTable table_;
         EventList events_ = {};
         IsnGenerator isn_;
