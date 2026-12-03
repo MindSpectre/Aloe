@@ -575,8 +575,9 @@ namespace aloe::tcp::detail {
             // is acknowledged every time, and through the limiter when it occupies none or carries a SYN. A SYN is
             // answered so, as Linux answers it, where RFC 6191 drops in silence one that is not newer. Where this
             // departs from Linux: a SYN that step 2 would have taken but for the listener goes through the limiter too,
-            // where `tcp_v4_rcv` sends its ACK through `tcp_v4_timewait_ack` with no limit, since
-            // `tcp_timewait_state_process` returned TCP_TW_SYN before its `tcp_timewait_check_oow_rate_limit`.
+            // where `tcp_v4_rcv` answers it through `tcp_v4_timewait_ack` with no limit (TCP_TW_SYN returns before
+            // `tcp_timewait_check_oow_rate_limit`); the brick keeps the limiter, which exists so that a stream of SYNs
+            // draws at most one answer per `challenge_ack_interval`.
             if (header.flags.has(wire::TcpFlag::Ack) || paws) {
                 lifecycle_.restart_wait(block);
             }

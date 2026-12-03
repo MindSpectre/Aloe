@@ -489,6 +489,41 @@ TEST_P(TcpTimeWait, ASynWithNoListenerDrawsTheAck) {
     EXPECT_EQ(c->state(), State::Closed) << "at 2 s: the SYN did not restart the wait";
 }
 
+TEST_P(TcpTimeWait, ASynWithNoListenerIsLimitedLikeAnyOther) {
+    configure_tcp({.time_wait = 2s});
+    auto* c = wait(peer_);
+    ASSERT_NE(c, nullptr);
+    tcp_->unlisten(aloe::testing::tcp_listen_port);
+    // SYNs above RCV.NXT, each of which would open a connection had the port a listener. Where this departs from
+    // Linux, whose `tcp_v4_rcv` answers each with no limit, the answers go through the limiter as every SYN's does
+    // (the life-cycle design, "TIME_WAIT", step 4): at 1.0 s, held back at 1.1 s, and again at 1.5 s.
+    const auto syn = [this](const std::uint32_t above) {
+        return peer_.segment({TcpFlag::Syn}, {}, peer_.snd_nxt() + above, TcpSequence{}, true);
+    };
+    advance(1s);
+    receive(syn(1));
+    auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "at 1.0 s: one ACK";
+    expect_wait_ack(frames[0], c->committed(), peer_.snd_nxt());
+    advance(100ms);
+    receive(syn(2));
+    EXPECT_TRUE(collect().empty()) << "at 1.1 s: held back";
+    EXPECT_EQ(counters().acks_rate_limited, 1U);
+    advance(400ms);
+    receive(syn(3));
+    frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "at 1.5 s, 500 ms after the first answer: one ACK";
+    expect_wait_ack(frames[0], c->committed(), peer_.snd_nxt());
+    EXPECT_EQ(counters().acks_rate_limited, 1U);
+    EXPECT_EQ(counters().time_wait_reopened, 0U);
+    EXPECT_EQ(counters().dropped_time_wait, 3U);
+    EXPECT_EQ(c->state(), State::TimeWait);
+    advance(400ms);
+    EXPECT_EQ(c->state(), State::TimeWait) << "at 1.9 s";
+    advance(100ms);
+    EXPECT_EQ(c->state(), State::Closed) << "at 2 s: none of the three restarted the wait";
+}
+
 // A SYN that opens a new connection on the four-tuple (RFC 6191).
 
 TEST_P(TcpTimeWait, ASynWithANewerTimestampOpensAnew) {
