@@ -782,6 +782,10 @@ text above disagree, the ruling is what was built:
 - **The SYN in the wait has its script**, `close/time-wait-syn-opens-anew.pkt`: the runner numbers a second
   connection's lines from the first one's initial sequence number.
 - **The tap case of keepalive sets `keepalive_probes` to 3**, so that it fails when the kernel does not answer.
+- **The benchmark's gate is against the step's base.** "The tick path" says the rerun compares the branch with `main` at
+  the branch point; the benchmark page already said that step 6's later parts gate against `main` at the step's base,
+  7dae733, and that rule stands. A run of `main` at this part's branch point, 34132a4, is taken beside it to tell this
+  part's share.
 
 ## Left to the builder
 
