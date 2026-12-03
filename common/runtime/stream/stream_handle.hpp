@@ -160,7 +160,8 @@ namespace aloe::runtime {
         }
 
         /// Releases the connection through the owner, as the destructor does: a stream closed first stays the stack's
-        /// until the connection ends. Idempotent; the handle is inert afterwards.
+        /// until the connection ends, unless bytes are unread while its close is still under way, which resets it.
+        /// Idempotent; the handle is inert afterwards.
         void release() noexcept {
             if (owner_ != nullptr) {
                 owner_->release(index_);
