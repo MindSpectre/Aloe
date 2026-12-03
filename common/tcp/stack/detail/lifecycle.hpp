@@ -18,6 +18,7 @@
 #include <detail/connection_table.hpp>
 #include <detail/control_block.hpp>
 #include <detail/isn_generator.hpp>
+#include <detail/keepalive.hpp>
 #include <detail/stack_context.hpp>
 #include <detail/transmitter.hpp>
 #include <flow_table.hpp>
@@ -37,11 +38,12 @@ namespace aloe::tcp::detail {
     /**
      * @brief A connection's life: the slot taken and bound, the handshake's numbers computed, every change of state
      * from the open to `Closed`, through `TimeWait` after a close this side began, the events raised, the end of a
-     * connection whose timer gave up, `close`, `abort` and `release`, and the connection `release` hands to the stack
-     * during its close and every way that one ends. It owns the connection table, the ISN generator, the event list
-     * and the list of released connections in TimeWait, whose oldest gives its slot to a new connection at a full
-     * table, arms and cancels each connection's third timer, `life_timer`, and calls down into the Transmitter. No
-     * other part writes a connection's state: the Receiver says what arrived and the Lifecycle moves the connection on.
+     * connection whose timer gave up, keepalive's probes and the end it gives a silent peer, `close`, `abort` and
+     * `release`, and the connection `release` hands to the stack during its close and every way that one ends. It owns
+     * the connection table, the ISN generator, the event list and the list of released connections in TimeWait, whose
+     * oldest gives its slot to a new connection at a full table, arms and cancels each connection's third timer,
+     * `life_timer`, and calls down into the Transmitter. No other part writes a connection's state: the Receiver says
+     * what arrived and the Lifecycle moves the connection on.
      */
     template <typename Ip, typename CongestionControl>
     class Lifecycle {
@@ -404,16 +406,19 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * The third timer fired, unarmed by the wheel; `life_kind`, cleared first, says what for. The FIN-WAIT-2 timer:
-         * the peer's FIN never came, so the released connection ends, counted in `released_fin_wait2_timeouts`, its
-         * slot freed and nothing sent, as Linux's timewait sock of substate FIN_WAIT2 is killed in silence at its
-         * expiry (`tw_timer_handler`, `inet_twsk_kill`); a FIN that comes later finds no connection and is reset. The
-         * TimeWait timer: `time_wait` passed since the wait began or was last restarted, and the wait ends, in silence
-         * too (`end_wait`).
+         * The third timer fired, unarmed by the wheel; `life_kind`, cleared first, says what for. Keepalive: what an
+         * idle period, a probe or the end calls for (`keepalive_expired`). The FIN-WAIT-2 timer: the peer's FIN never
+         * came, so the released connection ends, counted in `released_fin_wait2_timeouts`, its slot freed and nothing
+         * sent, as Linux's timewait sock of substate FIN_WAIT2 is killed in silence at its expiry (`tw_timer_handler`,
+         * `inet_twsk_kill`); a FIN that comes later finds no connection and is reset. The TimeWait timer: `time_wait`
+         * passed since the wait began or was last restarted, and the wait ends, in silence too (`end_wait`).
          */
         void on_life_timer(ControlBlock& block) noexcept {
             const LifeTimerKind kind = std::exchange(block.life_kind, LifeTimerKind::None);
             switch (kind) {
+                case LifeTimerKind::Keepalive:
+                    keepalive_expired(block);
+                    return;
                 case LifeTimerKind::FinWait2: {
                     [[maybe_unused]] const bool ended = end_unowned(block, &TcpCounters::released_fin_wait2_timeouts);
                     assert(ended && "only a released connection waits on the FIN-WAIT-2 timer");
@@ -423,8 +428,7 @@ namespace aloe::tcp::detail {
                     end_wait(block, WaitEnd::Expired);
                     return;
                 case LifeTimerKind::None:
-                case LifeTimerKind::Keepalive:
-                    assert(false && "the third timer is armed only as the FIN-WAIT-2 timer or for TimeWait");
+                    assert(false && "the third timer fires only for the use it was armed for");
                     return;
             }
         }
@@ -483,13 +487,19 @@ namespace aloe::tcp::detail {
          * (`AckProcessor::handshake_acknowledged`), so the SYN's number is not in the sum: that is Linux's passive
          * open, whose child `tcp_create_openreq_child` builds with SND.UNA already past the SYN-ACK and `bytes_acked`
          * at zero, so until the peer acknowledges data every ACK below SND.UNA is too old (`SendSequence::ack_floor`).
-         * The active open then counts the SYN (`connected`).
+         * The active open then counts the SYN (`connected`). Keepalive starts here, the handshake's last segment the
+         * first one heard, and with `keepalive_idle` positive its timer is armed for that long: the one arming outside
+         * its own expiry (the life-cycle design, "Keepalive"); with keepalive off nothing is armed.
          */
         void establish(ControlBlock& block) noexcept {
             block.state = State::Established;
             transmitter_.reserve_fin_node(block);
             block.recovery.establish(block.mss());
             block.send.bytes_acked = 0;
+            block.keepalive.start(context_.now);
+            if (context_.config.keepalive_idle > core::Duration::zero()) {
+                arm_keepalive(block, context_.config.keepalive_idle);
+            }
         }
 
         void free_slot(ControlBlock& block) noexcept {
@@ -732,6 +742,58 @@ namespace aloe::tcp::detail {
             const core::Duration wait = std::max(context_.config.fin_wait2_timeout, rto * 3 + rto / 2);
             block.life_kind           = LifeTimerKind::FinWait2;
             wheel_.arm(block.life_timer, context_.now + wait);
+        }
+
+        /// The third timer as keepalive's, `after` from the context's stamp: at Established and at its own expiry,
+        /// never per segment.
+        void arm_keepalive(ControlBlock& block, const core::Duration after) noexcept {
+            block.life_kind = LifeTimerKind::Keepalive;
+            wheel_.arm(block.life_timer, context_.now + after);
+        }
+
+        /**
+         * Keepalive's timer ran out (RFC 1122 4.2.3.6, as Linux's `tcp_keepalive_timer` does it; the life-cycle design,
+         * "Keepalive"): `Keepalive::expire` says what to do, and every outcome but the end arms the timer again. It
+         * runs on a connection its owner holds, from Established until TimeWait, Closed or `release()`, each of which
+         * stops or replaces it; with our FIN unacknowledged the queue is never empty, so in effect it probes in
+         * Established, CloseWait and FinWait2. A probe is the zero-window probe's segment, counted apart
+         * (`Transmitter::send_keepalive`), then the interval. Where this departs from Linux: a probe that did not
+         * leave, for the pool or the device, is not counted as unanswered and goes again after
+         * `Keepalive::refused_retry`, Linux's TCP_RESOURCE_PROBE_INTERVAL; Linux does that only for a probe its device
+         * refused, and counts one it could not allocate as sent (`tcp_write_wakeup` returning -1, tcp_timer.c:843-851).
+         * The end: abort's RST, the connection counted as timed out, by keepalive, Closed, and `TimedOut` raised, as
+         * Linux sends `tcp_send_active_reset` and reports ETIMEDOUT (`tcp_write_err`).
+         */
+        void keepalive_expired(ControlBlock& block) noexcept {
+            assert(block.owned && block.state != State::TimeWait && block.state != State::Closed &&
+                   "keepalive runs on an owned connection from Established until TimeWait or Closed");
+            const TcpConfig& config        = context_.config;
+            const Keepalive::Expiry expiry = block.keepalive.expire(context_.now,
+                                                                    !block.queue.empty(),
+                                                                    config.keepalive_idle,
+                                                                    config.keepalive_interval,
+                                                                    config.keepalive_probes,
+                                                                    config.user_timeout);
+            switch (expiry.step) {
+                case Keepalive::Step::Wait:
+                    arm_keepalive(block, expiry.after);
+                    return;
+                case Keepalive::Step::Probe:
+                    if (!transmitter_.send_keepalive(block)) {
+                        arm_keepalive(block, Keepalive::refused_retry);
+                        return;
+                    }
+                    block.keepalive.probed(context_.now);
+                    arm_keepalive(block, expiry.after);
+                    return;
+                case Keepalive::Step::GiveUp:
+                    std::ignore = transmitter_.send_reset(block);
+                    ++context_.counters.connections_timed_out;
+                    ++context_.counters.connections_keepalive_timed_out;
+                    set_closed(block);
+                    raise(block, stream::Event::TimedOut);
+                    return;
+            }
         }
 
         /// Both chains back to the pool: the in-order one and the one above a gap.

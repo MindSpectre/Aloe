@@ -1,0 +1,534 @@
+#include <algorithm>
+#include <aloe/core>
+#include <aloe/fabric>
+#include <aloe/frames>
+#include <aloe/tcp>
+#include <aloe/wire>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include <gtest/gtest.h>
+#include <tcp_fixture.hpp>
+
+// Keepalive (RFC 1122 4.2.3.6, as Linux's `tcp_keepalive_timer` does it; the life-cycle design, "Keepalive"): the stamp
+// of the last segment that passed the ACK's checks, the count of probes unanswered, and the verdict of an expiry
+// (`Keepalive`); then the brick: one timer per connection, armed at Established and by its own expiry only, which waits
+// while the retransmission queue holds anything, probes with the zero-window probe's segment once the connection has
+// been silent for `keepalive_idle`, and gives up with a RST and `TimedOut` after `keepalive_probes` unanswered, or by
+// Linux's rule under a user timeout. The brick's stack waits 2 s of silence, probes each second and gives up after
+// three unanswered: probes at 2, 3 and 4 s, the end at 5 s. The fixture's handshake takes no time, at the epoch, and
+// the clock moves in steps of 100 ms, so each timer fires at its deadline and every stamp below is from the epoch.
+namespace {
+
+    using namespace std::chrono_literals;
+    using aloe::core::Duration;
+    using aloe::core::TimePoint;
+    using aloe::fabric::EmulatedOffloads;
+    using aloe::frames::ParsedFrame;
+    using aloe::frames::TcpPeer;
+    using aloe::tcp::State;
+    using aloe::tcp::TcpConfig;
+    using aloe::tcp::TcpCounters;
+    using aloe::wire::TcpFlag;
+    using aloe::wire::TcpFlags;
+    using aloe::wire::TcpSequence;
+    using Keepalive = aloe::tcp::detail::Keepalive;
+    using Step      = Keepalive::Step;
+
+    // The part alone: an idle time of 10 s, a probe each second, three unanswered.
+    constexpr Duration idle            = 10s;
+    constexpr Duration interval        = 1s;
+    constexpr std::uint8_t limit       = 3;
+    constexpr Duration no_user_timeout = Duration::zero();
+    constexpr TimePoint t0             = TimePoint{} + 100s;
+
+    /// A frame the stack sent, and when: since the fixture's epoch.
+    struct Sent {
+        Duration at{};
+        ParsedFrame frame{};
+    };
+
+    /// When each frame left, in milliseconds since the epoch.
+    [[nodiscard]] std::vector<std::int64_t> stamps(const std::vector<Sent>& sent) {
+        std::vector<std::int64_t> out;
+        out.reserve(sent.size());
+        for (const Sent& item : sent) {
+            out.push_back(std::chrono::duration_cast<std::chrono::milliseconds>(item.at).count());
+        }
+        return out;
+    }
+
+    /// `frame` is a keepalive probe: exactly ACK, empty, at SND.UNA - 1, acknowledging RCV.NXT.
+    void expect_probe(const ParsedFrame& frame, const TcpSequence una, const TcpSequence rcv_nxt) {
+        ASSERT_TRUE(frame.tcp.has_value());
+        EXPECT_EQ(frame.tcp->flags, TcpFlags{TcpFlag::Ack}) << "exactly ACK";
+        EXPECT_TRUE(aloe::frames::tcp_payload(frame).empty()) << "empty";
+        EXPECT_EQ(frame.tcp->sequence, TcpSequence{una.value - 1U}) << "SND.UNA - 1";
+        EXPECT_EQ(frame.tcp->acknowledgement, rcv_nxt);
+    }
+
+    /// `frame` is abort's RST: RST and ACK at SND.NXT, acknowledging RCV.NXT.
+    void expect_reset(const ParsedFrame& frame, const TcpSequence snd_nxt, const TcpSequence rcv_nxt) {
+        ASSERT_TRUE(frame.tcp.has_value());
+        EXPECT_EQ(frame.tcp->flags, (TcpFlags{TcpFlag::Rst, TcpFlag::Ack}));
+        EXPECT_EQ(frame.tcp->sequence, snd_nxt) << "SND.NXT";
+        EXPECT_EQ(frame.tcp->acknowledgement, rcv_nxt);
+    }
+
+    /// The brick over `Fixture`, with keepalive on and a clock moved in steps of 100 ms.
+    template <typename Fixture>
+    class KeepaliveBrick : public Fixture {
+    protected:
+        using Connection = Fixture::Connection;
+
+        static constexpr Duration step = 100ms;
+
+        /// 2 s of silence, then a probe each second; three unanswered end the connection.
+        [[nodiscard]] static TcpConfig keepalive_config() {
+            return {.keepalive_idle = 2s, .keepalive_interval = 1s, .keepalive_probes = 3};
+        }
+
+        /// The stack under `keepalive_config()` and a passive open from the fixture's peer, at the epoch.
+        [[nodiscard]] Connection* open() {
+            this->configure_tcp(keepalive_config());
+            return this->open_passive(this->peer_);
+        }
+
+        [[nodiscard]] Duration elapsed() const {
+            return this->now_ - TimePoint{};
+        }
+
+        /// The clock moved to `until`, since the epoch, in steps of 100 ms, and every frame the stack sent, collected
+        /// after each step, with that step's stamp.
+        [[nodiscard]] std::vector<Sent> run_until(const Duration until) {
+            std::vector<Sent> sent;
+            while (elapsed() < until) {
+                this->advance(std::min(step, until - elapsed()));
+                for (ParsedFrame& frame : this->collect()) {
+                    sent.push_back({.at = elapsed(), .frame = std::move(frame)});
+                }
+            }
+            return sent;
+        }
+
+        /// The frames of `sent` to `peer`'s port.
+        [[nodiscard]] static std::vector<Sent> to(const std::vector<Sent>& sent, const TcpPeer& peer) {
+            std::vector<Sent> out;
+            for (const Sent& item : sent) {
+                if (item.frame.tcp && item.frame.tcp->destination_port == peer.spec().source_port) {
+                    out.push_back(item);
+                }
+            }
+            return out;
+        }
+
+        /// The next event is `TimedOut` for `c`, and no other is pending.
+        void expect_timed_out(const Connection* c) {
+            const auto event = this->poll();
+            ASSERT_TRUE(event.has_value());
+            EXPECT_EQ(event->connection, c);
+            EXPECT_TRUE(event->events.timed_out());
+            EXPECT_FALSE(this->poll().has_value());
+        }
+
+        [[nodiscard]] const TcpCounters& counters() const {
+            return this->tcp_->counters();
+        }
+    };
+
+    using TcpKeepaliveBrick    = KeepaliveBrick<aloe::testing::TcpFixture>;
+    using TcpKeepaliveRefusing = KeepaliveBrick<aloe::testing::TcpRefusingFixture>;
+
+    INSTANTIATE_TEST_SUITE_P(Offloads,
+                             TcpKeepaliveBrick,
+                             ::testing::Values(EmulatedOffloads::None, EmulatedOffloads::Checksums),
+                             aloe::testing::offloads_name);
+    INSTANTIATE_TEST_SUITE_P(Offloads,
+                             TcpKeepaliveRefusing,
+                             ::testing::Values(EmulatedOffloads::None, EmulatedOffloads::Checksums),
+                             aloe::testing::offloads_name);
+
+}  // namespace
+
+// The part alone.
+
+TEST(TcpKeepalive, SomethingQueuedWaitsAFullIdlePeriod) {
+    Keepalive keepalive;
+    keepalive.start(t0);
+    const Keepalive::Expiry expiry = keepalive.expire(t0 + 10s, true, idle, interval, limit, no_user_timeout);
+    EXPECT_EQ(expiry.step, Step::Wait) << "silent for the idle time, but something is queued";
+    EXPECT_EQ(expiry.after, idle);
+}
+
+TEST(TcpKeepalive, LessThanIdleWaitsTheRemainder) {
+    Keepalive keepalive;
+    keepalive.start(t0);
+    keepalive.heard(t0 + 4s);
+    const Keepalive::Expiry expiry = keepalive.expire(t0 + 10s, false, idle, interval, limit, no_user_timeout);
+    EXPECT_EQ(expiry.step, Step::Wait);
+    EXPECT_EQ(expiry.after, 4s) << "10 s from the segment heard at 4 s";
+}
+
+TEST(TcpKeepalive, IdleProbes) {
+    Keepalive keepalive;
+    keepalive.start(t0);
+    const Keepalive::Expiry expiry = keepalive.expire(t0 + 10s, false, idle, interval, limit, no_user_timeout);
+    EXPECT_EQ(expiry.step, Step::Probe);
+    EXPECT_EQ(expiry.after, interval);
+    EXPECT_EQ(keepalive.out(), 0U) << "counted only once the probe left";
+    keepalive.probed(t0 + 10s);
+    EXPECT_EQ(keepalive.out(), 1U);
+}
+
+TEST(TcpKeepalive, ThreeUnansweredGiveUpAtTheFourthExpiry) {
+    Keepalive keepalive;
+    keepalive.start(t0);
+    for (int round = 0; round < 3; ++round) {
+        const TimePoint now = t0 + 10s + round * 1s;
+        EXPECT_EQ(keepalive.expire(now, false, idle, interval, limit, no_user_timeout).step, Step::Probe) << round;
+        keepalive.probed(now);
+    }
+    EXPECT_EQ(keepalive.out(), 3U);
+    EXPECT_EQ(keepalive.expire(t0 + 13s, false, idle, interval, limit, no_user_timeout).step, Step::GiveUp);
+}
+
+TEST(TcpKeepalive, AnAnswerAtTheProbesOwnStampClearsTheCount) {
+    Keepalive keepalive;
+    keepalive.start(t0);
+    const TimePoint t = t0 + 10s;
+    ASSERT_EQ(keepalive.expire(t, false, idle, interval, limit, no_user_timeout).step, Step::Probe);
+    keepalive.probed(t);
+    ASSERT_EQ(keepalive.out(), 1U);
+    keepalive.heard(t);  // the answer, at the probe's own stamp
+    EXPECT_EQ(keepalive.expire(t + 10s, false, idle, interval, limit, no_user_timeout).step, Step::Probe);
+    EXPECT_EQ(keepalive.out(), 0U) << "an answer not older than the probe clears the count";
+}
+
+TEST(TcpKeepalive, TheUserTimeoutReplacesTheCount) {
+    // Linux's rule: the connection ends at the first expiry where the silence reached the user timeout and a probe
+    // went.
+    {
+        Keepalive keepalive;
+        keepalive.start(t0);
+        for (const Duration at : {10s, 11s}) {
+            ASSERT_EQ(keepalive.expire(t0 + at, false, idle, interval, limit, 12s).step, Step::Probe);
+            keepalive.probed(t0 + at);
+        }
+        EXPECT_EQ(keepalive.expire(t0 + 12s, false, idle, interval, limit, 12s).step, Step::GiveUp)
+            << "two of three unanswered, the silence at the user timeout";
+    }
+    {
+        Keepalive keepalive;
+        keepalive.start(t0);
+        ASSERT_EQ(keepalive.expire(t0 + 10s, false, idle, interval, 1, 30s).step, Step::Probe);
+        keepalive.probed(t0 + 10s);
+        EXPECT_EQ(keepalive.expire(t0 + 11s, false, idle, interval, 1, 30s).step, Step::Probe)
+            << "the count reached its limit, the silence not the user timeout";
+    }
+    {
+        Keepalive keepalive;
+        keepalive.start(t0);
+        EXPECT_EQ(keepalive.expire(t0 + 10s, false, idle, interval, limit, 5s).step, Step::Probe)
+            << "past the user timeout, but no probe went yet";
+        keepalive.probed(t0 + 10s);
+        EXPECT_EQ(keepalive.expire(t0 + 11s, false, idle, interval, limit, 5s).step, Step::GiveUp);
+    }
+}
+
+// The brick.
+
+TEST_P(TcpKeepaliveBrick, OffNothingIsProbed) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    EXPECT_EQ(wheel_.pending(), 0U) << "nothing armed at Established";
+    for (int hour = 1; hour <= 24; ++hour) {
+        advance(1h);
+        EXPECT_TRUE(collect().empty()) << hour;
+        EXPECT_EQ(wheel_.pending(), 0U) << hour;
+    }
+    EXPECT_EQ(c->state(), State::Established);
+    EXPECT_EQ(counters().keepalive_probes_sent, 0U);
+}
+
+TEST_P(TcpKeepaliveBrick, TheFirstProbeGoesAfterTheIdleTime) {
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    EXPECT_TRUE(run_until(1900ms).empty()) << "nothing before the idle time";
+    const auto sent = run_until(2s);
+    ASSERT_EQ(sent.size(), 1U);
+    expect_probe(sent[0].frame, c->acknowledged(), peer_.snd_nxt());
+    EXPECT_EQ(counters().keepalive_probes_sent, 1U);
+    EXPECT_EQ(counters().zero_window_probes, 0U) << "counted apart";
+    EXPECT_EQ(c->state(), State::Established);
+}
+
+TEST_P(TcpKeepaliveBrick, ProbesFollowAtTheInterval) {
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    const auto sent = run_until(4500ms);
+    EXPECT_EQ(stamps(sent), (std::vector<std::int64_t>{2000, 3000, 4000}));
+    for (const Sent& item : sent) {
+        expect_probe(item.frame, c->acknowledged(), peer_.snd_nxt());
+    }
+    EXPECT_EQ(counters().keepalive_probes_sent, 3U);
+    EXPECT_EQ(c->state(), State::Established);
+}
+
+TEST_P(TcpKeepaliveBrick, UnansweredProbesEndTheConnection) {
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(stamps(run_until(4900ms)), (std::vector<std::int64_t>{2000, 3000, 4000}));
+    EXPECT_FALSE(poll().has_value()) << "three unanswered, and the next expiry not yet";
+    const auto end = run_until(5s);
+    ASSERT_EQ(end.size(), 1U) << "the fourth expiry";
+    expect_reset(end[0].frame, c->committed(), peer_.snd_nxt());
+    expect_timed_out(c);
+    EXPECT_EQ(c->state(), State::Closed);
+    EXPECT_EQ(counters().connections_timed_out, 1U);
+    EXPECT_EQ(counters().connections_keepalive_timed_out, 1U);
+    EXPECT_EQ(counters().keepalive_probes_sent, 3U);
+    EXPECT_EQ(wheel_.pending(), 0U);
+    EXPECT_TRUE(run_until(10s).empty()) << "nothing after the end";
+}
+
+TEST_P(TcpKeepaliveBrick, AnAnswerStartsTheIdleTimeAgain) {
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    const auto first = run_until(2s);
+    ASSERT_EQ(stamps(first), (std::vector<std::int64_t>{2000}));
+    ASSERT_TRUE(run_until(2200ms).empty());
+    receive(peer_.ack(first[0].frame));  // the peer answers the probe at 2.2 s
+    EXPECT_TRUE(collect().empty()) << "the answer draws nothing";
+    // The expiry at 3 s finds 800 ms of silence and waits the rest: the next probe 2 s after the answer, and the count
+    // starts again, three more before the end.
+    const auto sent = run_until(7500ms);
+    ASSERT_EQ(stamps(sent), (std::vector<std::int64_t>{4200, 5200, 6200, 7200}));
+    for (std::size_t index = 0; index < 3; ++index) {
+        expect_probe(sent[index].frame, c->acknowledged(), peer_.snd_nxt());
+    }
+    expect_reset(sent[3].frame, c->committed(), peer_.snd_nxt());
+    expect_timed_out(c);
+    EXPECT_EQ(counters().keepalive_probes_sent, 4U);
+}
+
+TEST_P(TcpKeepaliveBrick, ASegmentHeardPutsTheProbeOff) {
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(run_until(1500ms).empty());
+    receive(peer_.data(aloe::frames::pattern(10)));  // at 1.5 s
+    ASSERT_EQ(collect().size(), 1U) << "the data's ACK";
+    const auto sent = run_until(3600ms);
+    ASSERT_EQ(stamps(sent), (std::vector<std::int64_t>{3500})) << "2 s after the data, none at the idle time";
+    expect_probe(sent[0].frame, c->acknowledged(), peer_.snd_nxt());
+}
+
+TEST_P(TcpKeepaliveBrick, NothingIsProbedWhileSomethingIsQueued) {
+    configure_tcp({.data_retries = 15, .keepalive_idle = 2s, .keepalive_interval = 1s, .keepalive_probes = 3});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    const auto data = collect();
+    ASSERT_EQ(data.size(), 1U);
+    // Never acknowledged: the RTO's resends at 200 ms, doubling from rto_min, and nothing else.
+    const auto sent = run_until(20s);
+    EXPECT_EQ(stamps(sent), (std::vector<std::int64_t>{200, 600, 1400, 3000, 6200, 12600}));
+    for (const Sent& item : sent) {
+        ASSERT_TRUE(item.frame.tcp.has_value());
+        EXPECT_EQ(item.frame.tcp->sequence, c->acknowledged()) << "the head again";
+        EXPECT_EQ(aloe::frames::tcp_payload(item.frame).size(), 100U);
+    }
+    EXPECT_EQ(counters().keepalive_probes_sent, 0U);
+    EXPECT_EQ(wheel_.pending(), 2U) << "the RTO and keepalive's timer, which waits";
+    EXPECT_EQ(c->state(), State::Established);
+}
+
+TEST_P(TcpKeepaliveBrick, ItProbesInCloseWaitAndAnOwnedFinWait2) {
+    configure_tcp(keepalive_config());
+    TcpPeer other{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1), TcpSequence{9000U}};
+    auto* waiting = open_passive(peer_);
+    ASSERT_NE(waiting, nullptr);
+    auto* closing = open_passive(other);
+    ASSERT_NE(closing, nullptr);
+    receive(peer_.fin());
+    ASSERT_EQ(waiting->state(), State::CloseWait);
+    ASSERT_EQ(collect().size(), 1U) << "the FIN's ACK";
+    closing->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(other.ack(fin[0]));
+    ASSERT_EQ(closing->state(), State::FinWait2);
+    for (auto event = poll(); event.has_value(); event = poll()) {
+        std::ignore = event;  // drained: PeerClosed, Acked
+    }
+    const auto sent       = run_until(5s);
+    const auto to_waiting = to(sent, peer_);
+    const auto to_closing = to(sent, other);
+    ASSERT_EQ(stamps(to_waiting), (std::vector<std::int64_t>{2000, 3000, 4000, 5000})) << "in CloseWait";
+    ASSERT_EQ(stamps(to_closing), (std::vector<std::int64_t>{2000, 3000, 4000, 5000})) << "in an owned FinWait2";
+    for (std::size_t index = 0; index < 3; ++index) {
+        expect_probe(to_waiting[index].frame, waiting->acknowledged(), peer_.snd_nxt());
+        expect_probe(to_closing[index].frame, closing->acknowledged(), other.snd_nxt());
+    }
+    expect_reset(to_waiting[3].frame, waiting->committed(), peer_.snd_nxt());
+    expect_reset(to_closing[3].frame, closing->committed(), other.snd_nxt());
+    std::vector<const Connection*> timed_out;
+    for (auto event = poll(); event.has_value(); event = poll()) {
+        EXPECT_TRUE(event->events.timed_out());
+        timed_out.push_back(event->connection);
+    }
+    EXPECT_EQ(timed_out.size(), 2U);
+    EXPECT_NE(std::ranges::find(timed_out, closing), timed_out.end()) << "the half-closed one ends when unanswered";
+    EXPECT_EQ(closing->state(), State::Closed);
+    EXPECT_EQ(waiting->state(), State::Closed);
+    EXPECT_EQ(counters().connections_keepalive_timed_out, 2U);
+}
+
+TEST_P(TcpKeepaliveBrick, ItDoesNotProbeAReleasedConnectionOrAWait) {
+    configure_tcp(keepalive_config());
+    TcpPeer other{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1), TcpSequence{9000U}};
+    auto* released = open_passive(peer_);
+    ASSERT_NE(released, nullptr);
+    auto* waiting = open_passive(other);
+    ASSERT_NE(waiting, nullptr);
+    const std::uint32_t index = released->index();
+    released->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer_.ack(fin[0]));
+    ASSERT_EQ(released->state(), State::FinWait2);
+    released->release();
+    waiting->close();
+    const auto other_fin = collect();
+    ASSERT_EQ(other_fin.size(), 1U);
+    receive(other.ack(other_fin[0]));
+    receive(other.fin());
+    ASSERT_EQ(collect().size(), 1U) << "the ACK of the peer's FIN";
+    ASSERT_EQ(waiting->state(), State::TimeWait);
+    EXPECT_EQ(wheel_.pending(), 2U) << "the FIN-WAIT-2 timer and the wait's, neither keepalive's";
+    EXPECT_TRUE(run_until(10s).empty());
+    EXPECT_EQ(counters().keepalive_probes_sent, 0U);
+    EXPECT_EQ(tcp_->connection(index).state(), State::FinWait2) << "still waiting for the peer's FIN";
+    EXPECT_EQ(waiting->state(), State::TimeWait);
+}
+
+TEST_P(TcpKeepaliveBrick, ItDoesNotProbeBeforeEstablished) {
+    configure_tcp(keepalive_config());
+    ASSERT_TRUE(tcp_->listen(aloe::testing::tcp_listen_port).has_value());
+    receive(peer_.syn());
+    ASSERT_EQ(collect().size(), 1U) << "the SYN-ACK";
+    // The handshake's ACK never comes: the SYN-ACK again after rto_initial, 1 s, then 2 s later, and nothing else.
+    const auto sent = run_until(4500ms);
+    EXPECT_EQ(stamps(sent), (std::vector<std::int64_t>{1000, 3000}));
+    for (const Sent& item : sent) {
+        EXPECT_TRUE(aloe::testing::is_flags(item.frame, {TcpFlag::Syn, TcpFlag::Ack}));
+    }
+    EXPECT_EQ(counters().keepalive_probes_sent, 0U);
+}
+
+TEST_P(TcpKeepaliveBrick, WithAUserTimeoutLinuxsRuleEndsIt) {
+    configure_tcp({.keepalive_idle = 2s, .keepalive_interval = 1s, .keepalive_probes = 3, .user_timeout = 2500ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    // At 3 s the silence passed the user timeout and one probe went: the end, though the count is one of three.
+    const auto sent = run_until(5s);
+    ASSERT_EQ(stamps(sent), (std::vector<std::int64_t>{2000, 3000}));
+    expect_probe(sent[0].frame, c->acknowledged(), peer_.snd_nxt());
+    expect_reset(sent[1].frame, c->committed(), peer_.snd_nxt());
+    expect_timed_out(c);
+    EXPECT_EQ(counters().connections_timed_out, 1U);
+    EXPECT_EQ(counters().connections_keepalive_timed_out, 1U);
+    EXPECT_EQ(counters().keepalive_probes_sent, 1U);
+}
+
+TEST_P(TcpKeepaliveBrick, TheProbeSitsOneBelowAnUnaOfZero) {
+    configure_tcp(keepalive_config());
+    force_next_isn(TcpSequence{0xFFFFFFFFU});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->acknowledged(), TcpSequence{0U}) << "the SYN-ACK took the ISS, 0xFFFFFFFF";
+    const auto sent = run_until(2s);
+    ASSERT_EQ(sent.size(), 1U);
+    ASSERT_TRUE(sent[0].frame.tcp.has_value());
+    EXPECT_EQ(sent[0].frame.tcp->sequence, TcpSequence{0xFFFFFFFFU}) << "wrapped";
+    expect_probe(sent[0].frame, c->acknowledged(), peer_.snd_nxt());
+}
+
+TEST_P(TcpKeepaliveBrick, SegmentsEveryTickForAnHourProbeNothing) {
+    configure_tcp({.keepalive_idle = 10s, .keepalive_interval = 1s, .keepalive_probes = 3});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(wheel_.pending(), 1U) << "keepalive's timer, armed at Established";
+    for (int second = 1; second <= 3600; ++second) {
+        advance(1s);
+        receive(peer_.ack());
+        ASSERT_EQ(wheel_.pending(), 1U) << "at " << second << " s: one timer, keepalive's, and no other";
+    }
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(counters().keepalive_probes_sent, 0U);
+    EXPECT_EQ(c->state(), State::Established);
+}
+
+TEST_P(TcpKeepaliveRefusing, ARefusedProbeIsNotCountedAndIsTriedAgain) {
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(run_until(1900ms).empty());
+    refuse();
+    EXPECT_TRUE(run_until(2s).empty()) << "the probe at the idle time is refused";
+    EXPECT_EQ(counters().keepalive_probes_sent, 0U) << "and not counted";
+    EXPECT_EQ(counters().send_refused, 1U) << "it was tried";
+    EXPECT_TRUE(run_until(2400ms).empty());
+    allow();
+    // Tried again 500 ms after the refusal; the refused one was not unanswered, so three probes go before the end.
+    const auto sent = run_until(6s);
+    ASSERT_EQ(stamps(sent), (std::vector<std::int64_t>{2500, 3500, 4500, 5500}));
+    expect_probe(sent[0].frame, c->acknowledged(), peer_.snd_nxt());
+    expect_reset(sent[3].frame, c->committed(), peer_.snd_nxt());
+    EXPECT_EQ(counters().keepalive_probes_sent, 3U);
+}
+
+TEST_P(TcpKeepaliveBrick, TheNextConnectionOnAFreedSlotStartsClean) {
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    ASSERT_EQ(stamps(run_until(5s)), (std::vector<std::int64_t>{2000, 3000, 4000, 5000}));
+    expect_timed_out(c);
+    c->release();
+    ASSERT_FALSE(tcp_->in_use(index));
+    ASSERT_TRUE(run_until(5300ms).empty());
+    TcpPeer next{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1), TcpSequence{9000U}};
+    auto* fresh = open_passive(next);  // at 5.3 s
+    ASSERT_NE(fresh, nullptr);
+    EXPECT_EQ(fresh->index(), index) << "the slot just freed is the next one taken";
+    // Its own stamp and a count from zero: the first probe 2 s after its handshake, and three before the end.
+    const auto sent = run_until(10500ms);
+    ASSERT_EQ(stamps(sent), (std::vector<std::int64_t>{7300, 8300, 9300, 10300}));
+    for (std::size_t index_sent = 0; index_sent < 3; ++index_sent) {
+        expect_probe(sent[index_sent].frame, fresh->acknowledged(), next.snd_nxt());
+    }
+    expect_reset(sent[3].frame, fresh->committed(), next.snd_nxt());
+    expect_timed_out(fresh);
+}
+
+// The configuration.
+
+TEST_P(TcpKeepaliveBrick, TheConfigurationRefusesBadKeepaliveSettings) {
+    const Duration quarter = Duration::max() / 4;
+    EXPECT_THROW(configure_tcp({.keepalive_idle = -1s}), std::invalid_argument);
+    EXPECT_THROW(configure_tcp({.keepalive_idle = wheel_.resolution() / 2}), std::invalid_argument);
+    EXPECT_THROW(configure_tcp({.keepalive_idle = quarter + Duration{1}}), std::invalid_argument);
+    EXPECT_THROW(configure_tcp({.keepalive_interval = 0ms}), std::invalid_argument) << "with keepalive off too";
+    EXPECT_THROW(configure_tcp({.keepalive_interval = wheel_.resolution() / 2}), std::invalid_argument);
+    EXPECT_THROW(configure_tcp({.keepalive_interval = quarter + Duration{1}}), std::invalid_argument);
+    EXPECT_THROW(configure_tcp({.keepalive_probes = 0}), std::invalid_argument);
+    EXPECT_NO_THROW(configure_tcp({.keepalive_idle = 0ms, .keepalive_interval = wheel_.resolution()})) << "off";
+    EXPECT_NO_THROW(configure_tcp({.keepalive_idle = 0ms, .keepalive_interval = quarter})) << "off";
+    EXPECT_NO_THROW(configure_tcp({.keepalive_idle = wheel_.resolution()})) << "the resolution itself is allowed";
+    EXPECT_NO_THROW(configure_tcp({.keepalive_idle = quarter}));
+    EXPECT_NO_THROW(configure_tcp({}));
+    ASSERT_NE(tcp_, nullptr);
+}

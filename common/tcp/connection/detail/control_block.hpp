@@ -14,6 +14,7 @@
 #include <detail/answer_limiter.hpp>
 #include <detail/connection_list.hpp>
 #include <detail/frame_template.hpp>
+#include <detail/keepalive.hpp>
 #include <detail/loss_recovery.hpp>
 #include <detail/rack.hpp>
 #include <detail/reassembly_queue.hpp>
@@ -164,6 +165,7 @@ namespace aloe::tcp::detail {
             probe_state      = {};
             probe            = {};
             timestamps       = {};
+            keepalive        = {};
             window_use       = {};
             sack             = {};
             answers          = {};
@@ -213,6 +215,9 @@ namespace aloe::tcp::detail {
                                   ///< zero-window probe's.
         ZeroWindowProbe probe{};
         Timestamps timestamps{};
+        /// Keepalive's stamp and count, beside the timestamps, which the same step of the receive path writes: every
+        /// segment that passes the ACK's checks stores its stamp here, whether keepalive is on or off.
+        Keepalive keepalive{};
         // Behind the parts an in-order ACK touches.
         WindowUse window_use{};  ///< Written by each send of new data, read once by an ACK of new data.
         // Behind the parts an in-order segment touches.

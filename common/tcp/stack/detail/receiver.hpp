@@ -443,10 +443,13 @@ namespace aloe::tcp::detail {
             // what is held, where a RST resets, is never set by a segment whose ACK was too old or of what was never
             // sent. TS.Recent moves only for a segment that passed these checks, as Linux's tcp_ack replaces
             // `ts_recent` after its tests for an ACK too old and of unsent data, an old ACK inside the bound included.
+            // Keepalive's stamp moves at the same place, as Linux's `tcp_ack` writes `rcv_tstamp` there (RFC 1122
+            // 4.2.3.6): one store, whether keepalive is on or off, and no timer touched.
             if (!accept_ack(block, segment)) {
                 return;
             }
             block.timestamps.update(segment.ts_value, arrived, context_.now);  // acceptable, trimmed or not
+            block.keepalive.heard(context_.now);
             if (!receive_ack(block, segment)) {
                 return;
             }

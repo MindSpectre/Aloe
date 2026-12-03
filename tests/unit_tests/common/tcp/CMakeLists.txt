@@ -13,6 +13,7 @@ add_unit_test(${UNIT_TESTING_TARGET}.Tcp
         test_tcp_close.cpp
         test_tcp_release.cpp
         test_tcp_time_wait.cpp
+        test_tcp_keepalive.cpp
         test_tcp_two_stacks.cpp
         test_tcp_placement.cpp
         test_tcp_policy.cpp

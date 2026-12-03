@@ -547,6 +547,19 @@ namespace aloe::tcp::detail {
             return true;
         }
 
+        /// A keepalive probe (RFC 1122 4.2.3.6): the zero-window probe's segment (`send_probe`), an empty ACK at
+        /// SND.UNA - 1, counted in `keepalive_probes_sent` and not in `zero_window_probes`, as Linux's
+        /// `tcp_keepalive_timer` sends it through `tcp_write_wakeup` with an empty write queue and counts
+        /// LINUX_MIB_TCPKEEPALIVE apart. False, and nothing counted here, when the pool or the device refused it; the
+        /// refusal was counted by the send.
+        [[nodiscard]] bool send_keepalive(ControlBlock& block) noexcept {
+            if (!send_bare_ack(block, Sequence{block.send.una.value - 1}, Edge::Offer, /*pure=*/false)) {
+                return false;
+            }
+            ++context_.counters.keepalive_probes_sent;
+            return true;
+        }
+
         /// RFC 793's reset for a segment with no connection: with ACK, sequence at its acknowledgement;
         /// without, sequence zero and acknowledgement past everything it occupied. Nothing to a source with no next
         /// hop, and nothing counted: the segment was counted under its own drop reason, and a refused send would only

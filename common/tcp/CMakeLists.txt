@@ -31,6 +31,7 @@ add_library(${TCP}.Stack INTERFACE
         connection/detail/connection_list.hpp
         connection/detail/control_block.hpp
         connection/detail/frame_template.hpp
+        connection/detail/keepalive.hpp
         connection/detail/loss_recovery.hpp
         connection/detail/rack.hpp
         connection/detail/rate_reduction.hpp
