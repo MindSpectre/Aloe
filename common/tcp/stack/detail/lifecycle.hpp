@@ -502,10 +502,10 @@ namespace aloe::tcp::detail {
          * unread) and above a gap, go back to the pool and its SACK blocks with them, since payload it is sent now
          * resets it before the peer's FIN and is refused after it. Otherwise it goes on as a full connection: its FIN
          * and unacknowledged data are resent, the peer's FIN is taken, and every segment meets the first checks.
-         * Whatever the third timer was armed for stops first; in FinWait2 it is then armed as the FIN-WAIT-2 timer,
-         * from now, as Linux's `__tcp_close` turns an orphan already in FIN_WAIT2 into a timewait sock of that substate
-         * (tcp.c:3265-3284); from FinWait1 it is armed when our FIN is acknowledged (`fin_acknowledged`). Counted in
-         * `connections_released`.
+         * Whatever the third timer was armed for stops first; in FinWait2, while the peer's FIN has not arrived, it is
+         * then armed as the FIN-WAIT-2 timer, from now, as Linux's `__tcp_close` turns an orphan already in FIN_WAIT2
+         * into a timewait sock of that substate (tcp.c:3265-3284); from FinWait1 it is armed when our FIN is
+         * acknowledged (`fin_acknowledged`). Counted in `connections_released`.
          */
         void hand_over(ControlBlock& block) noexcept {
             disarm_life(block);
@@ -522,7 +522,10 @@ namespace aloe::tcp::detail {
             return_chain(block);
             block.sack.drop();
             ++context_.counters.connections_released;
-            if (block.state == State::FinWait2) {
+            // The FIN-WAIT-2 timer is for a peer that never sends its FIN. In FinWait2 `finish_pending` is set by that
+            // FIN alone, arrived in order while its ACK waits for the device (`peer_closed`): released after it, the
+            // connection waits for that ACK only, as when the FIN comes after the release and ends the wait.
+            if (block.state == State::FinWait2 && !block.finish_pending) {
                 arm_fin_wait2(block);
             }
         }

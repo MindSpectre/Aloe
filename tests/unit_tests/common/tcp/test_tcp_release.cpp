@@ -962,6 +962,44 @@ TEST_P(TcpReleaseRefusing, ThePeersFinEndsTheWaitEvenWhileItsAckIsRefused) {
     EXPECT_FALSE(tcp_->in_use(index)) << "that ACK completed the close";
 }
 
+TEST_P(TcpReleaseRefusing, ReleaseAfterThePeersFinArmsNoTimer) {
+    // The other order: the peer's FIN arrives while the connection is still owned and its ACK is refused, so the state
+    // stays FinWait2, and only then is it released. The FIN-WAIT-2 timer is for a peer that never sends its FIN, so
+    // none is armed: the connection waits for the ACK alone, whichever came first, the FIN or the release.
+    configure_tcp({.fin_wait2_timeout = 2s});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer_.ack(fin[0]));
+    ASSERT_EQ(c->state(), State::FinWait2);
+    refuse();
+    receive(peer_.fin());
+    ASSERT_EQ(c->state(), State::FinWait2) << "the terminal ACK waits";
+    ASSERT_TRUE(c->peer_closed());
+    ASSERT_TRUE(c->unread().empty());
+    const std::uint32_t index = c->index();
+    c->release();
+    EXPECT_EQ(tcp_->counters().connections_released, 1U) << "handed over, nothing unread";
+    EXPECT_EQ(wheel_.pending(), 0U) << "no FIN-WAIT-2 timer: the FIN has arrived";
+    for (std::int64_t step = 1; step <= 6; ++step) {
+        advance(500ms);
+        EXPECT_TRUE(collect().empty()) << "the flush is refused at " << step * 500 << " ms";
+        EXPECT_TRUE(tcp_->in_use(index)) << "held at " << step * 500 << " ms";
+    }
+    EXPECT_EQ(tcp_->counters().released_fin_wait2_timeouts, 0U);
+    EXPECT_EQ(wheel_.pending(), 0U);
+    allow();
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "the ACK of the peer's FIN, at the flush";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+    EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_EQ(tcp_->counters().connections_closed, 1U);
+    EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+    EXPECT_FALSE(tcp_->in_use(index)) << "that ACK completed the close";
+}
+
 TEST_P(TcpReleaseRefusing, AResetTheDeviceRefusesStillFreesTheSlot) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
