@@ -79,6 +79,7 @@ TEST(StackSanity, FailsOnEveryDropAndRefusal) {
         {&TcpCounters::dropped_reset_challenged, "tcp.dropped_reset_challenged"},
         {&TcpCounters::dropped_syn_challenged,   "tcp.dropped_syn_challenged"  },
         {&TcpCounters::dropped_old_ack,          "tcp.dropped_old_ack"         },
+        {&TcpCounters::dropped_time_wait,        "tcp.dropped_time_wait"       },
         {&TcpCounters::handshakes_refused_mss,   "tcp.handshakes_refused_mss"  },
         {&TcpCounters::send_refused,             "tcp.send_refused"            },
         {&TcpCounters::commits_refused,          "tcp.commits_refused"         },

@@ -544,7 +544,8 @@ namespace {
         bool stack_isn_known = false;
     };
 
-    /// Runs `text` on a learning harness with an observer that records every call; returns the run and the record.
+    /// Runs `text` on a learning harness configured by its option lines, as the scripts binary and the capture build
+    /// theirs, with an observer that records every call; returns the run and the record.
     std::pair<std::expected<void, Failure>, std::vector<Observed>> run_observed(const std::string& text) {
         const auto script = parse_script(text);
         EXPECT_TRUE(script.has_value()) << script.error().message;
@@ -552,7 +553,7 @@ namespace {
         if (!script) {
             return {std::unexpected{Failure{.line = script.error().line, .message = script.error().message}}, seen};
         }
-        Harness harness{HarnessConfig{}};
+        Harness harness{aloe::scenario::configured(HarnessConfig{}, *script)};
         Runner runner{harness, *script};
         runner.observe([&seen](const aloe::scenario::Event& event,
                                const std::span<const Runner::Live> live,
@@ -586,24 +587,32 @@ TEST(RunnerObserver, SeesEveryLineAfterItSettles) {
 }
 
 TEST(RunnerObserver, AClosedConnectionIsListedUntilItsSlotIsFree) {
-    const auto [result, seen] = run_observed(std::string{passive_open} + "+0 close(4) = 0\n"
-                                                                         "+0 > F. 1:1(0) ack 1 win 65535\n"
-                                                                         "+0 < . 1:1(0) ack 2 win 65535\n"
-                                                                         "+0 < F. 1:1(0) ack 2 win 65535\n"
-                                                                         "+0 > . 2:2(0) ack 2 win 65534\n");
+    const auto [result, seen] = run_observed("--tcp_time_wait_ms=1000\n" + std::string{passive_open} +
+                                             "+0 close(4) = 0\n"
+                                             "+0 > F. 1:1(0) ack 1 win 65535\n"
+                                             "+0 < . 1:1(0) ack 2 win 65535\n"
+                                             "+0 < F. 1:1(0) ack 2 win 65535\n"
+                                             "+0 > . 2:2(0) ack 2 win 65534\n"
+                                             "+1 close(3) = 0\n");
     ASSERT_TRUE(result.has_value()) << result.error().message;
-    ASSERT_EQ(seen.size(), 13U);
+    ASSERT_EQ(seen.size(), 14U);
     using aloe::tcp::State;
     const std::vector<std::int64_t> four{4};
-    // The descriptor was closed at line 9 and the stack holds the connection: listed under 4 while its slot is taken.
+    // The descriptor was closed at the ninth event and the stack holds the connection: listed under 4 while its slot is
+    // taken.
     EXPECT_EQ(seen[8].descriptors, four);
     EXPECT_EQ(seen[8].states, std::vector<State>{State::FinWait1}) << "close(4)";
     EXPECT_EQ(seen[9].descriptors, four);
     EXPECT_EQ(seen[9].states, std::vector<State>{State::FinWait1}) << "the FIN";
     EXPECT_EQ(seen[10].descriptors, four);
     EXPECT_EQ(seen[10].states, std::vector<State>{State::FinWait2}) << "the ACK of the FIN";
-    EXPECT_TRUE(seen[11].descriptors.empty()) << "the peer's FIN completed the close, and the slot is free";
-    EXPECT_TRUE(seen[12].descriptors.empty());
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": the peer's FIN
+    // completed the close and the released connection waits, its slot taken, until `time_wait`, set to 1 s, has passed.
+    EXPECT_EQ(seen[11].descriptors, four);
+    EXPECT_EQ(seen[11].states, std::vector<State>{State::TimeWait}) << "the peer's FIN";
+    EXPECT_EQ(seen[12].descriptors, four);
+    EXPECT_EQ(seen[12].states, std::vector<State>{State::TimeWait}) << "the ACK of the peer's FIN";
+    EXPECT_TRUE(seen[13].descriptors.empty()) << "the wait ended a second later, and the slot is free";
 }
 
 TEST(RunnerObserver, IsNotCalledForAFailedLine) {

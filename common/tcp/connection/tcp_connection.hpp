@@ -177,13 +177,14 @@ namespace aloe::tcp {
         void close() noexcept {
             block_.stack.close(block_);
         }
-        /// RST now, Closed raised.
+        /// RST now, Closed raised. Nothing in Closed, and nothing in TimeWait, where nothing is left to take back.
         void abort() noexcept {
             block_.stack.abort(block_);
         }
         /// The owner's last call; the pointer is invalid after it and no event for the connection is raised again.
         /// After `close()`, in FinWait1, FinWait2, Closing or LastAck with nothing unread, the stack takes the
-        /// connection and finishes the close: no RST, and the slot is freed when the connection ends. Otherwise the
+        /// connection and finishes the close: no RST, and the slot is freed when the connection ends. In TimeWait the
+        /// stack takes it whatever is unread, with no RST, and the slot is freed when the wait ends. Otherwise the
         /// slot is freed now, after `abort()` unless Closed: a RST in every state but SynSent, also during the close
         /// with bytes unread.
         void release() noexcept {

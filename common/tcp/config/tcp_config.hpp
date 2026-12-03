@@ -16,7 +16,7 @@ namespace aloe::tcp {
         friend constexpr bool operator==(const Endpoint&, const Endpoint&) noexcept = default;
     };
 
-    /// The RFC 793 states minimal TCP has; no TIME_WAIT until phase 2.
+    /// A connection's RFC 9293 states; LISTEN is a port's (`Stack::listen`), not a connection's.
     enum class State : std::uint8_t {
         Closed,
         SynSent,
@@ -27,6 +27,7 @@ namespace aloe::tcp {
         CloseWait,
         Closing,
         LastAck,
+        TimeWait,  ///< After a close this side began, for `TcpConfig::time_wait`; appended, so no value moves.
     };
 
     /// Where a connection's loss recovery stands (`Connection::recovery_state`).
@@ -82,6 +83,9 @@ namespace aloe::tcp {
         /// The least a released connection waits in FinWait2 for the peer's FIN; the wait is the larger of it and 3.5
         /// times the RTO. Linux's tcp_fin_timeout.
         core::Duration fin_wait2_timeout = std::chrono::seconds{60};
+        /// How long a connection stays in TimeWait after a close this side began. Linux's TCP_TIMEWAIT_LEN; RFC 9293
+        /// says 2 MSL, four minutes.
+        core::Duration time_wait         = std::chrono::seconds{60};
         core::Duration user_timeout =
             core::Duration::zero();  ///< RFC 5482: unacknowledged this long ends the connection; zero is off.
         bool timestamps     = true;  ///< Offer and use RFC 7323 timestamps.
@@ -165,6 +169,12 @@ namespace aloe::tcp {
             if (fin_wait2_timeout <= core::Duration::zero() || fin_wait2_timeout < resolution ||
                 fin_wait2_timeout > core::Duration::max() / 4) {
                 throw std::invalid_argument{"TcpConfig: fin_wait2_timeout must be positive, at least the timer wheel's "
+                                            "resolution and fit a quarter of core::Duration"};
+            }
+            // No switch turns the wait off: zero is refused, as anything below the wheel's tick.
+            if (time_wait <= core::Duration::zero() || time_wait < resolution ||
+                time_wait > core::Duration::max() / 4) {
+                throw std::invalid_argument{"TcpConfig: time_wait must be positive, at least the timer wheel's "
                                             "resolution and fit a quarter of core::Duration"};
             }
             if (data_retries >= 63) {

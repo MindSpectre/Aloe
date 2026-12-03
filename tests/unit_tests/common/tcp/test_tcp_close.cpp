@@ -65,7 +65,8 @@ TEST_P(TcpClose, LocalFirst) {
     ASSERT_TRUE(event.has_value());
     EXPECT_EQ(event->events, Events{aloe::stream::Event::Acked});
     receive(peer_.fin());
-    EXPECT_EQ(c->state(), State::Closed);
+    // The life-cycle design: "A connection enters it when the close that this side began is complete".
+    EXPECT_EQ(c->state(), State::TimeWait);
     EXPECT_TRUE(c->peer_closed());
     frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U) << "the terminal ACK was queued before Closed was published";
@@ -76,10 +77,18 @@ TEST_P(TcpClose, LocalFirst) {
     EXPECT_EQ(tcp_->counters().connections_closed, 1U);
     EXPECT_EQ(tcp_->counters().control_segments_sent, 2U) << "the SYN-ACK and the FIN";
     c->release();
-    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
-    EXPECT_EQ(tcp_->slots_in_use(), 0U);
     EXPECT_TRUE(collect().empty()) << "a normal close sends no RST on release";
     EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": the wait holds
+    // the flow and the slot for `time_wait`, 60 s, released or not.
+    EXPECT_EQ(tcp_->table_size(), 1U);
+    EXPECT_EQ(tcp_->slots_in_use(), 1U);
+    advance(59900ms);
+    EXPECT_EQ(tcp_->table_size(), 1U) << "at 59.9 s";
+    advance(100ms);
+    EXPECT_EQ(tcp_->table_size(), 0U) << "at 60 s";
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+    EXPECT_TRUE(collect().empty()) << "the wait ends in silence";
 }
 
 TEST_P(TcpClose, KeepsAnOpenPreparationForTheApplication) {
@@ -145,7 +154,8 @@ TEST_P(TcpClose, Simultaneous) {
     ASSERT_EQ(frames.size(), 1U) << "a FIN in FinWait1 is acknowledged at once";
     EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
     receive(peer_.ack(fin[0]));
-    EXPECT_EQ(c->state(), State::Closed);
+    // The life-cycle design: "A connection enters it when the close that this side began is complete".
+    EXPECT_EQ(c->state(), State::TimeWait);
     EXPECT_TRUE(poll()->events.closed());
     EXPECT_EQ(tcp_->counters().connections_closed, 1U);
 }
@@ -313,7 +323,8 @@ TEST_P(TcpClose, AJoinThatReachesTheFinInFinWait2SendsOneAckAndCloses) {
     receive(peer_.segment({TcpFlag::Fin, TcpFlag::Ack}, {}, base + 100U, peer_.rcv_nxt()));
     std::ignore = collect_queued();
     receive(peer_.segment({TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(100), base, peer_.rcv_nxt()));
-    EXPECT_EQ(c->state(), State::Closed) << "the terminal ACK left";
+    // The life-cycle design: "A connection enters it when the close that this side began is complete".
+    EXPECT_EQ(c->state(), State::TimeWait) << "the terminal ACK left";
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "one ACK, none on the closed connection";
     EXPECT_EQ(frames[0].tcp->acknowledgement, base + 101U);
@@ -666,7 +677,8 @@ TEST_P(TcpCloseRefusing, FinalAckSurvivesRefusalAndClosedWaitsForIt) {
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "flush retried the terminal ACK";
     EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
-    EXPECT_EQ(c->state(), State::Closed);
+    // The life-cycle design: "A connection enters it when the close that this side began is complete".
+    EXPECT_EQ(c->state(), State::TimeWait);
     EXPECT_EQ(poll()->events, Events{aloe::stream::Event::Closed});
     EXPECT_EQ(tcp_->counters().connections_closed, 1U);
 }
@@ -691,7 +703,8 @@ TEST_P(TcpCloseRefusing, DuplicateFinAfterRefusedAckFinishesTheClose) {
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U) << "the duplicate's immediate ACK left without a flush";
     EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
-    EXPECT_EQ(c->state(), State::Closed) << "that ACK was the terminal one";
+    // The life-cycle design: "A connection enters it when the close that this side began is complete".
+    EXPECT_EQ(c->state(), State::TimeWait) << "that ACK was the terminal one";
     const auto closed = poll();
     ASSERT_TRUE(closed.has_value()) << "Closed is raised by whichever ACK finally leaves";
     EXPECT_EQ(closed->events, Events{aloe::stream::Event::Closed});

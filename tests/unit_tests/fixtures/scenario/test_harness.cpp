@@ -198,6 +198,28 @@ TEST(Harness, ConfiguredAppliesTheReleasedRetries) {
     EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.released_retries, 8U) << "untouched";
 }
 
+TEST(Harness, ConfiguredAppliesTheFinWait2Timeout) {
+    const auto script =
+        aloe::scenario::parse_script("--tcp_fin_wait2_timeout_ms=1000\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *script).tcp.fin_wait2_timeout, std::chrono::seconds{1});
+    const auto plain = aloe::scenario::parse_script("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.fin_wait2_timeout, std::chrono::seconds{60})
+        << "untouched";
+}
+
+TEST(Harness, ConfiguredAppliesTheTimeWait) {
+    const auto script =
+        aloe::scenario::parse_script("--tcp_time_wait_ms=2000\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *script).tcp.time_wait, std::chrono::seconds{2});
+    const auto plain = aloe::scenario::parse_script("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.time_wait, std::chrono::seconds{60})
+        << "untouched";
+}
+
 TEST(Harness, BothPoliciesBuild) {
     aloe::scenario::NoCongestionHarness harness{HarnessConfig{}};
     EXPECT_EQ(harness.tcp().capacity(), aloe::tcp::TcpConfig{}.connections);

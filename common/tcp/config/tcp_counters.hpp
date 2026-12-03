@@ -97,6 +97,15 @@ namespace aloe::tcp {
         std::uint64_t released_timed_out          = 0;
         /// Released connections ended by the peer's RST. Not counted in `connections_reset`.
         std::uint64_t released_reset              = 0;
+        /// Connections that entered TimeWait: a close this side began, completed. Each is also one of
+        /// `connections_closed`.
+        std::uint64_t time_waits                  = 0;
+        /// Waits ended by the peer's RST exactly at RCV.NXT (Linux's TIME_WAIT assassination, `tcp_rfc1337` off).
+        std::uint64_t time_wait_reset             = 0;
+        /// Released waits whose slot a new connection took at a full table, the oldest first.
+        std::uint64_t time_wait_taken             = 0;
+        /// Waits ended by a SYN that opened a new connection on the same four-tuple.
+        std::uint64_t time_wait_reopened          = 0;
 
         std::uint64_t dropped_bad_header    = 0;
         std::uint64_t dropped_bad_checksum  = 0;
@@ -127,6 +136,9 @@ namespace aloe::tcp {
         /// included, and each drew a challenge ACK, or was held back by the limiter. An ACK above SND.NXT stays in
         /// `dropped_unexpected`.
         std::uint64_t dropped_old_ack          = 0;
+        /// Segments that arrived for a connection in TimeWait, each handled by the wait's own rules (answered,
+        /// restarting or ending it, or ignored) and none taken, but a SYN that opened a new connection.
+        std::uint64_t dropped_time_wait        = 0;
 
         std::uint64_t send_refused        = 0;
         std::uint64_t send_unresolved     = 0;

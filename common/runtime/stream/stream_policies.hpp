@@ -145,10 +145,11 @@ namespace aloe::runtime::detail {
                 }
                 return WaitOutcome{.error = *error};
             }
-            if (c.state() == tcp::State::Closed) {
-                // Closed with no terminal recorded: the terminal event is raised and not yet drained, as when a
-                // retransmit timer times out inside run_once and the chain that runs next starts this sender.
-                // Read it from the undrained flags, mapped as the wake pass maps it for a Closed wait.
+            if (c.state() == tcp::State::Closed || c.state() == tcp::State::TimeWait) {
+                // Closed, or TimeWait, which a close this side began enters with `Closed` raised, with no terminal
+                // recorded: the terminal event is raised and not yet drained, as when a retransmit timer times out
+                // inside run_once, or the peer's FIN completes the close, and the chain that runs next starts this
+                // sender. Read it from the undrained flags, mapped as the wake pass maps it for a Closed wait.
                 const stream::Events pending = c.events();
                 if (pending.timed_out()) {
                     return WaitOutcome{.error = stream::Error::TimedOut};

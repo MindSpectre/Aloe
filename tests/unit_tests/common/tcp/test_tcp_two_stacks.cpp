@@ -418,8 +418,19 @@ TEST_P(TcpTwoStacks, EchoAcrossMssAndClose) {
     EXPECT_EQ(sc.dropped_out_of_window + cc.dropped_out_of_window, 0U);
     EXPECT_EQ(sc.dropped_no_slot + sc.dropped_no_node, 0U);
     // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
-    EXPECT_EQ(server_.tcp.slots_in_use() + client_.tcp.slots_in_use(), 0U);
-    EXPECT_EQ(server_.wheel.pending() + client_.wheel.pending(), 0U);
+    EXPECT_EQ(server_.tcp.slots_in_use(), 0U);
+    EXPECT_EQ(server_.wheel.pending(), 0U);
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": the client
+    // closed first, so its connection, released at Closed, waits in TimeWait, and the server, which closed second, has
+    // none. The client's slot and timer are gone once `time_wait`, 60 s, has passed.
+    EXPECT_EQ(cc.time_waits, 1U);
+    EXPECT_EQ(sc.time_waits, 0U);
+    EXPECT_EQ(client_.tcp.released_in_time_wait(), 1U);
+    EXPECT_EQ(client_.tcp.slots_in_use(), 1U);
+    EXPECT_EQ(client_.wheel.pending(), 1U);
+    client_.receive(now_ + 60s);
+    EXPECT_EQ(client_.tcp.slots_in_use(), 0U);
+    EXPECT_EQ(client_.wheel.pending(), 0U);
 }
 
 TEST_P(TcpTwoStacksMixed, AStaticStackAndALearningStackTalk) {

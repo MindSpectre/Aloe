@@ -1,5 +1,5 @@
-// We close first: FIN, the peer's ACK, the peer's FIN, our ACK at once. The slot is released at Closed, so
-// nothing follows. There is no TIME_WAIT in this phase.
+// We close first: FIN, the peer's ACK, the peer's FIN and our ACK at once; the connection close(4) handed to the stack
+// then waits in TimeWait, as Linux's orphan does in a timewait sock, and the peer's FIN sent again is acknowledged again.
 0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
 +0 bind(3, ..., ...) = 0
 +0 listen(3, 1) = 0
@@ -15,5 +15,12 @@
 +0 < F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>
 +0 > . 2:2(0) ack 2 win 65534 <nop,nop,TS val 0 ecr 100>
 
-// Five quiet seconds: nothing is retransmitted once the connection is Closed.
+// The peer's FIN again a second later, at its old number, as if our ACK had been lost: the wait answers it as Linux's
+// `tcp_timewait_state_process` does, with <SEQ=SND.NXT><ACK=RCV.NXT>, every time, since a FIN occupies sequence space
+// and so never goes through the limiter. The window restates the edge last offered, 65534 above RCV.NXT, the peer
+// offering no scaling; TS val is the clock's 1000 ms past the SYN-ACK's 0, and the echo TS.Recent, 100.
++1 < F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>
++0 > . 2:2(0) ack 2 win 65534 <nop,nop,TS val 1000 ecr 100>
+
+// Five quiet seconds: the wait, which the FIN again restarted for 60 s, sends nothing of its own.
 +5 close(3) = 0

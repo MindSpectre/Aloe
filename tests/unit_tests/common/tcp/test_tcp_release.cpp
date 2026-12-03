@@ -215,6 +215,16 @@ TEST_P(TcpRelease, AReleasedConnectionResendsItsFinAndCompletes) {
     EXPECT_EQ(tcp_->counters().resets_sent, 0U);
     EXPECT_EQ(tcp_->counters().connections_closed, 1U);
     EXPECT_EQ(tcp_->pending_events(), 0U) << "no PeerClosed, no Closed";
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": the released
+    // connection waits in TimeWait, and its slot is free once `time_wait`, 60 s, has passed.
+    EXPECT_EQ(tcp_->released_in_time_wait(), 1U);
+    EXPECT_EQ(tcp_->slots_in_use(), 1U);
+    advance(59900ms);
+    EXPECT_EQ(tcp_->slots_in_use(), 1U) << "at 59.9 s";
+    advance(100ms);
+    EXPECT_EQ(tcp_->slots_in_use(), 0U) << "free at 60 s";
+    EXPECT_EQ(tcp_->released_in_time_wait(), 0U);
+    EXPECT_EQ(tcp_->pending_events(), 0U);
 }
 
 TEST_P(TcpRelease, ReleaseDropsAPendingEvent) {
@@ -308,7 +318,14 @@ TEST_P(TcpRelease, DataAfterThePeersFinIsNotAReset) {
         EXPECT_EQ(tcp_->connection(index).state(), state);
         receive(peer.segment({TcpFlag::Ack}, {}, peer.snd_nxt(), fin_end));  // the ACK of our FIN
         EXPECT_TRUE(collect().empty());
-        EXPECT_FALSE(tcp_->in_use(index)) << "the close completed";
+        // The life-cycle design: "A connection enters it when the close that this side began is complete": in Closing
+        // the close was ours first, and the released connection waits, its slot held; LastAck ends with the slot free.
+        if (state == State::Closing) {
+            EXPECT_EQ(tcp_->connection(index).state(), State::TimeWait) << "the close completed";
+            EXPECT_TRUE(tcp_->in_use(index));
+        } else {
+            EXPECT_FALSE(tcp_->in_use(index)) << "the close completed";
+        }
         EXPECT_EQ(tcp_->counters().connections_closed, closed_before + 1);
         EXPECT_EQ(tcp_->counters().resets_sent, 0U);
     }
@@ -707,8 +724,13 @@ TEST_P(TcpRelease, ThePeersFinBeforeTheTimerCompletesTheClose) {
     EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
     EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
     EXPECT_EQ(tcp_->counters().connections_closed, 1U);
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": the third timer
+    // runs for the wait now, the FIN-WAIT-2 timer gone, and the slot is free when the wait ends.
+    EXPECT_EQ(tcp_->connection(index).state(), State::TimeWait);
+    EXPECT_EQ(wheel_.pending(), 1U) << "the wait's timer alone";
+    advance(60s);
     EXPECT_FALSE(tcp_->in_use(index));
-    EXPECT_EQ(wheel_.pending(), 0U) << "the FIN-WAIT-2 timer went with the slot";
+    EXPECT_EQ(wheel_.pending(), 0U);
     EXPECT_EQ(tcp_->counters().released_fin_wait2_timeouts, 0U);
 }
 
@@ -801,9 +823,13 @@ TEST_P(TcpRelease, AbortOfAReleasedConnectionIsRejected) {
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "the ACK of the peer's FIN";
     EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
-    EXPECT_FALSE(tcp_->in_use(index)) << "the close completed";
-    EXPECT_EQ(tcp_->counters().connections_closed, 1U);
+    EXPECT_EQ(tcp_->counters().connections_closed, 1U) << "the close completed";
     EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": the slot is free
+    // once the wait ends.
+    EXPECT_EQ(tcp_->connection(index).state(), State::TimeWait);
+    advance(60s);
+    EXPECT_FALSE(tcp_->in_use(index));
 }
 
 TEST_P(TcpRelease, AnEndInsideASegmentLeavesNothingBehind) {
@@ -923,8 +949,12 @@ TEST_P(TcpReleaseRefusing, DataAfterThePeersFinWhileItsAckWaitsIsNotAReset) {
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "the ACK the flush retried, and no RST";
     EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
-    EXPECT_FALSE(tcp_->in_use(index)) << "that ACK completed the close";
-    EXPECT_EQ(tcp_->counters().connections_closed, 1U);
+    EXPECT_EQ(tcp_->counters().connections_closed, 1U) << "that ACK completed the close";
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": the slot is free
+    // once the wait ends.
+    EXPECT_EQ(tcp_->connection(index).state(), State::TimeWait);
+    advance(60s);
+    EXPECT_FALSE(tcp_->in_use(index));
 }
 
 TEST_P(TcpReleaseRefusing, ThePeersFinEndsTheWaitEvenWhileItsAckIsRefused) {
@@ -958,8 +988,12 @@ TEST_P(TcpReleaseRefusing, ThePeersFinEndsTheWaitEvenWhileItsAckIsRefused) {
     ASSERT_EQ(frames.size(), 1U) << "the ACK of the peer's FIN, at the flush";
     EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
     EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
-    EXPECT_EQ(tcp_->counters().connections_closed, 1U);
-    EXPECT_FALSE(tcp_->in_use(index)) << "that ACK completed the close";
+    EXPECT_EQ(tcp_->counters().connections_closed, 1U) << "that ACK completed the close";
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": the slot is free
+    // once the wait ends.
+    EXPECT_EQ(tcp_->connection(index).state(), State::TimeWait);
+    advance(60s);
+    EXPECT_FALSE(tcp_->in_use(index));
 }
 
 TEST_P(TcpReleaseRefusing, ReleaseAfterThePeersFinArmsNoTimer) {
@@ -995,9 +1029,13 @@ TEST_P(TcpReleaseRefusing, ReleaseAfterThePeersFinArmsNoTimer) {
     ASSERT_EQ(frames.size(), 1U) << "the ACK of the peer's FIN, at the flush";
     EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
     EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
-    EXPECT_EQ(tcp_->counters().connections_closed, 1U);
+    EXPECT_EQ(tcp_->counters().connections_closed, 1U) << "that ACK completed the close";
     EXPECT_EQ(tcp_->counters().resets_sent, 0U);
-    EXPECT_FALSE(tcp_->in_use(index)) << "that ACK completed the close";
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": the slot is free
+    // once the wait ends.
+    EXPECT_EQ(tcp_->connection(index).state(), State::TimeWait);
+    advance(60s);
+    EXPECT_FALSE(tcp_->in_use(index));
 }
 
 TEST_P(TcpReleaseRefusing, AResetTheDeviceRefusesStillFreesTheSlot) {

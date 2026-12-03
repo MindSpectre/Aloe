@@ -26,6 +26,8 @@ namespace aloe::scenario {
                 return "Closing";
             case tcp::State::LastAck:
                 return "LastAck";
+            case tcp::State::TimeWait:
+                return "TimeWait";
         }
         std::unreachable();
     }

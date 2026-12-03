@@ -39,6 +39,7 @@ namespace aloe::benchmarks {
         expect_zero(tcp.dropped_reset_challenged, "tcp.dropped_reset_challenged");
         expect_zero(tcp.dropped_syn_challenged, "tcp.dropped_syn_challenged");
         expect_zero(tcp.dropped_old_ack, "tcp.dropped_old_ack");
+        expect_zero(tcp.dropped_time_wait, "tcp.dropped_time_wait");
         expect_zero(tcp.handshakes_refused_mss, "tcp.handshakes_refused_mss");
         expect_zero(tcp.send_refused, "tcp.send_refused");
         expect_zero(tcp.commits_refused, "tcp.commits_refused");

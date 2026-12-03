@@ -127,10 +127,14 @@ namespace aloe::tcp::detail {
             }
             ControlBlock& block = context_.blocks[*found];
             // A connection leaves the flow table when it becomes Closed (`Lifecycle::set_closed`), so a segment for a
-            // Closed one took the no-connection path above.
+            // Closed one took the no-connection path above; TimeWait takes its place in the dispatch.
             assert(block.state != State::Closed && "a Closed connection is not in the flow table");
             if (block.state == State::SynSent) {
                 receive_syn_sent(block, datagram, segment);
+                return;
+            }
+            if (block.state == State::TimeWait) {
+                receive_time_wait(block, datagram, segment);
                 return;
             }
             receive_synchronized(block, datagram, segment);
@@ -493,6 +497,57 @@ namespace aloe::tcp::detail {
         }
 
         /**
+         * A segment for a connection in TimeWait, step by step as Linux's `tcp_timewait_state_process`
+         * (tcp_minisocks.c:118-289) takes it (the life-cycle design, "TIME_WAIT"), with none of the first checks of a
+         * synchronized connection: the acknowledgement number is never read and no challenge ACK is sent. Every segment
+         * is counted in `dropped_time_wait`, since none is taken. The design's step 2, a newer SYN that opens a new
+         * connection on the four-tuple, is not here: every SYN is step 4's.
+         */
+        void receive_time_wait(ControlBlock& block, Datagram& /*datagram*/, const Segment& segment) noexcept {
+            const wire::TcpHeader& header = segment.header;
+            const bool rst                = header.flags.has(wire::TcpFlag::Rst);
+            ++context_.counters.dropped_time_wait;
+
+            // 0. PAWS, when the connection uses timestamps, as the wait applies it: a RST is held to it too, unless
+            // TS.Recent is at least 60 s old, where RFC 7323 5.2 exempts every RST and Linux's `tcp_paws_reject` does
+            // not (`Timestamps::rejects_in_time_wait`). Remembered, not acted on yet.
+            const bool paws = block.timestamps.rejects_in_time_wait(segment.ts_value, rst, context_.now);
+
+            // 1. Exactly at RCV.NXT, past PAWS, empty or a RST. A RST ends the wait: where this departs from RFC 1337,
+            // which recommends ignoring every RST in TIME-WAIT, it follows Linux, whose `tcp_rfc1337` is off by
+            // default. Anything else restarts the wait and moves TS.Recent, and draws no answer: where this departs
+            // from RFC 9293, which restarts it only for a FIN that comes again, it follows Linux, which restarts it for
+            // an empty segment at RCV.NXT too.
+            if (!paws && header.sequence == block.receive.next() && (segment.length() == 0 || rst)) {
+                if (rst) {
+                    lifecycle_.end_wait(block, WaitEnd::Reset);  // the block is not read again
+                    return;
+                }
+                lifecycle_.restart_wait(block);
+                block.timestamps.update(segment.ts_value, header.sequence, context_.now);
+                return;
+            }
+
+            // 3. Any other RST is dropped in silence: where this departs from RFC 9293 3.10.7.4, which applies RFC
+            // 5961's challenge in TIME-WAIT too, it follows Linux, which checks no acknowledgement number there either.
+            if (rst) {
+                return;
+            }
+
+            // 4. Everything else: a FIN that comes again, data, an ACK out of place, a SYN. It restarts the wait when
+            // it carries an ACK or failed PAWS, as Linux's does, a restart RFC 9293 keeps for the FIN alone; a SYN
+            // without ACK that passed PAWS may be a new connection's with a number below RCV.NXT, so it restarts
+            // nothing. It is answered with <SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>, the edge restated (`answer_refused`):
+            // at once when it occupies sequence space, so a FIN that comes again is acknowledged every time, and
+            // through the limiter when it occupies none or carries a SYN. A SYN is answered so, as Linux answers it,
+            // where RFC 6191 drops in silence one that is not newer.
+            if (header.flags.has(wire::TcpFlag::Ack) || paws) {
+                lifecycle_.restart_wait(block);
+            }
+            answer_refused(block, segment);
+        }
+
+        /**
          * The sequence check against RCV.NXT and the offered edge (RFC 9293 3.10.7.4), with Linux's two allowances
          * (`tcp_sequence`): a FIN's own number is never held against the edge, since it takes no slot, and a segment
          * that occupies no sequence space is acceptable at the edge itself, where a peer that filled the window above a
@@ -633,7 +688,8 @@ namespace aloe::tcp::detail {
         /**
          * An ACK that passed `accept_ack`. In SynReceived it completes the passive open. What an acceptable ACK does to
          * the send side is the AckProcessor's (`AckProcessor::on_ack`); this step publishes what it reports, `Acked`
-         * and `Writable`, and moves the close on once our FIN is acknowledged. False when the connection finished.
+         * and `Writable`, and moves the close on once our FIN is acknowledged. False when the connection finished, at
+         * Closed or in TimeWait: the segment that completed the close has nothing left to do.
          */
         [[nodiscard]] bool receive_ack(ControlBlock& block, const Segment& segment) noexcept {
             const wire::TcpHeader& header = segment.header;
@@ -656,8 +712,13 @@ namespace aloe::tcp::detail {
             if (outcome.writable) {
                 lifecycle_.raise(block, stream::Event::Writable);
             }
+            // Only a finish ends the connection here, so with none pending the segment goes on, at the cost of the test
+            // `maybe_finish` makes first anyway.
+            if (!block.finish_pending) {
+                return true;
+            }
             lifecycle_.maybe_finish(block);
-            return block.state != State::Closed;
+            return block.state != State::Closed && block.state != State::TimeWait;
         }
 
         /**

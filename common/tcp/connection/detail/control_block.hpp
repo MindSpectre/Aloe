@@ -136,7 +136,8 @@ namespace aloe::tcp::detail {
         /// first.
         void clear() noexcept {
             assert(!timer.armed() && !ack_timer.armed() && !life_timer.armed());
-            assert(!event_link.linked && !ack_link.linked && !retry_link.linked && !deferred_link.linked);
+            assert(!event_link.linked && !ack_link.linked && !retry_link.linked && !deferred_link.linked &&
+                   !wait_link.linked);
             assert(receive.segments() == 0 && !reassembly.holds() && queue.empty() &&
                    "the stack returns the packets first");
             state            = State::Closed;
@@ -233,6 +234,9 @@ namespace aloe::tcp::detail {
         /// The third wheel timer, the Lifecycle's: armed for one use at a time, which `life_kind` names.
         TimerNode life_timer;
         LifeTimerKind life_kind = LifeTimerKind::None;  ///< What `life_timer` is armed for.
+        /// On the Lifecycle's list of released connections in TimeWait, in the order they joined; at the cold end, with
+        /// the third timer, since no segment of a live connection reads it.
+        Link<ControlBlock> wait_link{};
     };
 
 }  // namespace aloe::tcp::detail

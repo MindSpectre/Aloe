@@ -217,9 +217,15 @@ namespace aloe::tcp {
             return lifecycle_.table_size();
         }
         /// For tests and monitoring: the slots taken, owned or not. A Closed connection holds its slot until
-        /// `release()` and is no longer in the flow table, so this can exceed `table_size()`.
+        /// `release()` and is no longer in the flow table, so this can exceed `table_size()`; one in TimeWait holds
+        /// both until its wait ends, released or not.
         [[nodiscard]] std::size_t slots_in_use() const noexcept {
             return lifecycle_.slots_in_use();
+        }
+        /// For tests and monitoring: the connections released and waiting in TimeWait, whose slots a full table takes,
+        /// the oldest first.
+        [[nodiscard]] std::size_t released_in_time_wait() const noexcept {
+            return lifecycle_.released_in_time_wait();
         }
         /// For tests and monitoring: whether the slot `index` is a connection's, from the open that took it until it
         /// is freed.
