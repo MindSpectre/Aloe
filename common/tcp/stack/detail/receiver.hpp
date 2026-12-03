@@ -32,9 +32,10 @@ namespace aloe::tcp::detail {
      * RST, SYN, ACK, payload, FIN, a segment at RCV.NXT with no room for its payload going as far as its ACK before
      * the payload is refused) with RFC 5961's positions for a RST, its rules for a SYN and for an ACK and their
      * challenge ACKs, the answers that go through the connection's limiter, the hold of a segment above a gap and the
-     * join when it fills, and `consume`. It owns no state; it drives the block's receive side, reassembly queue and
-     * limiter, hands an acceptable ACK to the AckProcessor, leaves every change of the connection's state to the
-     * Lifecycle and sends through the Transmitter, in place, as each step of the procedure asks.
+     * join when it fills, the reset of a released connection that data arrives for, and `consume`. It owns no state; it
+     * drives the block's receive side, reassembly queue and limiter, hands an acceptable ACK to the AckProcessor,
+     * leaves every change of the connection's state to the Lifecycle and sends through the Transmitter, in place, as
+     * each step of the procedure asks.
      */
     template <typename Ip, typename CongestionControl>
     class Receiver {
@@ -440,6 +441,21 @@ namespace aloe::tcp::detail {
             if (!receive_ack(block, segment)) {
                 return;
             }
+
+            // A connection released during its close takes no data: past the ACK step a block nobody owns is a
+            // released one, since the handshake's ACK made a passive open its owner's. Payload beyond RCV.NXT, or a FIN
+            // above it, is answered with RFC 793's reset built from the segment, `<SEQ=SEG.ACK><CTL=RST>`, and the slot
+            // is freed: RFC 1122 4.2.2.13, "if new data is received after CLOSE is called, its TCP SHOULD send a RST",
+            // as Linux's `tcp_rcv_state_process` resets an orphan (TCPAbortOnData). A pure ACK and the FIN at RCV.NXT
+            // are not data. In Closing and LastAck, past the peer's FIN, this departs from Linux, which drops a segment
+            // that starts at or above RCV.NXT there, and from RFC 9293 3.10.7.4, which ignores the segment text.
+            if (!block.owned && (segment.payload_length > 0 ||
+                                 (sequenced == Sequenced::AboveGap && segment.header.flags.has(wire::TcpFlag::Fin)))) {
+                transmitter_.reply_reset(datagram.source, segment.header, segment.length());
+                lifecycle_.released_data(block);
+                return;
+            }
+
             if (sequenced == Sequenced::AboveGap) {
                 receive_above_gap(block, datagram, segment);
                 return;

@@ -313,6 +313,16 @@ TEST(ParseScript, ParsesTheMinPeerMssLine) {
     EXPECT_NE(wide.error().message.find("out of range"), std::string_view::npos);
 }
 
+TEST(ParseScript, ParsesTheReleasedRetriesLine) {
+    const auto script = parse_script("--tcp_released_retries=3\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value()) << script.error().message;
+    EXPECT_EQ(script->tcp, (aloe::scenario::ScriptTcpOptions{.released_retries = 3}));
+    const auto twice = parse_script("--tcp_released_retries=3\n--tcp_released_retries=4\n");
+    ASSERT_FALSE(twice.has_value());
+    EXPECT_NE(twice.error().message.find("given twice"), std::string_view::npos);
+    EXPECT_FALSE(parse_script("--tcp_released_retries=256\n").has_value()) << "a count of expiries fits eight bits";
+}
+
 TEST(ParseScript, ARepeatedReceiveSideLineIsAnError) {
     const auto twice = parse_script("--tcp_sack=1\n--tcp_sack=1\n");
     ASSERT_FALSE(twice.has_value());

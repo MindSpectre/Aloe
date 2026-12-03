@@ -19,15 +19,16 @@
 #include <detail/transmitter.hpp>
 #include <flow_table.hpp>
 #include <tcp_config.hpp>
+#include <tcp_counters.hpp>
 
 namespace aloe::tcp::detail {
 
     /**
      * @brief A connection's life: the slot taken and bound, the handshake's numbers computed, every change of state
      * from the open to `Closed`, the events raised, the end of a connection whose timer gave up, `close`, `abort`
-     * and `release`. It owns the connection table, the ISN generator and the event list, and calls down into the
-     * Transmitter. No other part writes a connection's state: the Receiver says what arrived and the Lifecycle
-     * moves the connection on.
+     * and `release`, and the connection `release` hands to the stack during its close and every way that one ends. It
+     * owns the connection table, the ISN generator and the event list, and calls down into the Transmitter. No other
+     * part writes a connection's state: the Receiver says what arrived and the Lifecycle moves the connection on.
      */
     template <typename Ip, typename CongestionControl>
     class Lifecycle {
@@ -148,7 +149,12 @@ namespace aloe::tcp::detail {
         }
 
         // Events.
+        /// Nothing for a connection nobody owns: a passive open not yet accepted, or one released during its close,
+        /// which raises no event (the life-cycle design, "A released connection").
         void raise(ControlBlock& block, const stream::Event event) noexcept {
+            if (!block.owned) {
+                return;
+            }
             block.events |= event;
             if (!events_.contains(block)) {
                 events_.push_back(block);
@@ -250,10 +256,10 @@ namespace aloe::tcp::detail {
             }
         }
 
-        /// The peer's RST was accepted: a passive open nobody took is freed silently; any other connection is Closed
-        /// with `Reset` raised.
+        /// The peer's RST was accepted: a passive open nobody took, or a released connection, is freed silently; any
+        /// other connection is Closed with `Reset` raised.
         void peer_reset(ControlBlock& block) noexcept {
-            if (discard_unowned(block)) {
+            if (end_unowned(block, &TcpCounters::released_reset)) {
                 return;
             }
             ++context_.counters.connections_reset;
@@ -281,10 +287,51 @@ namespace aloe::tcp::detail {
             raise(block, stream::Event::Closed);
         }
 
+        /**
+         * The owner's last call (the life-cycle design, "Ownership: what `release()` means"). In FinWait1, FinWait2,
+         * Closing and LastAck, the close under way, with nothing unread, the stack takes the connection and finishes
+         * the close (`hand_over`): no RST, and the slot is freed when the connection ends. With bytes unread there, a
+         * RST as `abort` sends it, since data was thrown away (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's
+         * `__tcp_close`), counted in `release_resets_unread`. What is held above a gap and the peer's FIN are not
+         * unread. In Established, CloseWait and SynSent `abort` first, as before; in Closed nothing is sent. Every
+         * path but the hand-over frees the slot here.
+         */
         void release(ControlBlock& block) noexcept {
-            if (block.state != State::Closed) {
-                abort(block);
+            // A connection the stack holds was released once already: its handle has been invalid since. A free slot
+            // is not taken and goes on to `free_slot`'s own assertion. A release build ignores the call.
+            assert((!block.taken || block.owned) && "release of a connection the stack holds");
+            if (block.taken && !block.owned) {
+                return;
             }
+            switch (block.state) {
+                case State::FinWait1:
+                case State::FinWait2:
+                case State::Closing:
+                case State::LastAck:
+                    if (block.receive.unread() == 0) {
+                        hand_over(block);
+                        return;
+                    }
+                    ++context_.counters.release_resets_unread;
+                    abort(block);
+                    break;
+                case State::SynSent:
+                case State::SynReceived:  // never the owner's: asserted above
+                case State::Established:
+                case State::CloseWait:
+                    abort(block);
+                    break;
+                case State::Closed:
+                    break;
+            }
+            free_slot(block);
+        }
+
+        /// Data arrived for a released connection and its RST was sent, or refused (`Receiver::receive_synchronized`):
+        /// counted, and the slot freed.
+        void released_data(ControlBlock& block) noexcept {
+            assert(!block.owned && "only a released connection is reset for the data it is sent");
+            ++context_.counters.released_reset_on_data;
             free_slot(block);
         }
 
@@ -354,6 +401,9 @@ namespace aloe::tcp::detail {
         /// flow table"): a segment for it is then one for no connection, and a SYN to a listener opens another
         /// connection in a slot of its own while the owner still holds this one.
         void set_closed(ControlBlock& block) noexcept {
+            // A connection nobody owns ends through `end_unowned`, `finish` or `released_data`, each of which frees
+            // its slot: a Closed connection is always its owner's to release.
+            assert(block.owned && "only an owned connection becomes Closed");
             if (block.state == State::SynSent) {
                 // The offers were never answered: nothing was negotiated.
                 block.timestamps.withdraw();
@@ -375,20 +425,50 @@ namespace aloe::tcp::detail {
             block.sack.drop();  // nothing is held above the gap any more, so nothing is reported
         }
 
+        /// The close is complete, in FinWait2, Closing or LastAck (`maybe_finish`): counted, then a released
+        /// connection's slot is freed, and an owned connection becomes Closed with `Closed` raised.
         void finish(ControlBlock& block) noexcept {
-            set_closed(block);
             ++context_.counters.connections_closed;
+            if (!block.owned) {
+                free_slot(block);
+                return;
+            }
+            set_closed(block);
             raise(block, stream::Event::Closed);
         }
 
-        /// A passive open nobody took ends silently, whatever ended it: counted and its slot freed. True when `block`
-        /// was one, and is gone.
-        [[nodiscard]] bool discard_unowned(ControlBlock& block) noexcept {
+        /**
+         * `release()` during the close with nothing unread: the stack takes the connection (the life-cycle design, "A
+         * released connection"). It is owned no more, so it raises nothing (`raise`); its pending events go and it
+         * leaves the event list; an open preparation is dropped; the packets it holds, in order (none, as nothing is
+         * unread) and above a gap, go back to the pool and its SACK blocks with them, since any payload it is sent
+         * now resets it. Otherwise it goes on as a full connection: its FIN and unacknowledged data are resent, the
+         * peer's FIN is taken, and every segment meets the first checks. Counted in `connections_released`.
+         */
+        void hand_over(ControlBlock& block) noexcept {
+            block.owned  = false;
+            block.events = {};
+            events_.remove(block);
+            block.prepared.reset();
+            return_chain(block);
+            block.sack.drop();
+            ++context_.counters.connections_released;
+        }
+
+        /// A connection nobody owns ends: a half-open one counted in `handshakes_failed`, a released one in `released`;
+        /// its slot is freed. False, and nothing done, for an owned connection. Replaces `discard_unowned`.
+        [[nodiscard]] bool end_unowned(ControlBlock& block, std::uint64_t TcpCounters::* const released) noexcept {
             if (block.owned) {
                 return false;
             }
-            assert(block.state == State::SynReceived && "a connection is unowned only until its handshake completes");
-            ++context_.counters.handshakes_failed;
+            if (block.state == State::SynReceived) {
+                ++context_.counters.handshakes_failed;
+            } else {
+                assert((block.state == State::FinWait1 || block.state == State::FinWait2 ||
+                        block.state == State::Closing || block.state == State::LastAck) &&
+                       "a connection is unowned until its handshake completes, and once released during its close");
+                ++(context_.counters.*released);
+            }
             free_slot(block);
             return true;
         }
@@ -430,9 +510,9 @@ namespace aloe::tcp::detail {
         }
 
         /// The retry cap or the user timeout ran out: `TimedOut` for an owned connection, counted apart when the user
-        /// timeout ended it.
+        /// timeout ended it; a connection nobody owns is freed, with nothing sent.
         void time_out(ControlBlock& block, const bool by_user_timeout) noexcept {
-            if (discard_unowned(block)) {
+            if (end_unowned(block, &TcpCounters::released_timed_out)) {
                 return;
             }
             ++context_.counters.connections_timed_out;
@@ -443,9 +523,10 @@ namespace aloe::tcp::detail {
             raise(block, stream::Event::TimedOut);
         }
 
-        /// The next hop never answered ARP: a failure of its own, told apart from a segment that left and was ignored.
+        /// The next hop never answered ARP: a failure of its own, told apart from a segment that left and was ignored;
+        /// a connection nobody owns is freed, a released one counted as given up.
         void fail_unresolved(ControlBlock& block) noexcept {
-            if (discard_unowned(block)) {
+            if (end_unowned(block, &TcpCounters::released_timed_out)) {
                 return;
             }
             ++context_.counters.connections_unresolved;

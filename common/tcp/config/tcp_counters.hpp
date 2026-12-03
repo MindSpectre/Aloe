@@ -65,7 +65,8 @@ namespace aloe::tcp {
 
         std::uint64_t connections_opened         = 0;  ///< Active opens that reached ESTABLISHED.
         std::uint64_t connections_accepted       = 0;
-        std::uint64_t connections_closed         = 0;  ///< Normal closes, both FINs acknowledged.
+        /// Normal closes, both FINs acknowledged, of a connection the application owns or one it released.
+        std::uint64_t connections_closed         = 0;
         std::uint64_t connections_reset          = 0;  ///< RST received on a connection we own.
         std::uint64_t connections_timed_out      = 0;
         std::uint64_t connections_user_timed_out = 0;  ///< Of connections_timed_out, those the user timeout ended.
@@ -78,6 +79,20 @@ namespace aloe::tcp {
         /// SYNs a listener took that carried payload, which is neither held nor acknowledged: the peer sends it again
         /// after the handshake. A SYN refused before it takes a slot counts only where it was refused.
         std::uint64_t syn_payload_discarded      = 0;
+        /// Connections `release()` handed to the stack before their close was complete: released after `close()` in
+        /// FinWait1, FinWait2, Closing or LastAck with nothing unread. Each ends in `connections_closed` or in one of
+        /// the three `released_*` counters below.
+        std::uint64_t connections_released       = 0;
+        /// RSTs `release()` sent, or tried to send, because bytes were unread on a connection whose close was under
+        /// way (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's TCPAbortOnClose). Not counted in `connections_released`.
+        std::uint64_t release_resets_unread      = 0;
+        /// Released connections ended by data that arrived, each answered with a RST (Linux's TCPAbortOnData).
+        std::uint64_t released_reset_on_data     = 0;
+        /// Released connections given up, with nothing sent: by `released_retries`, or `data_retries` when smaller, by
+        /// the user timeout, or by a next hop that never answered ARP. Not counted in `connections_timed_out`.
+        std::uint64_t released_timed_out         = 0;
+        /// Released connections ended by the peer's RST. Not counted in `connections_reset`.
+        std::uint64_t released_reset             = 0;
 
         std::uint64_t dropped_bad_header    = 0;
         std::uint64_t dropped_bad_checksum  = 0;

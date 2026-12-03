@@ -1437,9 +1437,10 @@ namespace aloe::tcp::detail {
         /**
          * The RTO ran out: one retry. First the user timeout, counted from the head's first transmission on a
          * synchronized connection, and then the cap may give the connection up instead: `retries` in the handshake and
-         * `data_retries` after it, against the expiries since the last ACK of new data (`retransmit_count`). On a
-         * synchronized connection whose peer's window is zero the expiry counts with the zero-window probes instead,
-         * as an unanswered one (`ZeroWindowProbe::unanswered`), which every acceptable ACK clears
+         * `data_retry_cap` after it, `data_retries` or for a released connection the smaller of it and
+         * `released_retries`, against the expiries since the last ACK of new data (`retransmit_count`). On a
+         * synchronized connection its owner holds whose peer's window is zero the expiry counts with the zero-window
+         * probes instead, as an unanswered one (`ZeroWindowProbe::unanswered`), which every acceptable ACK clears
          * (`AckProcessor::update_probing`): the connection stays open while the peer answers and ends after
          * `data_retries` such expiries in a row with no acceptable ACK between them, and the retry count stands where
          * it stood, so they bring it no nearer to the cap once the window opens. A run's first expiry, which may set
@@ -1473,7 +1474,10 @@ namespace aloe::tcp::detail {
             }
             const bool handshake = handshaking(block);
             bool first           = false;  // the run's first expiry, which may set the policy's target again
-            if (!handshake && block.send.wnd == 0) {
+            // A released connection is not kept at a closed window: every expiry counts towards its cap, answered or
+            // not, as Linux exempts no orphan there, "we cannot allow such beasts to hang infinitely"
+            // (`tcp_retransmit_timer`, tcp_timer.c:563-568).
+            if (!handshake && block.send.wnd == 0 && block.owned) {
                 // RFC 9293's MUST-37 (RFC 1122 4.2.2.17): the resends are the zero-window probes, as Linux's
                 // `tcp_retransmit_timer` puts it, "our retransmits become zero probes", counted with them and cleared
                 // by every acceptable ACK. Linux bounds this branch by time instead, `tcp_rtx_probe0_timed_out`: twice
@@ -1487,7 +1491,7 @@ namespace aloe::tcp::detail {
                 // of new data.
                 first = block.retransmit_count == 0;
             } else {
-                if (block.retransmit_count >= (handshake ? context_.config.retries : context_.config.data_retries)) {
+                if (block.retransmit_count >= (handshake ? context_.config.retries : data_retry_cap(block))) {
                     return TimerExpiry::TimedOut;
                 }
                 first = ++block.retransmit_count == 1;
@@ -1636,11 +1640,20 @@ namespace aloe::tcp::detail {
 
         /// The probe timer ran out with the peer's window still zero (`ZeroWindowProbe::expire`): the user timeout or
         /// `data_retries` unanswered probes give the connection up; else one probe goes, a refused one counted all
-        /// the same, and the next is armed.
+        /// the same, and the next is armed. A released connection's every expiry counts towards its cap
+        /// (`data_retry_cap`), answered or not, as the closed-window expiries of the RTO do: Linux keeps no orphan at a
+        /// closed window, "we cannot allow such beasts to hang infinitely" (`tcp_retransmit_timer`,
+        /// tcp_timer.c:563-568), and its `tcp_probe_timer` holds an orphan's probes to `tcp_orphan_retries`.
         [[nodiscard]] TimerExpiry on_probe_timeout(ControlBlock& block) noexcept {
             assert(!in_flight(block) && block.send.wnd == 0 &&
                    (!block.queue.empty() || block.state == State::Established || block.state == State::CloseWait) &&
                    "a probe runs only while the window is zero and nothing is in flight");
+            if (!block.owned) {
+                if (block.retransmit_count >= data_retry_cap(block)) {
+                    return TimerExpiry::TimedOut;
+                }
+                ++block.retransmit_count;
+            }
             switch (block.probe.expire(
                 context_.now, context_.config.user_timeout, context_.config.data_retries, context_.config.rto_max)) {
                 case ZeroWindowProbe::Expiry::UserTimedOut:
@@ -1653,6 +1666,13 @@ namespace aloe::tcp::detail {
             std::ignore = send_probe(block);  // a refusal was counted by the send
             arm_probe(block);
             return TimerExpiry::Handled;
+        }
+
+        /// What `retransmit_count` is held against off the handshake: `data_retries`, or for a connection the stack
+        /// holds the smaller of it and `released_retries`.
+        [[nodiscard]] std::uint8_t data_retry_cap(const ControlBlock& block) const noexcept {
+            return block.owned ? context_.config.data_retries
+                               : std::min(context_.config.data_retries, context_.config.released_retries);
         }
 
         Context& context_;

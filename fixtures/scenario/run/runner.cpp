@@ -148,6 +148,8 @@ namespace aloe::scenario {
                 live.push_back(Live{.descriptor = descriptor, .connection = binding.connection});
             }
         }
+        live.insert(live.end(), closed_.begin(), closed_.end());
+        std::ranges::stable_sort(live, {}, &Live::descriptor);  // a closed number taken again lists both
         observer_(event, live, peer_);
     }
 
@@ -324,6 +326,9 @@ namespace aloe::scenario {
         while (const auto polled = harness_.tcp().poll_event()) {
             on_event(*polled);
         }
+        // Every way a connection the stack holds ends frees its slot; a slot freed and taken again within one step
+        // is told apart by the event or the `connect` that names its new connection (`forget_closed`).
+        std::erase_if(closed_, [this](const Live& entry) { return !harness_.tcp().in_use(entry.connection->index()); });
     }
 
     template <typename HarnessT>
@@ -331,7 +336,8 @@ namespace aloe::scenario {
         typename HarnessT::Connection* connection   = polled.connection;
         const stream::Events events                 = polled.events;
         const std::optional<stream::Event> terminal = terminal_of(events);
-        const auto bound                            = std::ranges::find_if(
+        forget_closed(connection);  // a connection the stack holds raises nothing: one that does is a new one
+        const auto bound = std::ranges::find_if(
             descriptors_, [connection](const auto& entry) { return entry.second.connection == connection; });
         if (bound != descriptors_.end()) {
             Binding& binding    = bound->second;
@@ -340,9 +346,6 @@ namespace aloe::scenario {
                 binding.terminal   = terminal;  // the first: with the pointer gone, no later event finds the binding
                 binding.connection = nullptr;
                 connection->release();
-                if (binding.kind == Binding::Kind::Closed) {
-                    descriptors_.erase(bound);  // closed by the script and now finished: the number is free again
-                }
             }
             return;
         }
@@ -491,6 +494,7 @@ namespace aloe::scenario {
         if (!connected) {
             return fail(event, std::format("connect: {}", name_of(connected.error())));
         }
+        forget_closed(*connected);
         Binding& binding   = **found;
         binding.kind       = Binding::Kind::Connection;
         binding.connection = *connected;
@@ -548,13 +552,13 @@ namespace aloe::scenario {
         }
         const std::int64_t number = call.arguments.front().integer;
         Binding& binding          = **found;
-        if (binding.kind == Binding::Kind::Closed) {
-            return fail(event, std::format("close: descriptor {} is already closed", number));
-        }
         if (binding.kind == Binding::Kind::Connection && binding.connection != nullptr) {
-            binding.connection->close();
-            binding.kind = Binding::Kind::Closed;  // the slot stays until its terminal event releases it
-            return {};
+            typename HarnessT::Connection& connection = *binding.connection;
+            if (connection.unread().empty()) {
+                connection.close();  // a FIN after what was committed; with nothing unread, release() resets nothing
+            }
+            connection.release();  // the slot stays the stack's until the connection ends, which no event announces
+            closed_.push_back(Live{.descriptor = number, .connection = &connection});
         }
         if (binding.kind == Binding::Kind::Listener) {
             harness_.tcp().unlisten(binding.port);
@@ -785,10 +789,13 @@ namespace aloe::scenario {
                 return "listener";
             case Binding::Kind::Connection:
                 return "connection";
-            case Binding::Kind::Closed:
-                return "closed connection";
         }
         std::unreachable();
+    }
+
+    template <typename HarnessT>
+    void BasicRunner<HarnessT>::forget_closed(const typename HarnessT::Connection* connection) {
+        std::erase_if(closed_, [connection](const Live& entry) { return entry.connection == connection; });
     }
 
     template <typename HarnessT>

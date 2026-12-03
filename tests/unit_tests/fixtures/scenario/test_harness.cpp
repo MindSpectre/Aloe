@@ -188,6 +188,16 @@ TEST(Harness, ConfiguredAppliesTheMinPeerMss) {
     EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.min_peer_mss, 48U) << "untouched";
 }
 
+TEST(Harness, ConfiguredAppliesTheReleasedRetries) {
+    const auto script =
+        aloe::scenario::parse_script("--tcp_released_retries=3\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *script).tcp.released_retries, 3U);
+    const auto plain = aloe::scenario::parse_script("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.released_retries, 8U) << "untouched";
+}
+
 TEST(Harness, BothPoliciesBuild) {
     aloe::scenario::NoCongestionHarness harness{HarnessConfig{}};
     EXPECT_EQ(harness.tcp().capacity(), aloe::tcp::TcpConfig{}.connections);

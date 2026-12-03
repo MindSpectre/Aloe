@@ -1,0 +1,655 @@
+#include <algorithm>
+#include <aloe/fabric>
+#include <aloe/frames>
+#include <aloe/stream>
+#include <aloe/tcp>
+#include <aloe/wire>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+#include <gtest/gtest.h>
+#include <tcp_fixture.hpp>
+
+// `release()` during a close (the life-cycle design, "Ownership: what `release()` means" and "A released connection"):
+// after `close()`, in FinWait1, FinWait2, Closing or LastAck with nothing unread, the stack takes the connection and
+// finishes the close, with no RST; with bytes unread `release()` resets, as Linux's `__tcp_close` does. A released
+// connection raises no event and takes no payload; it ends when its close completes, when data arrives (a RST built
+// from the segment), when its resends reach the smaller of `released_retries` and `data_retries` or the user timeout,
+// or when the peer resets it, and every end frees its slot. A fixture's handshake has a round trip of zero, so the RTO
+// is `rto_min`, 200 ms, doubling, and the wheel fires a timer once per advance: time moves in steps of 100 ms.
+namespace {
+
+    using namespace std::chrono_literals;
+    using aloe::fabric::EmulatedOffloads;
+    using aloe::frames::ParsedFrame;
+    using aloe::frames::TcpPeer;
+    using aloe::tcp::State;
+    using aloe::wire::TcpFlag;
+    using aloe::wire::TcpFlags;
+    using aloe::wire::TcpSequence;
+
+    /// One of the four states a close passes through before it is complete, by name.
+    struct Stage {
+        std::string_view name{};
+        State state = State::FinWait1;
+    };
+
+    constexpr std::array closing_stages{
+        Stage{.name = "FinWait1", .state = State::FinWait1},
+        Stage{.name = "FinWait2", .state = State::FinWait2},
+        Stage{.name = "Closing",  .state = State::Closing },
+        Stage{.name = "LastAck",  .state = State::LastAck },
+    };
+
+    [[nodiscard]] std::vector<std::byte> text(const char* s) {
+        std::vector<std::byte> out;
+        for (; *s != '\0'; ++s) {
+            out.push_back(static_cast<std::byte>(*s));
+        }
+        return out;
+    }
+
+    /// `frame` is RFC 793's reset for a segment that carried an ACK: flags exactly RST, at `sequence`.
+    void expect_reset_from_segment(const ParsedFrame& frame, const TcpSequence sequence) {
+        ASSERT_TRUE(frame.tcp.has_value());
+        EXPECT_EQ(frame.tcp->flags, TcpFlags{TcpFlag::Rst});
+        EXPECT_EQ(frame.tcp->sequence, sequence) << "<SEQ=SEG.ACK>";
+    }
+
+    /// The brick over a fabric port, with connections taken into their close.
+    class TcpRelease : public aloe::testing::TcpFixture {
+    protected:
+        /**
+         * A passive open from `peer` with `unread` bytes of the peer's held unread, taken to `state`: FinWait1 by
+         * `close()`, FinWait2 by the peer's ACK of our FIN, Closing by the peer's FIN before that ACK, LastAck by the
+         * peer's FIN and then `close()`. Everything the stack sent is collected and every event drained, so the test
+         * starts from silence; the peer saw our FIN only in FinWait2. Null, with the failure added, otherwise.
+         */
+        [[nodiscard]] Connection* closing(TcpPeer& peer, const State state, const std::size_t unread = 0) {
+            Connection* c = open_passive(peer);
+            if (c == nullptr) {
+                return nullptr;
+            }
+            if (unread > 0) {
+                receive(peer.data(aloe::frames::pattern(unread)));
+            }
+            if (state == State::LastAck) {
+                receive(peer.fin());
+            }
+            c->close();
+            const auto sent = collect();
+            const auto fin  = std::ranges::find_if(
+                sent, [](const ParsedFrame& frame) { return frame.tcp && frame.tcp->flags.has(TcpFlag::Fin); });
+            if (fin == sent.end()) {
+                ADD_FAILURE() << "close() sent no FIN";
+                return nullptr;
+            }
+            if (state == State::FinWait2) {
+                receive(peer.ack(*fin));
+            } else if (state == State::Closing) {
+                receive(peer.fin());
+            }
+            std::ignore = collect();
+            for (auto event = poll(); event.has_value(); event = poll()) {
+                std::ignore = event;  // drained: the test starts with no event pending
+            }
+            if (c->state() != state || c->unread().size() != unread) {
+                ADD_FAILURE() << "the close did not reach the state asked for, with " << unread << " bytes unread";
+                return nullptr;
+            }
+            return c;
+        }
+    };
+
+    using TcpReleaseRefusing = aloe::testing::TcpRefusingFixture;
+
+    INSTANTIATE_TEST_SUITE_P(Offloads,
+                             TcpRelease,
+                             ::testing::Values(EmulatedOffloads::None, EmulatedOffloads::Checksums),
+                             aloe::testing::offloads_name);
+    INSTANTIATE_TEST_SUITE_P(Offloads,
+                             TcpReleaseRefusing,
+                             ::testing::Values(EmulatedOffloads::None, EmulatedOffloads::Checksums),
+                             aloe::testing::offloads_name);
+
+}  // namespace
+
+TEST_P(TcpRelease, ReleaseAfterCloseSendsNoReset) {
+    std::uint16_t port = aloe::testing::tcp_peer_port;
+    for (const Stage& stage : closing_stages) {
+        SCOPED_TRACE(stage.name);
+        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        Connection* c = closing(peer, stage.state);
+        ASSERT_NE(c, nullptr);
+        const std::uint32_t index    = c->index();
+        const std::size_t slots      = tcp_->slots_in_use();
+        const std::uint64_t released = tcp_->counters().connections_released;
+        c->release();
+        EXPECT_TRUE(collect().empty()) << "nothing sent";
+        EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+        EXPECT_EQ(tcp_->slots_in_use(), slots) << "the stack holds the slot until the close ends";
+        EXPECT_TRUE(tcp_->in_use(index));
+        EXPECT_EQ(tcp_->counters().connections_released, released + 1);
+        EXPECT_FALSE(tcp_->connection(index).owned());
+        EXPECT_EQ(tcp_->connection(index).state(), stage.state) << "the close goes on";
+    }
+}
+
+TEST_P(TcpRelease, ReleaseWithUnreadBytesResets) {
+    std::uint16_t port = aloe::testing::tcp_peer_port;
+    for (const Stage& stage : closing_stages) {
+        SCOPED_TRACE(stage.name);
+        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        Connection* c = closing(peer, stage.state, 4);
+        ASSERT_NE(c, nullptr);
+        const TcpSequence next     = c->committed();  // SND.NXT, past our FIN
+        const std::uint64_t resets = tcp_->counters().release_resets_unread;
+        c->release();
+        const auto frames = collect();
+        ASSERT_EQ(frames.size(), 1U) << "one RST";
+        EXPECT_EQ(frames[0].tcp->flags, (TcpFlags{TcpFlag::Rst, TcpFlag::Ack}));
+        EXPECT_EQ(frames[0].tcp->sequence, next);
+        EXPECT_EQ(tcp_->counters().release_resets_unread, resets + 1);
+        EXPECT_EQ(tcp_->counters().connections_released, 0U);
+        EXPECT_EQ(tcp_->slots_in_use(), 0U);
+        EXPECT_EQ(tcp_->pending_events(), 0U);
+    }
+}
+
+TEST_P(TcpRelease, WhatIsHeldAboveAGapIsNotUnread) {
+    peer_.set_sack_permitted(true);
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const std::size_t nodes = tcp_->nodes_available();
+    receive(peer_.segment(
+        {TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(100), peer_.snd_nxt() + 1000U, peer_.rcv_nxt()));
+    ASSERT_EQ(c->out_of_order_segments(), 1U);
+    ASSERT_EQ(tcp_->nodes_available(), nodes - 1);
+    ASSERT_TRUE(c->unread().empty());
+    std::ignore = collect();  // the ACK with its SACK block
+    c->close();
+    ASSERT_EQ(collect().size(), 1U) << "the FIN";
+    c->release();
+    EXPECT_TRUE(collect().empty()) << "no RST: what is held above a gap is not unread";
+    EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+    EXPECT_EQ(tcp_->counters().connections_released, 1U);
+    EXPECT_EQ(tcp_->nodes_available(), nodes) << "the held packet went back to the pool";
+}
+
+TEST_P(TcpRelease, AReleasedConnectionResendsItsFinAndCompletes) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    const auto first = collect();
+    ASSERT_EQ(first.size(), 1U);
+    ASSERT_TRUE(first[0].tcp->flags.has(TcpFlag::Fin));
+    c->release();
+    EXPECT_EQ(tcp_->pending_events(), 0U);
+    advance(100ms);
+    EXPECT_TRUE(collect().empty()) << "nothing at 100 ms";
+    EXPECT_EQ(tcp_->pending_events(), 0U);
+    advance(100ms);
+    auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "the FIN again at 200 ms";
+    EXPECT_EQ(frames[0].tcp->flags, (TcpFlags{TcpFlag::Fin, TcpFlag::Ack}));
+    EXPECT_EQ(frames[0].tcp->sequence, first[0].tcp->sequence) << "the FIN keeps its number";
+    EXPECT_EQ(tcp_->pending_events(), 0U);
+    receive(peer_.ack(frames[0]));
+    EXPECT_EQ(tcp_->pending_events(), 0U) << "no Acked";
+    EXPECT_TRUE(collect().empty());
+    receive(peer_.fin());
+    frames = collect_queued();
+    ASSERT_EQ(frames.size(), 1U) << "the ACK of the peer's FIN, at once";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+    EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+    EXPECT_EQ(tcp_->counters().connections_closed, 1U);
+    EXPECT_EQ(tcp_->pending_events(), 0U) << "no PeerClosed, no Closed";
+}
+
+TEST_P(TcpRelease, ReleaseDropsAPendingEvent) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer_.ack(fin[0]));
+    ASSERT_EQ(c->state(), State::FinWait2);
+    ASSERT_EQ(tcp_->pending_events(), 1U) << "Acked, not polled";
+    c->release();
+    EXPECT_EQ(tcp_->pending_events(), 0U) << "gone with the release";
+    receive(peer_.fin());
+    EXPECT_EQ(tcp_->pending_events(), 0U) << "no PeerClosed, no Closed";
+    EXPECT_FALSE(poll().has_value());
+}
+
+TEST_P(TcpRelease, DataForAReleasedConnectionIsReset) {
+    enum class Data : std::uint8_t { Payload, PayloadWithFin, FinAboveRcvNxt };
+    struct Case {
+        std::string_view name{};
+        State state = State::FinWait1;
+        Data data   = Data::Payload;
+    };
+    std::uint16_t port          = aloe::testing::tcp_peer_port;
+    std::uint64_t reset_on_data = 0;
+    for (const Case& run : {
+             Case{.name = "payload at RCV.NXT in FinWait1",        .state = State::FinWait1, .data = Data::Payload       },
+             Case{.name = "payload with a FIN in FinWait1",        .state = State::FinWait1, .data = Data::PayloadWithFin},
+             Case{.name  = "a bare FIN above RCV.NXT in FinWait1",
+                  .state = State::FinWait1,
+                  .data  = Data::FinAboveRcvNxt                                                                          },
+             Case{.name = "payload at RCV.NXT in FinWait2",        .state = State::FinWait2, .data = Data::Payload       },
+             Case{.name = "payload with a FIN in FinWait2",        .state = State::FinWait2, .data = Data::PayloadWithFin},
+             Case{.name  = "a bare FIN above RCV.NXT in FinWait2",
+                  .state = State::FinWait2,
+                  .data  = Data::FinAboveRcvNxt                                                                          },
+    }) {
+        SCOPED_TRACE(run.name);
+        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        Connection* c = closing(peer, run.state);
+        ASSERT_NE(c, nullptr);
+        c->release();
+        const TcpSequence acknowledgement = peer.rcv_nxt();  // SND.UNA in FinWait1, SND.NXT in FinWait2
+        switch (run.data) {
+            case Data::Payload:
+                receive(peer.segment(
+                    {TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(10), peer.snd_nxt(), acknowledgement));
+                break;
+            case Data::PayloadWithFin:
+                receive(peer.segment({TcpFlag::Psh, TcpFlag::Ack, TcpFlag::Fin},
+                                     aloe::frames::pattern(10),
+                                     peer.snd_nxt(),
+                                     acknowledgement));
+                break;
+            case Data::FinAboveRcvNxt:
+                receive(peer.segment({TcpFlag::Fin, TcpFlag::Ack}, {}, peer.snd_nxt() + 10U, acknowledgement));
+                break;
+        }
+        const auto frames = collect();
+        ASSERT_EQ(frames.size(), 1U) << "one RST";
+        expect_reset_from_segment(frames[0], acknowledgement);
+        EXPECT_EQ(tcp_->counters().released_reset_on_data, ++reset_on_data);
+        EXPECT_EQ(tcp_->slots_in_use(), 0U);
+        EXPECT_EQ(tcp_->pending_events(), 0U);
+    }
+}
+
+TEST_P(TcpRelease, AnAckOrTheFinInOrderIsNotData) {
+    Connection* c = closing(peer_, State::FinWait1);
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    c->release();
+    receive(peer_.ack());  // acknowledges SND.UNA, below our FIN
+    EXPECT_TRUE(collect().empty());
+    EXPECT_TRUE(tcp_->in_use(index)) << "a pure ACK is not data";
+    EXPECT_EQ(tcp_->connection(index).state(), State::FinWait1);
+    receive(peer_.fin());  // at RCV.NXT, crossing ours
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "the ACK of the peer's FIN";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+    EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+    EXPECT_EQ(tcp_->counters().released_reset_on_data, 0U);
+    EXPECT_TRUE(tcp_->in_use(index)) << "the FIN in order is not data";
+    EXPECT_EQ(tcp_->connection(index).state(), State::Closing);
+}
+
+TEST_P(TcpRelease, TheAckOfTheFinThatAlsoBringsDataResets) {
+    Connection* c = closing(peer_, State::FinWait1);
+    ASSERT_NE(c, nullptr);
+    const TcpSequence fin_acknowledged = c->committed();
+    c->release();
+    // Linux's tcp_rcv_state_process (tcp_input.c:7424-7432): the ACK of an orphan's FIN that carries data resets it.
+    receive(peer_.segment({TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(10), peer_.snd_nxt(), fin_acknowledged));
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "one RST";
+    expect_reset_from_segment(frames[0], fin_acknowledged);
+    EXPECT_EQ(tcp_->counters().released_reset_on_data, 1U);
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+}
+
+TEST_P(TcpRelease, AReleasedConnectionGetsReleasedRetries) {
+    configure_tcp({.released_retries = 2});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    const auto first = collect();
+    ASSERT_EQ(first.size(), 1U);
+    const std::uint32_t index = c->index();
+    c->release();
+    // The FIN again at 200 and 600 ms, the RTO doubling from 200 ms; the third expiry, at 1.4 s, finds the cap.
+    for (std::int64_t step = 1; step < 14; ++step) {
+        advance(100ms);
+        const auto frames = collect();
+        if (step == 2 || step == 6) {
+            ASSERT_EQ(frames.size(), 1U) << "the FIN again at " << step * 100 << " ms";
+            EXPECT_EQ(frames[0].tcp->flags, (TcpFlags{TcpFlag::Fin, TcpFlag::Ack}));
+            EXPECT_EQ(frames[0].tcp->sequence, first[0].tcp->sequence);
+        } else {
+            EXPECT_TRUE(frames.empty()) << "nothing at " << step * 100 << " ms";
+        }
+        EXPECT_TRUE(tcp_->in_use(index)) << "still held at " << step * 100 << " ms";
+        EXPECT_EQ(tcp_->pending_events(), 0U);
+    }
+    advance(100ms);
+    EXPECT_TRUE(collect().empty()) << "nothing sent at the end";
+    EXPECT_FALSE(tcp_->in_use(index));
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+    EXPECT_EQ(tcp_->counters().released_timed_out, 1U);
+    EXPECT_EQ(tcp_->counters().connections_timed_out, 0U);
+    EXPECT_EQ(tcp_->counters().resets_sent, 0U);
+    EXPECT_EQ(tcp_->pending_events(), 0U);
+    EXPECT_FALSE(poll().has_value());
+    EXPECT_EQ(wheel_.pending(), 0U);
+}
+
+TEST_P(TcpRelease, TheSmallerCapApplies) {
+    configure_tcp({.data_retries = 1});
+    ASSERT_EQ(tcp_->config().released_retries, 8U) << "at its default";
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    ASSERT_EQ(collect().size(), 1U);
+    const std::uint32_t index = c->index();
+    c->release();
+    // One resend at 200 ms; the expiry at 600 ms finds the smaller cap, data_retries' one.
+    for (std::int64_t step = 1; step < 6; ++step) {
+        advance(100ms);
+        EXPECT_EQ(collect().size(), step == 2 ? 1U : 0U) << "at " << step * 100 << " ms";
+        EXPECT_TRUE(tcp_->in_use(index)) << "still held at " << step * 100 << " ms";
+    }
+    advance(100ms);
+    EXPECT_TRUE(collect().empty());
+    EXPECT_FALSE(tcp_->in_use(index)) << "freed at 600 ms";
+    EXPECT_EQ(tcp_->counters().released_timed_out, 1U);
+}
+
+TEST_P(TcpRelease, AnAnsweredClosedWindowDoesNotKeepIt) {
+    configure_tcp({.released_retries = 2});
+    std::uint16_t port = aloe::testing::tcp_peer_port;
+    for (const bool released : {true, false}) {
+        SCOPED_TRACE(released ? "released" : "owned");
+        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        Connection* c = open_passive(peer);
+        ASSERT_NE(c, nullptr);
+        const std::uint32_t index = c->index();
+        peer.set_window(0);
+        receive(peer.ack());
+        ASSERT_TRUE(c->probing()) << "a zero window with nothing in flight is probed";
+        c->close();
+        ASSERT_TRUE(collect().empty()) << "the FIN waits for the window";
+        if (released) {
+            c->release();
+        }
+        // The probe timer runs out 200 ms, 400 ms and 800 ms apart, at 200 ms, 600 ms and 1.4 s, and each probe is
+        // answered with the window still zero. A released connection's every expiry counts towards its cap, answered
+        // or not, so the third finds two and ends it with nothing sent; an owned one sends its third probe and stays.
+        for (std::int64_t step = 1; step <= 14; ++step) {
+            advance(100ms);
+            const auto frames = collect();
+            if (step == 2 || step == 6 || (!released && step == 14)) {
+                ASSERT_EQ(frames.size(), 1U) << "a probe at " << step * 100 << " ms";
+                EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+                receive(peer.ack());  // answered, the window still zero
+                EXPECT_TRUE(collect().empty());
+            } else {
+                EXPECT_TRUE(frames.empty()) << "nothing at " << step * 100 << " ms";
+            }
+            if (step < 14) {
+                EXPECT_TRUE(tcp_->in_use(index)) << "held at " << step * 100 << " ms";
+            }
+        }
+        if (released) {
+            EXPECT_FALSE(tcp_->in_use(index)) << "freed at the third expiry";
+            EXPECT_EQ(tcp_->counters().released_timed_out, 1U);
+        } else {
+            EXPECT_TRUE(tcp_->in_use(index)) << "an owned connection the peer answers is kept";
+            EXPECT_EQ(c->state(), State::FinWait1);
+            EXPECT_TRUE(c->probing());
+            EXPECT_EQ(tcp_->counters().connections_timed_out, 0U);
+            for (auto event = poll(); event.has_value(); event = poll()) {
+                EXPECT_FALSE(event->events.timed_out());
+            }
+        }
+    }
+}
+
+TEST_P(TcpRelease, AnAckOfNewDataClearsTheCount) {
+    configure_tcp({.released_retries = 2});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(text("data")), 4U);
+    const TcpSequence data_end = c->committed();
+    c->close();
+    ASSERT_EQ(collect().size(), 2U) << "the data and the FIN";
+    const std::uint32_t index = c->index();
+    c->release();
+    const auto& held = tcp_->connection(index);
+    // The RTO at 200 ms resends the data, the head, and backs off to 400 ms. The peer acknowledges the data alone at
+    // 300 ms: the count is cleared; the resent data gives no sample (Karn's rule: the peer sends no timestamps), so the
+    // RTO stays 400 ms, and the FIN, marked lost by the expiry, goes again with the ACK, the RTO restarted from 300 ms.
+    // The expiries at 700 ms and 1.5 s count one and two and resend it; the one at 3.1 s finds the cap.
+    advance(100ms);
+    EXPECT_TRUE(collect().empty());
+    advance(100ms);
+    auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "the data again at 200 ms";
+    EXPECT_FALSE(frames[0].tcp->flags.has(TcpFlag::Fin));
+    EXPECT_EQ(held.retransmit_count(), 1U);
+    advance(100ms);
+    receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt(), data_end));
+    EXPECT_EQ(held.retransmit_count(), 0U) << "an ACK of new data clears the count";
+    frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "the FIN, resent with the ACK";
+    EXPECT_TRUE(frames[0].tcp->flags.has(TcpFlag::Fin));
+    for (std::int64_t step = 4; step <= 30; ++step) {
+        advance(100ms);
+        frames = collect();
+        if (step == 7 || step == 15) {
+            ASSERT_EQ(frames.size(), 1U) << "the FIN again at " << step * 100 << " ms";
+            EXPECT_TRUE(frames[0].tcp->flags.has(TcpFlag::Fin));
+        } else {
+            EXPECT_TRUE(frames.empty()) << "nothing at " << step * 100 << " ms";
+        }
+        EXPECT_TRUE(tcp_->in_use(index)) << "held at " << step * 100 << " ms";
+    }
+    EXPECT_EQ(held.retransmit_count(), 2U) << "two expiries since the ACK";
+    advance(100ms);
+    EXPECT_TRUE(collect().empty());
+    EXPECT_FALSE(tcp_->in_use(index)) << "freed at 3.1 s, the third expiry after the ACK";
+    EXPECT_EQ(tcp_->counters().released_timed_out, 1U);
+}
+
+TEST_P(TcpRelease, TheUserTimeoutFreesIt) {
+    configure_tcp({.user_timeout = 500ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    ASSERT_EQ(collect().size(), 1U);
+    const std::uint32_t index = c->index();
+    c->release();
+    // The FIN again at 200 ms; the RTO's next moment, 600 ms, is clamped to the user timeout's, 500 ms after the FIN
+    // first left.
+    for (std::int64_t step = 1; step < 5; ++step) {
+        advance(100ms);
+        EXPECT_EQ(collect().size(), step == 2 ? 1U : 0U) << "at " << step * 100 << " ms";
+        EXPECT_TRUE(tcp_->in_use(index));
+    }
+    advance(100ms);
+    EXPECT_TRUE(collect().empty()) << "nothing sent at the end";
+    EXPECT_FALSE(tcp_->in_use(index)) << "freed at 500 ms";
+    EXPECT_EQ(tcp_->counters().released_timed_out, 1U);
+    EXPECT_EQ(tcp_->counters().connections_timed_out, 0U);
+    EXPECT_EQ(tcp_->counters().connections_user_timed_out, 0U);
+}
+
+TEST_P(TcpRelease, ARstAtRcvNxtFreesAReleasedConnection) {
+    TcpPeer exact{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1), TcpSequence{5000U}};
+    Connection* c = closing(exact, State::FinWait1);
+    ASSERT_NE(c, nullptr);
+    c->release();
+    receive(exact.rst());  // at the peer's SND.NXT, our RCV.NXT
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(tcp_->counters().released_reset, 1U);
+    EXPECT_EQ(tcp_->counters().connections_reset, 0U);
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+
+    TcpPeer beside{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 2), TcpSequence{6000U}};
+    c = closing(beside, State::FinWait1);
+    ASSERT_NE(c, nullptr);
+    const std::uint32_t index = c->index();
+    c->release();
+    receive(beside.segment({TcpFlag::Rst, TcpFlag::Ack}, {}, beside.snd_nxt() + 1U, beside.rcv_nxt()));
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "a challenge ACK";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+    EXPECT_EQ(tcp_->counters().dropped_reset_challenged, 1U);
+    EXPECT_EQ(tcp_->counters().released_reset, 1U);
+    EXPECT_TRUE(tcp_->in_use(index));
+}
+
+TEST_P(TcpRelease, TheConfigurationRefusesZeroReleasedRetries) {
+    EXPECT_THROW(configure_tcp({.released_retries = 0}), std::invalid_argument);
+    EXPECT_NO_THROW(configure_tcp({.data_retries = 1})) << "a lower data_retries alone stays valid";
+    ASSERT_NE(tcp_, nullptr);
+    EXPECT_EQ(tcp_->config().released_retries, 8U);
+}
+
+TEST_P(TcpRelease, ReleaseOfAReleasedConnectionIsRejected) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    ASSERT_EQ(collect().size(), 1U);
+    c->release();
+    // A debug build asserts in a forked child; a release build ignores the second call.
+    EXPECT_DEBUG_DEATH(c->release(), "release of a connection the stack holds");
+    EXPECT_EQ(tcp_->slots_in_use(), 1U);
+    EXPECT_TRUE(collect().empty());
+}
+
+TEST_P(TcpRelease, AnEndInsideASegmentLeavesNothingBehind) {
+    enum class Ending : std::uint8_t { LastAckAcknowledged, ResetForData, ResetAtRcvNxt };
+    struct Case {
+        std::string_view name{};
+        Ending ending = Ending::LastAckAcknowledged;
+        State state   = State::LastAck;
+        bool reset    = false;  ///< The one frame the end sends: the RST for the data.
+    };
+    std::uint16_t port = aloe::testing::tcp_peer_port;
+    for (const Case& run : {
+             Case{.name   = "the ACK of our FIN in LastAck",
+                  .ending = Ending::LastAckAcknowledged,
+                  .state  = State::LastAck,
+                  .reset  = false                                                                                                     },
+             Case{
+                  .name = "the reset for data",              .ending = Ending::ResetForData,  .state = State::FinWait1, .reset = true },
+             Case{
+                  .name = "a RST at RCV.NXT",                .ending = Ending::ResetAtRcvNxt, .state = State::FinWait1, .reset = false},
+    }) {
+        SCOPED_TRACE(run.name);
+        const std::size_t nodes      = tcp_->nodes_available();
+        const std::size_t send_nodes = tcp_->send_nodes_available();
+        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        Connection* c = closing(peer, run.state);
+        ASSERT_NE(c, nullptr);
+        const TcpSequence committed = c->committed();
+        c->release();
+        switch (run.ending) {
+            case Ending::LastAckAcknowledged:
+                receive(peer.segment({TcpFlag::Ack}, {}, peer.snd_nxt(), committed));
+                break;
+            case Ending::ResetForData:
+                receive(peer.data(aloe::frames::pattern(10)));
+                break;
+            case Ending::ResetAtRcvNxt:
+                receive(peer.rst());
+                break;
+        }
+        EXPECT_EQ(wheel_.pending(), 0U);
+        EXPECT_EQ(tcp_->pending_events(), 0U);
+        EXPECT_EQ(tcp_->slots_in_use(), 0U);
+        EXPECT_EQ(tcp_->nodes_available(), nodes);
+        EXPECT_EQ(tcp_->send_nodes_available(), send_nodes);
+        const auto frames = collect();
+        ASSERT_EQ(frames.size(), run.reset ? 1U : 0U);
+        if (run.reset) {
+            EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Rst});
+        }
+    }
+    // Once for the three: a learned neighbour's entry ages over 70 s, and the next case's SYN-ACK would carry an ARP
+    // refresh with it.
+    advance(70s);
+    EXPECT_TRUE(collect().empty()) << "nothing afterwards";
+    EXPECT_EQ(tcp_->pending_events(), 0U);
+}
+
+TEST_P(TcpRelease, TheNextConnectionOnAFreedSlotStartsClean) {
+    configure_tcp({.released_retries = 1});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    ASSERT_EQ(collect().size(), 1U);
+    const std::uint32_t index = c->index();
+    c->release();
+    // The FIN again at 200 ms; the expiry at 600 ms finds the cap of one.
+    for (int step = 0; step < 6; ++step) {
+        advance(100ms);
+        std::ignore = collect();
+    }
+    ASSERT_FALSE(tcp_->in_use(index)) << "ended by the cap";
+    ASSERT_EQ(tcp_->counters().released_timed_out, 1U);
+    TcpPeer next{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1), TcpSequence{9000U}};
+    receive(next.syn());
+    const auto syn_ack = collect();
+    ASSERT_EQ(syn_ack.size(), 1U);
+    next.see(syn_ack[0]);
+    receive(next.ack());
+    const auto accepted = poll();
+    ASSERT_TRUE(accepted.has_value());
+    EXPECT_TRUE(accepted->events.accepted());
+    Connection* fresh = accepted->connection;
+    EXPECT_EQ(fresh->index(), index) << "the slot just freed is the next one taken";
+    EXPECT_TRUE(fresh->owned());
+    EXPECT_EQ(fresh->retransmit_count(), 0U);
+    EXPECT_EQ(fresh->state(), State::Established);
+    receive(next.data(text("new")));
+    const auto readable = poll();
+    ASSERT_TRUE(readable.has_value());
+    EXPECT_EQ(readable->connection, fresh);
+    EXPECT_TRUE(readable->events.readable());
+    EXPECT_EQ(fresh->unread().size(), 3U);
+}
+
+TEST_P(TcpReleaseRefusing, AResetTheDeviceRefusesStillFreesTheSlot) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    receive(peer_.data(text("x")));
+    c->close();
+    ASSERT_EQ(collect().size(), 1U) << "the FIN, carrying the ACK of the byte";
+    refuse();
+    c->release();  // a byte unread: a RST, which the device refuses
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+    allow();
+    EXPECT_TRUE(collect().empty()) << "no RST left, nothing retried at the flush";
+
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1), TcpSequence{5000U}};
+    c = open_passive(other);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    ASSERT_EQ(collect().size(), 1U) << "the FIN";
+    c->release();
+    ASSERT_EQ(tcp_->slots_in_use(), 1U);
+    refuse();
+    receive(other.data(text("late")));  // data for a released connection: a RST, which the device refuses
+    EXPECT_EQ(tcp_->counters().released_reset_on_data, 1U);
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+    allow();
+    EXPECT_TRUE(collect().empty()) << "no RST left, nothing retried at the flush";
+}

@@ -76,6 +76,9 @@ namespace aloe::tcp {
         /// Data and FIN retransmits since the last ACK of new data, or unanswered zero-window probes and resends into
         /// the peer's closed window since the last acceptable ACK, before TimedOut.
         std::uint8_t data_retries     = 15;
+        /// Expiries of the retransmission timer or the probe timer before a released connection is given up; the
+        /// smaller of it and `data_retries` applies. Linux's tcp_orphan_retries, as a count.
+        std::uint8_t released_retries = 8;
         core::Duration user_timeout =
             core::Duration::zero();  ///< RFC 5482: unacknowledged this long ends the connection; zero is off.
         bool timestamps     = true;  ///< Offer and use RFC 7323 timestamps.
@@ -151,6 +154,10 @@ namespace aloe::tcp {
             }
             if (retries == 0 || data_retries == 0) {
                 throw std::invalid_argument{"TcpConfig: retries and data_retries must be positive"};
+            }
+            // Not held against data_retries: the smaller applies, so lowering data_retries alone stays valid.
+            if (released_retries == 0) {
+                throw std::invalid_argument{"TcpConfig: released_retries must be positive"};
             }
             if (data_retries >= 63) {
                 throw std::invalid_argument{"TcpConfig: data_retries must be below 63"};

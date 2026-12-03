@@ -716,6 +716,9 @@ namespace aloe::scenario {
                 if (name == "tcp_data_retries") {
                     return set_count(cursor, tcp.data_retries, column, name);
                 }
+                if (name == "tcp_released_retries") {
+                    return set_count(cursor, tcp.released_retries, column, name);
+                }
                 if (name == "tcp_retransmit_defers") {
                     return set_count(cursor, tcp.retransmit_defers, column, name);
                 }
@@ -771,6 +774,7 @@ namespace aloe::scenario {
                                               std::string_view{"tcp_user_timeout_ms"},
                                               std::string_view{"tcp_retries"},
                                               std::string_view{"tcp_data_retries"},
+                                              std::string_view{"tcp_released_retries"},
                                               std::string_view{"tcp_retransmit_defers"},
                                               std::string_view{"tcp_send_segments"},
                                               std::string_view{"tcp_timestamps"},
