@@ -72,7 +72,9 @@ namespace aloe::tcp {
         std::uint64_t connections_closed              = 0;
         std::uint64_t connections_reset               = 0;  ///< RST received on a connection we own.
         std::uint64_t connections_timed_out           = 0;
-        std::uint64_t connections_user_timed_out      = 0;  ///< Of connections_timed_out, those the user timeout ended.
+        /// Of connections_timed_out, those the user timeout ended at an expiry of the send timer. A connection
+        /// keepalive gave up by the user timeout is counted in `connections_keepalive_timed_out` instead.
+        std::uint64_t connections_user_timed_out      = 0;
         /// Of connections_timed_out, those keepalive gave up, each with a RST: by `keepalive_probes` unanswered, or by
         /// the user timeout in their place, which `connections_user_timed_out` does not count.
         std::uint64_t connections_keepalive_timed_out = 0;

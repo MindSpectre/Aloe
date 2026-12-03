@@ -22,7 +22,14 @@ namespace aloe::runtime {
     /**
      * @brief A move-only owner of one connection: the synchronous stream members, the senders that
      * wait for its events, and `release` in the destructor so a task that returns for any reason
-     * frees the slot.
+     * lets the connection go.
+     *
+     * The release is the brick's: a stream closed first is left to the stack, with no RST, and its slot is freed
+     * when the connection ends. A task that awaited `close()` leaves its connection in TimeWait until the wait ends,
+     * or Closed when the peer closed first or the close failed; one that called the brick's `close()` and returned
+     * leaves a close under way, which the stack finishes, provided nothing is unread. A task that returns with the
+     * connection still open, or with bytes unread during the close, resets it and frees the slot at once; one whose
+     * connection already ended frees the slot with nothing sent.
      *
      * The synchronous `send` and `close` of the brick are reached through `connection()`; the
      * members here with those names are senders. A moved-from or released handle is inert.
@@ -152,7 +159,8 @@ namespace aloe::runtime {
             owner_->deadline(index_, when);
         }
 
-        /// Frees the slot through the owner; idempotent; the handle is inert afterwards.
+        /// Releases the connection through the owner, as the destructor does: a stream closed first stays the stack's
+        /// until the connection ends. Idempotent; the handle is inert afterwards.
         void release() noexcept {
             if (owner_ != nullptr) {
                 owner_->release(index_);

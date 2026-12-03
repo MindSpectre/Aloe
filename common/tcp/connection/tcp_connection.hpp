@@ -182,11 +182,9 @@ namespace aloe::tcp {
             block_.stack.abort(block_);
         }
         /// The owner's last call; the pointer is invalid after it and no event for the connection is raised again.
-        /// After `close()`, in FinWait1, FinWait2, Closing or LastAck with nothing unread, the stack takes the
-        /// connection and finishes the close: no RST, and the slot is freed when the connection ends. In TimeWait the
-        /// stack takes it whatever is unread, with no RST, and the slot is freed when the wait ends. Otherwise the
-        /// slot is freed now, after `abort()` unless Closed: a RST in every state but SynSent, also during the close
-        /// with bytes unread.
+        /// In TimeWait, and in FinWait1, FinWait2, Closing or LastAck with nothing unread, the stack takes the
+        /// connection, sends no RST and frees the slot when the connection ends; anywhere else the slot is freed now,
+        /// after `abort()` unless Closed: a RST in every state but SynSent.
         void release() noexcept {
             block_.stack.release(block_);
         }
@@ -249,8 +247,8 @@ namespace aloe::tcp {
         [[nodiscard]] bool probing() const noexcept {
             return block_.probing();
         }
-        /// For tests and monitoring: an application holds the connection, from `Accepted` or `connect`. False once
-        /// `release()` handed a closing connection to the stack, and for a free slot.
+        /// For tests and monitoring: an application holds the connection, from `Accepted` or `connect`. False for a
+        /// passive open before `Accepted`, once `release()` handed the connection to the stack, and for a free slot.
         [[nodiscard]] bool owned() const noexcept {
             return block_.owned;
         }
