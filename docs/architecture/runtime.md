@@ -92,7 +92,10 @@ per packet.
   `connect(peer, deadline)` is the same connect, cancelled at `deadline` unless established by then, and the
   hand-over disarms it. `cancel(index)` requests the slot's stop source and aborts the connection;
   `deadline(index, when)` arms the slot's one timer, whose fire is `cancel`; `release(index)` is the owner's
-  last call. `unlisten(port)` ends a listener `Streams` created: a parked `accept` completes stopped, each
+  last call, which stops every active wait and leaves the wait slot clean at once, and releases the brick's
+  connection: the brick keeps one closed first until it ends, unless bytes are unread while its close is under way,
+  and hands its index out again only once its own slot is free, so a released connection and a new one never share it.
+  `unlisten(port)` ends a listener `Streams` created: a parked `accept` completes stopped, each
   backlog connection is released, which resets it, the record is free for another port, and a handshake still
   in flight is released when it completes. `tcp()` and `context()` reach what it was built over.
 - **`aloe::runtime::Stream<Stack>`** -- a move-only owner of one connection. The synchronous members
@@ -100,7 +103,12 @@ per packet.
   `unacknowledged`, `events`, `state`, `local`, `remote`, `mss`) forward to the brick's connection. The
   senders are `readable(n)`, `writable(n)`, `acked(sequence)`, `closed()`, `send(bytes)` and `close()`.
   `cancel()`, `deadline(when)` and `release()` go through the owner, and the destructor releases, so a task
-  that returns for any reason frees its slot. A moved-from or released handle is inert.
+  that returns for any reason lets its connection go. The release is the brick's (see the [TCP page](tcp.md)): a task
+  that awaited `close()` leaves its connection in `TimeWait` until the wait ends, or `Closed` when the peer closed
+  first or the close failed; one that called the brick's `close()` and returned leaves a close under way, which the
+  stack finishes with no RST, provided nothing is unread; one that returns with the connection still open, or with
+  bytes unread while its close is under way, resets it and frees the slot at once; and one whose connection already
+  ended frees the slot with nothing sent. A moved-from or released handle is inert.
 - **`connection()` versus the senders.** On the handle, `send(bytes)` and `close()` are senders and
   `writable()` is the byte query while `writable(n)` is a sender. The brick's synchronous `send` and `close`
   are reached through `connection()`. The brick's connection models `stream::IsStream`; the handle does not,
@@ -283,7 +291,10 @@ the matching kind, saves its outcome on the node and pushes it onto the run queu
 from `start`, so it answers `asynchronous_affine | inline_completion`, not the timer senders' plain
 `asynchronous_affine`. A level read at start also covers a terminal event raised but not yet drained: a
 `closed()` started right after a retransmit timer timed the connection out inside `run_once` reports
-`TimedOut`, not a normal close. No receiver is ever called from a wake pass, and processing a later burst
+`TimedOut`, not a normal close. `close()` and `closed()` complete when `Closed` is raised, which a close this side began
+raises as the connection enters `TimeWait`, so a task that awaits `close()` goes on at once while the wait runs on in
+the brick, and a `closed()` started while the connection reads `TimeWait`, its `Closed` not yet drained, completes as a
+normal close. No receiver is ever called from a wake pass, and processing a later burst
 never consumes an event: the drained flags become outcomes saved on nodes, and the levels are read again when a wait starts.
 
 Values travel in the value channel as `std::expected<T, stream::Error>`. Cancellation, deadlines and scope

@@ -40,16 +40,19 @@ the end of phase 2, and the stack makes no deployment or latency claim yet.
   handshake and the window) and ARP from a static table by default. The
   benchmark's 64-byte tick kept its p50 and, in a second rerun, its p99: the
   50 ns at p99 the first rerun's headline runs gave did not recur.
-- **Next:** the rest of step 6, the life cycle (TIME_WAIT, keepalive, the
-  FIN-WAIT-2 timer), ICMP and path MTU, and the phase's close, where the API
-  freezes. TLS and HTTP/1.1 with WebSocket follow.
+- **Step 6, its second part built:** the life cycle (TIME_WAIT for the side
+  that closes first, a `release()` after `close()` that leaves the close to
+  the stack, the FIN-WAIT-2 timer of a released connection, the reset for a
+  close that throws data away, and keepalive, off by default). Its benchmark
+  rerun waits for hugepages.
+- **Next:** the rest of step 6, ICMP and path MTU, and the phase's close, where
+  the API freezes. TLS and HTTP/1.1 with WebSocket follow.
 
 The stack is hardened against an attacker off the path: its initial sequence
 numbers cannot be predicted, a forged RST, SYN or old ACK moves counters and
 nothing else, and by default no ARP frame changes what it knows of its
 neighbours. It is not yet hardened as a server: SYN cookies and a keyed
-flow-table hash come after phase 2. TIME_WAIT and ICMP come with the next parts
-of step 6.
+flow-table hash come after phase 2. ICMP comes with the next part of step 6.
 
 ## Modules
 
