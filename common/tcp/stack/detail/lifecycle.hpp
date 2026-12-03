@@ -508,6 +508,7 @@ namespace aloe::tcp::detail {
             transmitter_.drop_queue(block);
             block.prepared.reset();
             events_.remove(block);
+            waits_.remove(block);  // `end_wait` took a wait off already; a no-op for a block that is not listed
             transmitter_.forget(block);
             block.clear();
             table_.free_slot(block.index);

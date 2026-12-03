@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 #include <tcp_fixture.hpp>
+#include <tcp_sack_brick.hpp>
 
 // TIME_WAIT (the life-cycle design, "TIME_WAIT"): the side that closes first enters it once the ACK of the peer's FIN
 // has left, from FinWait2 on that FIN and from Closing on the ACK of our FIN; the side that closes second ends at
@@ -246,6 +247,7 @@ TEST_P(TcpTimeWait, AFinAgainIsAcknowledgedEveryTime) {
     EXPECT_EQ(counters().acks_rate_limited, 0U) << "a FIN occupies sequence space: never limited";
     EXPECT_EQ(counters().challenge_acks_sent, 0U);
     EXPECT_EQ(counters().dropped_time_wait, 3U);
+    EXPECT_EQ(aloe::testing::drops(counters()), counters().dropped_time_wait) << "no other drop counter moved";
     EXPECT_EQ(c->state(), State::TimeWait);
 }
 
@@ -382,6 +384,8 @@ TEST_P(TcpTimeWait, ASegmentThatFailsPawsDrawsTheAckAndRestarts) {
     const auto options = aloe::wire::TcpOptions::parse(aloe::frames::tcp_options_of(frames[0]));
     ASSERT_TRUE(options.has_value());
     EXPECT_EQ(options->timestamp_echo, 500U) << "TS.Recent did not move";
+    EXPECT_EQ(counters().dropped_time_wait, 1U);
+    EXPECT_EQ(aloe::testing::drops(counters()), counters().dropped_time_wait) << "not dropped_paws: the wait's own";
     advance(1500ms);
     EXPECT_EQ(c->state(), State::TimeWait) << "at 3 s: restarted at 1.5 s";
     advance(500ms);
@@ -400,25 +404,43 @@ TEST_P(TcpTimeWait, ARstThatFailsPawsDoesNothing) {
     EXPECT_EQ(counters().time_wait_reset, 0U);
 }
 
-TEST_P(TcpTimeWait, ASynDrawsTheAckUntilItMayOpen) {
+TEST_P(TcpTimeWait, ASynThatIsNotNewerDrawsTheAck) {
     configure_tcp({.time_wait = 2s});
+    peer_.set_timestamps(500);
     auto* c = wait(peer_);
     ASSERT_NE(c, nullptr);
-    advance(1500ms);
-    // From the peer's port to the listener, above RCV.NXT: a SYN without ACK is answered as any other segment.
-    const auto syn = peer_.segment({TcpFlag::Syn}, {}, peer_.snd_nxt() + 1000U, TcpSequence{}, true);
-    receive(syn);
-    const auto frames = collect();
+    ASSERT_TRUE(tcp_->listening(aloe::testing::tcp_listen_port)) << "the SYNs below find a listener";
+    // At 0.5 s, from the peer's port to the listener, a SYN with a newer stamp, 501, and the ACK bit: no SYN with an
+    // ACK opens a connection, so it is answered as any other segment, through the limiter, and restarts the wait, to
+    // end at 2.5 s.
+    advance(500ms);
+    peer_.set_timestamps(501);
+    receive(peer_.segment({TcpFlag::Syn, TcpFlag::Ack}, {}, peer_.snd_nxt(), peer_.rcv_nxt(), true));
+    auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "one ACK";
     expect_wait_ack(frames[0], c->committed(), peer_.snd_nxt());
+    // A SYN without ACK at RCV.NXT, not above it, with the old stamp, 500, TS.Recent itself: not newer, and not older,
+    // so it passes PAWS and restarts nothing. At 0.6 s the limiter holds its answer back; at 1.0 s, 500 ms after the
+    // first answer, it goes.
+    peer_.set_timestamps(500);
+    const auto syn = peer_.segment({TcpFlag::Syn}, {}, peer_.snd_nxt(), TcpSequence{}, true);
     advance(100ms);
     receive(syn);
-    EXPECT_TRUE(collect().empty()) << "a SYN's answer goes through the limiter";
+    EXPECT_TRUE(collect().empty()) << "at 0.6 s: a SYN's answer goes through the limiter";
     EXPECT_EQ(counters().acks_rate_limited, 1U);
-    EXPECT_EQ(c->state(), State::TimeWait);
-    EXPECT_EQ(counters().dropped_syn_challenged, 0U);
     advance(400ms);
-    EXPECT_EQ(c->state(), State::Closed) << "at 2 s: a SYN without ACK does not restart the wait";
+    receive(syn);
+    frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "at 1.0 s: one ACK";
+    expect_wait_ack(frames[0], c->committed(), peer_.snd_nxt());
+    EXPECT_EQ(c->state(), State::TimeWait);
+    EXPECT_EQ(counters().time_wait_reopened, 0U);
+    EXPECT_EQ(counters().dropped_syn_challenged, 0U);
+    EXPECT_EQ(counters().dropped_time_wait, 3U);
+    advance(1400ms);
+    EXPECT_EQ(c->state(), State::TimeWait) << "at 2.4 s";
+    advance(100ms);
+    EXPECT_EQ(c->state(), State::Closed) << "at 2.5 s: restarted by the SYN with the ACK bit, by neither SYN without";
 }
 
 // The end of the wait.
