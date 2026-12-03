@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <aloe/fabric>
 #include <aloe/frames>
+#include <aloe/stream>
 #include <aloe/tcp>
 #include <chrono>
 #include <concepts>
@@ -28,6 +29,7 @@ namespace {
     using aloe::fabric::Egress;
     using aloe::fabric::Verdict;
     using aloe::tcp::RecoveryState;
+    using aloe::tcp::State;
     using aloe::wire::TcpSequence;
 
     constexpr aloe::wire::MacAddress server_mac{0x02, 0, 0, 0, 0, 0x0a};
@@ -109,6 +111,13 @@ namespace {
     protected:
         using Tcp = BasicBrick<CongestionControl>::Tcp;
 
+        /// What `run_echo` saw of one side's connection at the event that ended it.
+        struct End {
+            aloe::stream::Events events{};                       ///< That event's.
+            aloe::tcp::State state = aloe::tcp::State::Closed;   ///< The connection's, when it was raised.
+            typename Tcp::ConnectionType* connection = nullptr;  ///< The handle, still owned, when `keep_ends_`.
+        };
+
         explicit BasicTwoStacks(const Config& server_config = {}, const Config& client_config = {})
             : server_{server_port_, server_ip, server_config},
               client_{client_port_, client_ip, client_config} {
@@ -125,6 +134,14 @@ namespace {
         std::optional<TimePoint> dropped_at_{};  ///< The stamp of the last drop a client script made.
         std::optional<TimePoint> echoed_at_{};   ///< When `run_echo`'s client had every byte back.
         std::vector<std::byte> served_;          ///< What `tick` read on the server, in order.
+        /// `run_echo` keeps both connections owned at the events that end them, rather than releasing them there.
+        bool keep_ends_ = false;
+        End client_end_{};  ///< `run_echo`'s client at its end.
+        End server_end_{};  ///< `run_echo`'s server at its end.
+        /// One past the server's FIN, once `drop_client_ack_of_server_fin`'s script saw it leave.
+        std::optional<TcpSequence> server_fin_end_{};
+        std::size_t server_fins_        = 0;  ///< Transmissions of the server's FIN that script saw.
+        std::size_t acks_of_server_fin_ = 0;  ///< The client's pure ACKs of the server's FIN, the dropped one included.
 
         /// Both egresses `one_way` late, so a round trip is 10 ms. Set before the handshake, it gives the first sample
         /// too: the server's is 10 ms; the client's 11 ms, its SYN stamped at `connect` and leaving at the next flush.
@@ -170,6 +187,37 @@ namespace {
                                              }
                                              return verdict;
                                          }});
+        }
+
+        /// The first transmission of the client's ACK of the server's FIN is dropped: a pure ACK with no payload that
+        /// acknowledges one past that FIN, which a script on the server's egress watches for. Both scripts count what
+        /// they saw (`server_fins_`, `acks_of_server_fin_`); no frame is delayed. A drop's stamp is `dropped_at_`.
+        void drop_client_ack_of_server_fin() {
+            server_port_.set_impairment({.script = [this](const Egress& egress) -> std::optional<Verdict> {
+                const std::optional<aloe::frames::ParsedFrame> frame = aloe::frames::parse_frame(egress.frame);
+                if (frame && frame->tcp && frame->tcp->flags.has(aloe::wire::TcpFlag::Fin)) {
+                    const auto payload = static_cast<std::uint32_t>(aloe::frames::tcp_payload(*frame).size());
+                    server_fin_end_    = frame->tcp->sequence + payload + 1U;
+                    ++server_fins_;
+                }
+                return std::nullopt;
+            }});
+            client_port_.set_impairment(
+                {.script = [this, dropped = false](const Egress& egress) mutable -> std::optional<Verdict> {
+                    const std::optional<aloe::frames::ParsedFrame> frame = aloe::frames::parse_frame(egress.frame);
+                    if (!server_fin_end_ || !frame || !frame->tcp ||
+                        frame->tcp->flags != aloe::wire::TcpFlags{aloe::wire::TcpFlag::Ack} ||
+                        !aloe::frames::tcp_payload(*frame).empty() || frame->tcp->acknowledgement != *server_fin_end_) {
+                        return std::nullopt;
+                    }
+                    ++acks_of_server_fin_;
+                    if (dropped) {
+                        return std::nullopt;
+                    }
+                    dropped     = true;
+                    dropped_at_ = now_;
+                    return Verdict{.action = Action::Drop};
+                }});
         }
 
         /// One tick of 1 ms: the fabric steps, the server reads whatever arrived into `served_`, then the client's
@@ -258,6 +306,8 @@ namespace {
 
         /// Connects, sends `bytes` in sends of at most `chunk`, has the server echo them back and both sides close,
         /// within `ticks` of 1 ms. Returns whether both closed and the echo matched; `echoed_at_` is when it matched.
+        /// Each side's connection is released at the event that ends it, or kept when `keep_ends_`; `client_end_` and
+        /// `server_end_` record that event.
         [[nodiscard]] bool run_echo(const std::size_t bytes,
                                     const int ticks,
                                     const std::size_t chunk = std::numeric_limits<std::size_t>::max()) {
@@ -291,7 +341,11 @@ namespace {
                         s.close();
                     }
                     if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
-                        s.release();
+                        server_end_ =
+                            End{.events = event->events, .state = s.state(), .connection = keep_ends_ ? &s : nullptr};
+                        if (!keep_ends_) {
+                            s.release();
+                        }
                         server_done = true;
                     }
                 }
@@ -320,7 +374,11 @@ namespace {
                         }
                     }
                     if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
-                        c.release();
+                        client_end_ =
+                            End{.events = event->events, .state = c.state(), .connection = keep_ends_ ? &c : nullptr};
+                        if (!keep_ends_) {
+                            c.release();
+                        }
                         client_done = true;
                     }
                 }
@@ -431,6 +489,135 @@ TEST_P(TcpTwoStacks, EchoAcrossMssAndClose) {
     client_.receive(now_ + 60s);
     EXPECT_EQ(client_.tcp.slots_in_use(), 0U);
     EXPECT_EQ(client_.wheel.pending(), 0U);
+}
+
+// The close between two Aloe stacks (the life-cycle design, "Testing"): the side that closes first waits in TimeWait,
+// and the wait answers the FIN that comes again when the last ACK was lost, the case TIME_WAIT exists for.
+
+TEST_P(TcpTwoStacks, TheFirstCloserWaitsAndBothSidesSeeAClose) {
+    keep_ends_ = true;
+    ASSERT_TRUE(run_echo(message, 200)) << "both sides closed within 200 ticks and the echo matched";
+    // The client closed first: it raised Closed once the ACK of the server's FIN had left, in TimeWait. The server,
+    // which closed second, raised it on the ACK of its own FIN, at Closed.
+    EXPECT_TRUE(client_end_.events.closed());
+    EXPECT_FALSE(client_end_.events.reset());
+    EXPECT_EQ(client_end_.state, State::TimeWait);
+    EXPECT_TRUE(server_end_.events.closed());
+    EXPECT_FALSE(server_end_.events.reset());
+    EXPECT_EQ(server_end_.state, State::Closed);
+    ASSERT_NE(client_end_.connection, nullptr);
+    ASSERT_NE(server_end_.connection, nullptr);
+    Tcp::ConnectionType& c = *client_end_.connection;
+    Tcp::ConnectionType& s = *server_end_.connection;
+    EXPECT_EQ(c.state(), State::TimeWait);
+    EXPECT_EQ(s.state(), State::Closed);
+    const auto& sc = server_.tcp.counters();
+    const auto& cc = client_.tcp.counters();
+    EXPECT_EQ(cc.resets_sent, 0U);
+    EXPECT_EQ(sc.resets_sent, 0U);
+    EXPECT_EQ(cc.connections_reset + sc.connections_reset, 0U);
+    EXPECT_EQ(cc.connections_closed, 1U);
+    EXPECT_EQ(sc.connections_closed, 1U);
+    EXPECT_EQ(cc.time_waits, 1U);
+    EXPECT_EQ(sc.time_waits, 0U);
+    EXPECT_EQ(cc.dropped_time_wait, 0U) << "nothing reached the wait";
+    // The wait began a tick before `run_echo` returned, as the server read the client's ACK a tick after it left: 59 s
+    // on, it runs on; 60 s on, `time_wait` by default, it is over, and the owned connection reads Closed with no second
+    // event.
+    client_.receive(now_ + 59s);
+    EXPECT_EQ(c.state(), State::TimeWait) << "59 s on";
+    client_.receive(now_ + 60s);
+    EXPECT_EQ(c.state(), State::Closed) << "60 s on";
+    EXPECT_FALSE(client_.tcp.poll_event().has_value()) << "no second event";
+    EXPECT_EQ(client_.tcp.table_size(), 0U);
+    EXPECT_EQ(client_.wheel.pending(), 0U);
+    c.release();
+    s.release();
+    EXPECT_EQ(client_.tcp.slots_in_use() + server_.tcp.slots_in_use(), 0U);
+}
+
+TEST_P(TcpTwoStacks, ALostLastAckIsRepairedByTheWait) {
+    drop_client_ack_of_server_fin();
+    // The client's ACK of the server's FIN is lost. The server, in LastAck, sends its FIN again; the client, in
+    // TimeWait, acknowledges it again; the server ends at Closed. A client that had forgotten the connection would have
+    // answered the FIN with a RST, and the server would have ended at a reset.
+    ASSERT_TRUE(run_echo(message, 2000)) << "both sides closed within 2000 ticks and the echo matched";
+    const auto& sc = server_.tcp.counters();
+    const auto& cc = client_.tcp.counters();
+    EXPECT_EQ(client_port_.impairment_counters().dropped, 1U) << "the client's first ACK of the server's FIN";
+    EXPECT_EQ(server_fins_, 2U) << "the server's FIN came again";
+    EXPECT_EQ(acks_of_server_fin_, 2U) << "and was acknowledged again";
+    EXPECT_EQ(sc.retransmits + sc.tail_probes, 1U)
+        << "the server resent its FIN once: by the tail probe, both stacks using SACK, or by the RTO";
+    EXPECT_EQ(cc.time_waits, 1U);
+    EXPECT_EQ(cc.dropped_time_wait, 1U) << "the FIN again reached the client's wait";
+    EXPECT_TRUE(client_end_.events.closed());
+    EXPECT_FALSE(client_end_.events.reset());
+    EXPECT_EQ(client_end_.state, State::TimeWait);
+    EXPECT_TRUE(server_end_.events.closed());
+    EXPECT_FALSE(server_end_.events.reset());
+    EXPECT_EQ(server_end_.state, State::Closed);
+    EXPECT_EQ(sc.connections_closed, 1U);
+    EXPECT_EQ(sc.connections_reset, 0U);
+    EXPECT_EQ(sc.connections_timed_out, 0U);
+    EXPECT_EQ(cc.connections_closed, 1U);
+    EXPECT_EQ(cc.time_wait_reset, 0U) << "the client's wait was not reset either";
+    EXPECT_EQ(sc.resets_sent + cc.resets_sent, 0U);
+}
+
+TEST_P(TcpTwoStacks, BothSidesReleasedAtOnceStillCloseCleanly) {
+    Tcp::ConnectionType* c = nullptr;
+    Tcp::ConnectionType* s = establish(c);
+    ASSERT_NE(s, nullptr);
+    const std::uint32_t client_index = c->index();
+    const std::uint32_t server_index = s->index();
+    // Before any step, each side closes and lets go at once, with nothing unread: each stack finishes the close it was
+    // handed, with no RST. The two FINs cross, so each side closed first, and each enters TimeWait as a released
+    // connection, which raises no event.
+    c->close();
+    c->release();
+    s->close();
+    s->release();
+    const auto sides = {
+        std::pair{"server", &server_},
+        std::pair{"client", &client_}
+    };
+    const auto step = [this, &sides] {
+        fabric_.advance(now_);
+        for (const auto& [name, brick] : sides) {
+            brick->receive(now_);
+            EXPECT_FALSE(brick->tcp.poll_event().has_value()) << "the " << name << " raised an event";
+            brick->flush(now_);
+        }
+    };
+    for (int tick = 0; tick < 100 && server_.tcp.released_in_time_wait() + client_.tcp.released_in_time_wait() < 2;
+         ++tick) {
+        now_ += 1ms;
+        step();
+    }
+    for (const auto& [name, brick] : sides) {
+        SCOPED_TRACE(name);
+        const auto& counted = brick->tcp.counters();
+        EXPECT_EQ(brick->tcp.released_in_time_wait(), 1U);
+        EXPECT_EQ(counted.connections_released, 1U) << "released before its close was complete";
+        EXPECT_EQ(counted.release_resets_unread, 0U);
+        EXPECT_EQ(counted.resets_sent, 0U);
+        EXPECT_EQ(counted.connections_reset, 0U);
+        EXPECT_EQ(counted.connections_closed, 1U);
+        EXPECT_EQ(counted.time_waits, 1U) << "each side closed first";
+    }
+    EXPECT_EQ(client_.tcp.connection(client_index).state(), State::TimeWait);
+    EXPECT_EQ(server_.tcp.connection(server_index).state(), State::TimeWait);
+    // 60 s on, `time_wait` by default, both waits are over: both slots free, both tables empty.
+    now_ += 60s;
+    step();
+    for (const auto& [name, brick] : sides) {
+        SCOPED_TRACE(name);
+        EXPECT_EQ(brick->tcp.slots_in_use(), 0U);
+        EXPECT_EQ(brick->tcp.table_size(), 0U);
+        EXPECT_EQ(brick->tcp.released_in_time_wait(), 0U);
+        EXPECT_EQ(brick->wheel.pending(), 0U);
+    }
 }
 
 TEST_P(TcpTwoStacksMixed, AStaticStackAndALearningStackTalk) {
