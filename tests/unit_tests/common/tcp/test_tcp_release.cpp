@@ -19,8 +19,9 @@
 // `release()` during a close (the life-cycle design, "Ownership: what `release()` means" and "A released connection"):
 // after `close()`, in FinWait1, FinWait2, Closing or LastAck with nothing unread, the stack takes the connection and
 // finishes the close, with no RST; with bytes unread `release()` resets, as Linux's `__tcp_close` does. A released
-// connection raises no event and takes no payload; it ends when its close completes, when data arrives (a RST built
-// from the segment), when its resends reach the smaller of `released_retries` and `data_retries` or the user timeout,
+// connection raises no event and takes no payload; it ends when its close completes, when data arrives before the
+// peer's FIN (a RST built from the segment; after the FIN data is refused, as on an owned connection), when its resends
+// reach the smaller of `released_retries` and `data_retries` or the user timeout,
 // or when the peer resets it, and every end frees its slot. A fixture's handshake has a round trip of zero, so the RTO
 // is `rto_min`, 200 ms, doubling, and the wheel fires a timer once per advance: time moves in steps of 100 ms.
 namespace {
@@ -278,6 +279,36 @@ TEST_P(TcpRelease, DataForAReleasedConnectionIsReset) {
         EXPECT_EQ(tcp_->counters().released_reset_on_data, ++reset_on_data);
         EXPECT_EQ(tcp_->slots_in_use(), 0U);
         EXPECT_EQ(tcp_->pending_events(), 0U);
+    }
+}
+
+TEST_P(TcpRelease, DataAfterThePeersFinIsNotAReset) {
+    // In Closing and LastAck the peer's FIN has arrived: payload past it is refused as on an owned connection, counted
+    // in `dropped_unexpected` and acknowledged at once, and the close goes on.
+    std::uint16_t port = aloe::testing::tcp_peer_port;
+    for (const State state : {State::Closing, State::LastAck}) {
+        SCOPED_TRACE(state == State::Closing ? "Closing" : "LastAck");
+        TcpPeer peer{aloe::testing::peer_spec(++port), TcpSequence{5000U}};
+        Connection* c = closing(peer, state);
+        ASSERT_NE(c, nullptr);
+        const std::uint32_t index         = c->index();
+        const TcpSequence fin_end         = c->committed();
+        const std::uint64_t unexpected    = tcp_->counters().dropped_unexpected;
+        const std::uint64_t closed_before = tcp_->counters().connections_closed;
+        c->release();
+        receive(peer.segment({TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(10), peer.snd_nxt(), peer.rcv_nxt()));
+        const auto frames = collect();
+        ASSERT_EQ(frames.size(), 1U) << "the ACK of the refused data";
+        EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack}) << "no RST";
+        EXPECT_EQ(tcp_->counters().released_reset_on_data, 0U);
+        EXPECT_EQ(tcp_->counters().dropped_unexpected, unexpected + 1);
+        EXPECT_TRUE(tcp_->in_use(index)) << "the slot is still taken";
+        EXPECT_EQ(tcp_->connection(index).state(), state);
+        receive(peer.segment({TcpFlag::Ack}, {}, peer.snd_nxt(), fin_end));  // the ACK of our FIN
+        EXPECT_TRUE(collect().empty());
+        EXPECT_FALSE(tcp_->in_use(index)) << "the close completed";
+        EXPECT_EQ(tcp_->counters().connections_closed, closed_before + 1);
+        EXPECT_EQ(tcp_->counters().resets_sent, 0U);
     }
 }
 
@@ -625,6 +656,34 @@ TEST_P(TcpRelease, TheNextConnectionOnAFreedSlotStartsClean) {
     EXPECT_EQ(readable->connection, fresh);
     EXPECT_TRUE(readable->events.readable());
     EXPECT_EQ(fresh->unread().size(), 3U);
+}
+
+TEST_P(TcpReleaseRefusing, DataAfterThePeersFinWhileItsAckWaitsIsNotAReset) {
+    // The peer's FIN in FinWait2 whose ACK the device refused: the state stays FinWait2 until that ACK leaves, but the
+    // FIN has arrived, so data past it is refused as on an owned connection, not reset.
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer_.ack(fin[0]));
+    ASSERT_EQ(c->state(), State::FinWait2);
+    const std::uint32_t index = c->index();
+    c->release();
+    refuse();
+    receive(peer_.fin());
+    ASSERT_EQ(tcp_->connection(index).state(), State::FinWait2) << "the terminal ACK waits";
+    ASSERT_TRUE(tcp_->connection(index).peer_closed());
+    receive(peer_.data(text("late")));
+    EXPECT_EQ(tcp_->counters().released_reset_on_data, 0U);
+    EXPECT_EQ(tcp_->counters().dropped_unexpected, 1U);
+    EXPECT_TRUE(tcp_->in_use(index));
+    allow();
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "the ACK the flush retried, and no RST";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+    EXPECT_FALSE(tcp_->in_use(index)) << "that ACK completed the close";
+    EXPECT_EQ(tcp_->counters().connections_closed, 1U);
 }
 
 TEST_P(TcpReleaseRefusing, AResetTheDeviceRefusesStillFreesTheSlot) {

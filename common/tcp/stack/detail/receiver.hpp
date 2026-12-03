@@ -442,15 +442,20 @@ namespace aloe::tcp::detail {
                 return;
             }
 
-            // A connection released during its close takes no data: past the ACK step a block nobody owns is a
-            // released one, since the handshake's ACK made a passive open its owner's. Payload beyond RCV.NXT, or a FIN
-            // above it, is answered with RFC 793's reset built from the segment, `<SEQ=SEG.ACK><CTL=RST>`, and the slot
-            // is freed: RFC 1122 4.2.2.13, "if new data is received after CLOSE is called, its TCP SHOULD send a RST",
-            // as Linux's `tcp_rcv_state_process` resets an orphan (TCPAbortOnData). A pure ACK and the FIN at RCV.NXT
-            // are not data. In Closing and LastAck, past the peer's FIN, this departs from Linux, which drops a segment
-            // that starts at or above RCV.NXT there, and from RFC 9293 3.10.7.4, which ignores the segment text.
-            if (!block.owned && (segment.payload_length > 0 ||
-                                 (sequenced == Sequenced::AboveGap && segment.header.flags.has(wire::TcpFlag::Fin)))) {
+            // A connection released during its close takes no data before the peer's FIN: past the ACK step a block
+            // nobody owns is a released one, since the handshake's ACK made a passive open its owner's. In FinWait1,
+            // and in FinWait2 until the peer's FIN has arrived, payload beyond RCV.NXT, or a FIN above it, is data the
+            // application that let go will never read: it is answered with RFC 793's reset built from the segment,
+            // `<SEQ=SEG.ACK><CTL=RST>`, and the slot is freed (RFC 1122 4.2.2.13, "if new data is received after CLOSE
+            // is called, its TCP SHOULD send a RST"; Linux's `tcp_rcv_state_process`, TCPAbortOnData). The state is the
+            // one the ACK step left, so the segment that acknowledges our FIN and brings data resets too
+            // (tcp_input.c:7424-7432). A pure ACK and the FIN at RCV.NXT are not data. Once the peer's FIN has arrived,
+            // in Closing, LastAck, or FinWait2 while that FIN's ACK waits for the device, the rule for data past the
+            // peer's FIN applies, as on an owned connection.
+            if (!block.owned && (block.state == State::FinWait1 || block.state == State::FinWait2) &&
+                !block.receive.closed() &&
+                (segment.payload_length > 0 ||
+                 (sequenced == Sequenced::AboveGap && segment.header.flags.has(wire::TcpFlag::Fin)))) {
                 transmitter_.reply_reset(datagram.source, segment.header, segment.length());
                 lifecycle_.released_data(block);
                 return;

@@ -86,7 +86,8 @@ namespace aloe::tcp {
         /// RSTs `release()` sent, or tried to send, because bytes were unread on a connection whose close was under
         /// way (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's TCPAbortOnClose). Not counted in `connections_released`.
         std::uint64_t release_resets_unread      = 0;
-        /// Released connections ended by data that arrived, each answered with a RST (Linux's TCPAbortOnData).
+        /// Released connections ended by data that arrived before the peer's FIN, each answered with a RST (Linux's
+        /// TCPAbortOnData).
         std::uint64_t released_reset_on_data     = 0;
         /// Released connections given up, with nothing sent: by `released_retries`, or `data_retries` when smaller, by
         /// the user timeout, or by a next hop that never answered ARP. Not counted in `connections_timed_out`.

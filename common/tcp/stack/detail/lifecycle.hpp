@@ -441,9 +441,10 @@ namespace aloe::tcp::detail {
          * `release()` during the close with nothing unread: the stack takes the connection (the life-cycle design, "A
          * released connection"). It is owned no more, so it raises nothing (`raise`); its pending events go and it
          * leaves the event list; an open preparation is dropped; the packets it holds, in order (none, as nothing is
-         * unread) and above a gap, go back to the pool and its SACK blocks with them, since any payload it is sent
-         * now resets it. Otherwise it goes on as a full connection: its FIN and unacknowledged data are resent, the
-         * peer's FIN is taken, and every segment meets the first checks. Counted in `connections_released`.
+         * unread) and above a gap, go back to the pool and its SACK blocks with them, since payload it is sent now
+         * resets it before the peer's FIN and is refused after it. Otherwise it goes on as a full connection: its FIN
+         * and unacknowledged data are resent, the peer's FIN is taken, and every segment meets the first checks.
+         * Counted in `connections_released`.
          */
         void hand_over(ControlBlock& block) noexcept {
             block.owned  = false;
