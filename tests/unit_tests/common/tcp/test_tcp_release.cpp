@@ -927,6 +927,41 @@ TEST_P(TcpReleaseRefusing, DataAfterThePeersFinWhileItsAckWaitsIsNotAReset) {
     EXPECT_EQ(tcp_->counters().connections_closed, 1U);
 }
 
+TEST_P(TcpReleaseRefusing, ThePeersFinEndsTheWaitEvenWhileItsAckIsRefused) {
+    // The FIN-WAIT-2 timer waits for a peer that never sends its FIN. Once the FIN has arrived in order the connection
+    // waits only for its own ACK to leave, which every flush tries again, as an owned connection's does: the device
+    // refusing it for longer than the wait does not end the connection.
+    configure_tcp({.fin_wait2_timeout = 2s});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer_.ack(fin[0]));
+    ASSERT_EQ(c->state(), State::FinWait2);
+    const std::uint32_t index = c->index();
+    c->release();
+    ASSERT_EQ(wheel_.pending(), 1U) << "the FIN-WAIT-2 timer";
+    refuse();
+    receive(peer_.fin());
+    ASSERT_EQ(tcp_->connection(index).state(), State::FinWait2) << "the terminal ACK waits";
+    EXPECT_EQ(wheel_.pending(), 0U) << "the FIN ended the wait";
+    for (std::int64_t step = 1; step <= 6; ++step) {
+        advance(500ms);
+        EXPECT_TRUE(collect().empty()) << "the flush is refused at " << step * 500 << " ms";
+        EXPECT_TRUE(tcp_->in_use(index)) << "held at " << step * 500 << " ms";
+    }
+    EXPECT_EQ(tcp_->counters().released_fin_wait2_timeouts, 0U);
+    EXPECT_EQ(wheel_.pending(), 0U);
+    allow();
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U) << "the ACK of the peer's FIN, at the flush";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+    EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_EQ(tcp_->counters().connections_closed, 1U);
+    EXPECT_FALSE(tcp_->in_use(index)) << "that ACK completed the close";
+}
+
 TEST_P(TcpReleaseRefusing, AResetTheDeviceRefusesStillFreesTheSlot) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);

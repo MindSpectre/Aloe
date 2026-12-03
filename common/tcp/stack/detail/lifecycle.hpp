@@ -239,6 +239,13 @@ namespace aloe::tcp::detail {
                     block.state = State::Closing;
                     return AckPolicy::Ack::Now;
                 case State::FinWait2:
+                    // A released connection's FIN-WAIT-2 timer waited for this FIN: the wait is over, and what is left
+                    // is the FIN's ACK, which the flush retries as an owned connection's, however long the device
+                    // refuses it. Linux's timewait sock of substate FIN_WAIT2 likewise leaves that substate on the FIN
+                    // (`tcp_timewait_state_process`, tcp_minisocks.c:167-183). Only that use is cancelled.
+                    if (block.life_kind == LifeTimerKind::FinWait2) {
+                        disarm_life(block);
+                    }
                     block.finish_pending = true;  // the terminal ACK goes before Closed is published
                     return AckPolicy::Ack::Now;
                 default:
@@ -571,7 +578,8 @@ namespace aloe::tcp::detail {
         /**
          * A released connection in FinWait2 waits for the peer's FIN `max(fin_wait2_timeout, 3.5 RTO)` from now, the
          * RTO as it stands, backoff included: Linux's `tcp_fin_time`, which floors `tcp_fin_timeout` at
-         * `(rto << 2) - (rto >> 1)`. Nothing the peer sends but its FIN changes it, and nothing arms it again.
+         * `(rto << 2) - (rto >> 1)`. Nothing the peer sends but its FIN changes it, which ends it (`peer_closed`), and
+         * nothing arms it again.
          */
         void arm_fin_wait2(ControlBlock& block) noexcept {
             const core::Duration rto  = block.rtt.rto();
