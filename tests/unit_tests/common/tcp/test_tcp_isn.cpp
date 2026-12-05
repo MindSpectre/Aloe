@@ -109,6 +109,28 @@ TEST(TcpIsn, AForcedNumberIsUsedOnceAndLeavesTheOffset) {
     EXPECT_EQ(second.timestamp_offset, computed.timestamp_offset);
 }
 
+// A connection that takes a four-tuple from one in TimeWait opens above everything the old one sent: Linux's
+// `tw_snd_nxt + 65535 + 2`, and one in place of zero.
+TEST(TcpIsn, TheNewNumberWrapsPastZeroToOne) {
+    EXPECT_EQ(IsnGenerator::after(TcpSequence{0xFFFEFFFFU}), TcpSequence{1U}) << "65537 above it is zero, never used";
+    EXPECT_EQ(IsnGenerator::after(TcpSequence{1000U}), TcpSequence{66537U}) << "SND.NXT + 65535 + 2";
+}
+
+TEST(TcpIsn, AGivenNumberReplacesTheFlowsAndAForcedOneWins) {
+    IsnGenerator generator{key};
+    const IsnGenerator::Numbers computed = numbers(generator, flow, t0);
+    const TcpSequence given{computed.isn.value + 777U};
+    const IsnGenerator::Numbers taken = generator.numbers(flow.local, flow.remote, t0, given);
+    EXPECT_EQ(taken.isn, given) << "the given number, not the flow's";
+    EXPECT_EQ(taken.timestamp_offset, computed.timestamp_offset) << "the offset is the flow's";
+    const TcpSequence forced{computed.isn.value + 12345U};
+    generator.force(forced);
+    const IsnGenerator::Numbers overridden = generator.numbers(flow.local, flow.remote, t0, given);
+    EXPECT_EQ(overridden.isn, forced) << "a forced number wins over a given one";
+    EXPECT_EQ(overridden.timestamp_offset, computed.timestamp_offset) << "the offset is the flow's, forced or given";
+    EXPECT_EQ(generator.numbers(flow.local, flow.remote, t0, given).isn, given) << "once: the force is spent";
+}
+
 TEST(TcpIsn, TheNumbersAreTheHashOfTheFlow) {
     // The local address, the remote address, the local port and the remote port, each little-endian.
     constexpr std::array message{

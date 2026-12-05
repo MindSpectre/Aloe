@@ -16,6 +16,7 @@
 #include <detail/ack_policy.hpp>
 #include <detail/ack_processor.hpp>
 #include <detail/control_block.hpp>
+#include <detail/isn_generator.hpp>
 #include <detail/lifecycle.hpp>
 #include <detail/reassembly_queue.hpp>
 #include <detail/receive_window.hpp>
@@ -32,9 +33,10 @@ namespace aloe::tcp::detail {
      * RST, SYN, ACK, payload, FIN, a segment at RCV.NXT with no room for its payload going as far as its ACK before
      * the payload is refused) with RFC 5961's positions for a RST, its rules for a SYN and for an ACK and their
      * challenge ACKs, the answers that go through the connection's limiter, the hold of a segment above a gap and the
-     * join when it fills, and `consume`. It owns no state; it drives the block's receive side, reassembly queue and
-     * limiter, hands an acceptable ACK to the AckProcessor, leaves every change of the connection's state to the
-     * Lifecycle and sends through the Transmitter, in place, as each step of the procedure asks.
+     * join when it fills, the reset of a released connection that data arrives for, and `consume`. It owns no state; it
+     * drives the block's receive side, reassembly queue and limiter, hands an acceptable ACK to the AckProcessor,
+     * leaves every change of the connection's state to the Lifecycle and sends through the Transmitter, in place, as
+     * each step of the procedure asks.
      */
     template <typename Ip, typename CongestionControl>
     class Receiver {
@@ -124,20 +126,19 @@ namespace aloe::tcp::detail {
                 }
                 return;
             }
-            switch (ControlBlock& block = context_.blocks[*found]; block.state) {
-                case State::Closed:  // still indexed because not released
-                    ++context_.counters.dropped_closed;
-                    if (!header->flags.has(wire::TcpFlag::Rst)) {
-                        transmitter_.reply_reset(datagram.source, segment.header, segment.length());
-                    }
-                    return;
-                case State::SynSent:
-                    receive_syn_sent(block, datagram, segment);
-                    return;
-                default:
-                    receive_synchronized(block, datagram, segment);
-                    return;
+            ControlBlock& block = context_.blocks[*found];
+            // A connection leaves the flow table when it becomes Closed (`Lifecycle::set_closed`), so a segment for a
+            // Closed one took the no-connection path above; TimeWait takes its place in the dispatch.
+            assert(block.state != State::Closed && "a Closed connection is not in the flow table");
+            if (block.state == State::SynSent) {
+                receive_syn_sent(block, datagram, segment);
+                return;
             }
+            if (block.state == State::TimeWait) {
+                receive_time_wait(block, datagram, segment);
+                return;
+            }
+            receive_synchronized(block, datagram, segment);
         }
 
         /// Advances the held payload's front by `count` bytes, freeing packets as they empty; a window that at least
@@ -237,8 +238,11 @@ namespace aloe::tcp::detail {
         }
 
         /// A SYN to a listener. The checks that refuse it come first, before the retransmission-queue node and the slot
-        /// are looked at, so a refused SYN takes neither.
-        void passive_open(Datagram& datagram, const Segment& segment) noexcept {
+        /// are looked at, so a refused SYN takes neither. `isn` is the initial sequence number of a connection that
+        /// takes the four-tuple from one in TimeWait (`receive_time_wait`); without it the flow's is used.
+        void passive_open(Datagram& datagram,
+                          const Segment& segment,
+                          const std::optional<Sequence> isn = std::nullopt) noexcept {
             // The route question first: a SYN whose source has no next hop is answered with nothing, since no SYN-ACK
             // and no RST could reach it, and takes no slot that would wait out the retry schedule.
             if (!context_.ip.next_hop(datagram.source)) {
@@ -261,7 +265,8 @@ namespace aloe::tcp::detail {
             ControlBlock* opened = lifecycle_.accept_slot(
                 Endpoint{.address = context_.ip.address(), .port = segment.header.destination_port},
                 Endpoint{.address = datagram.source, .port = segment.header.source_port},
-                segment.base_hash);
+                segment.base_hash,
+                isn);
             if (opened == nullptr) {
                 ++context_.counters.dropped_table_full;
                 return;
@@ -438,13 +443,40 @@ namespace aloe::tcp::detail {
             // what is held, where a RST resets, is never set by a segment whose ACK was too old or of what was never
             // sent. TS.Recent moves only for a segment that passed these checks, as Linux's tcp_ack replaces
             // `ts_recent` after its tests for an ACK too old and of unsent data, an old ACK inside the bound included.
+            // Keepalive's stamp moves here only for an ACK not below SND.UNA, as Linux's `tcp_ack` writes `rcv_tstamp`
+            // past its jump to `old_ack`, which an old ACK inside the bound takes (RFC 1122 4.2.3.6): a replayed old
+            // ACK keeps no dead connection open. In-order data moves it where it is held (`receive_payload`,
+            // `receive_below_held`). A store, whether keepalive is on or off, and no timer touched.
             if (!accept_ack(block, segment)) {
                 return;
             }
             block.timestamps.update(segment.ts_value, arrived, context_.now);  // acceptable, trimmed or not
+            if (!segment.header.acknowledgement.before(block.send.una)) {
+                block.keepalive.heard(context_.now);
+            }
             if (!receive_ack(block, segment)) {
                 return;
             }
+
+            // A connection released during its close takes no data before the peer's FIN: past the ACK step a block
+            // nobody owns is a released one, since the handshake's ACK made a passive open its owner's. In FinWait1,
+            // and in FinWait2 until the peer's FIN has arrived, payload beyond RCV.NXT, or a FIN above it, is data the
+            // application that let go will never read: it is answered with RFC 793's reset built from the segment,
+            // `<SEQ=SEG.ACK><CTL=RST>`, and the slot is freed (RFC 1122 4.2.2.13, "if new data is received after CLOSE
+            // is called, its TCP SHOULD send a RST"; Linux's `tcp_rcv_state_process`, TCPAbortOnData). The state is the
+            // one the ACK step left, so the segment that acknowledges our FIN and brings data resets too
+            // (tcp_input.c:7424-7432). A pure ACK and the FIN at RCV.NXT are not data. Once the peer's FIN has arrived,
+            // in Closing, LastAck, or FinWait2 while that FIN's ACK waits for the device, the rule for data past the
+            // peer's FIN applies, as on an owned connection.
+            if (!block.owned && (block.state == State::FinWait1 || block.state == State::FinWait2) &&
+                !block.receive.closed() &&
+                (segment.payload_length > 0 ||
+                 (sequenced == Sequenced::AboveGap && segment.header.flags.has(wire::TcpFlag::Fin)))) {
+                transmitter_.reply_reset(datagram.source, segment.header, segment.length());
+                lifecycle_.released_data(block);
+                return;
+            }
+
             if (sequenced == Sequenced::AboveGap) {
                 receive_above_gap(block, datagram, segment);
                 return;
@@ -474,6 +506,91 @@ namespace aloe::tcp::detail {
                 }
                 receive_fin(block);
             }
+        }
+
+        /**
+         * A segment for a connection in TimeWait, step by step as Linux's `tcp_timewait_state_process`
+         * (tcp_minisocks.c:118-289) and its caller `tcp_v4_rcv` (tcp_ipv4.c:2313-2348) take it, with none of the first
+         * checks of a synchronized connection: the acknowledgement number is never read and no challenge ACK is sent,
+         * where RFC 9293 3.10.7.4 applies RFC 5961's checks in TIME-WAIT too, as the TCP page's note "Where the brick
+         * departs from the RFCs and from Linux" lists. Every segment is counted in `dropped_time_wait` but the SYN that
+         * step 2 takes, which ends the wait and opens a new connection on the four-tuple.
+         */
+        void receive_time_wait(ControlBlock& block, Datagram& datagram, const Segment& segment) noexcept {
+            const wire::TcpHeader& header = segment.header;
+            const bool rst                = header.flags.has(wire::TcpFlag::Rst);
+
+            // 0. PAWS, when the connection uses timestamps, as the wait applies it: a RST is held to it too, unless
+            // TS.Recent is at least 60 s old, where RFC 7323 5.2 exempts every RST and Linux's `tcp_paws_reject` does
+            // not (`Timestamps::rejects_in_time_wait`). Remembered, not acted on yet.
+            const bool paws = block.timestamps.rejects_in_time_wait(segment.ts_value, rst, context_.now);
+
+            // 1. Exactly at RCV.NXT, past PAWS, empty or a RST. A RST ends the wait: where this departs from RFC 1337,
+            // which recommends ignoring every RST in TIME-WAIT, it follows Linux, whose `tcp_rfc1337` is off by
+            // default. Anything else restarts the wait and moves TS.Recent, and draws no answer: where this departs
+            // from RFC 9293, which restarts it only for a FIN that comes again, it follows Linux, which restarts it for
+            // an empty segment at RCV.NXT too.
+            if (!paws && header.sequence == block.receive.next() && (segment.length() == 0 || rst)) {
+                ++context_.counters.dropped_time_wait;
+                if (rst) {
+                    lifecycle_.end_wait(block, WaitEnd::Reset);  // the block is not read again
+                    return;
+                }
+                lifecycle_.restart_wait(block);
+                block.timestamps.update(segment.ts_value, header.sequence, context_.now);
+                return;
+            }
+
+            // 2. A SYN without RST or ACK, past PAWS, that is provably newer than the old connection, to a port with a
+            // listener: RFC 6191, by RFC 1122 4.2.2.13's rule that a SYN may reopen a connection in TIME-WAIT when its
+            // sequence number is above the old one's, extended to timestamps. Its sequence number is above RCV.NXT,
+            // or, on a connection that used timestamps, its stamp is strictly newer than TS.Recent. The wait ends,
+            // counted in `time_wait_reopened`, and the SYN is taken as any SYN to that listener is, but that the new
+            // connection's initial sequence number is the old SND.NXT + 65535 + 2 (`IsnGenerator::after`), above every
+            // number the old one used, as Linux's `tcp_timewait_state_process` sets `tw_isn`, where RFC 1122 asks only
+            // that it be larger. Its timestamp offset is the flow's, so its timestamps go on from the old connection's
+            // (`Lifecycle::open`). Should the open then refuse the SYN, for want of a route, for the peer's MSS, or for
+            // want of a node of the retransmission queue (`dropped_no_node`) or of a slot, the wait is over all the
+            // same, as Linux's `tcp_v4_rcv` destroys the timewait sock before the listener sees the SYN. Where this
+            // departs from RFC 1122 4.2.2.13, rule 2, it follows Linux: should the SYN prove an old duplicate, the
+            // connection does not return to TIME-WAIT (Linux's own RED-PEN note: "we violate main RFC requirement ...
+            // It is not good, but not fatal yet"). And where this departs from RFC 6191, it follows Linux too: on a
+            // connection that did not use timestamps the sequence number alone decides, where RFC 6191 honours any SYN
+            // whose new connection would use them.
+            const bool opening = header.flags.has(wire::TcpFlag::Syn) && !header.flags.has(wire::TcpFlag::Ack) && !rst;
+            if (opening && !paws &&
+                (header.sequence.after(block.receive.next()) || block.timestamps.newer_than_recent(segment.ts_value)) &&
+                lifecycle_.table().listening(header.destination_port)) {
+                // Read before the wait ends: `end_wait` frees a released block, and an owned one is Closed.
+                const Sequence isn = IsnGenerator::after(block.send.nxt);
+                lifecycle_.end_wait(block, WaitEnd::Reopened);  // the block is not read again
+                passive_open(datagram, segment, isn);
+                return;
+            }
+            ++context_.counters.dropped_time_wait;
+
+            // 3. Any other RST is dropped in silence: where this departs from RFC 9293 3.10.7.4, which applies RFC
+            // 5961's challenge in TIME-WAIT too, it follows Linux, which checks no acknowledgement number there either.
+            if (rst) {
+                return;
+            }
+
+            // 4. Everything else: a FIN that comes again, data, an ACK out of place, a SYN that is not newer or that
+            // found no listener. It restarts the wait when it carries an ACK or failed PAWS, as Linux's does, a restart
+            // RFC 9293 keeps for the FIN alone; a SYN without ACK that passed PAWS may be a new connection's with a
+            // number below RCV.NXT, so it restarts nothing, and nor does one that found no listener, which Linux
+            // answers from `tcp_v4_rcv` without the restart. It is answered with <SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>,
+            // the edge restated (`answer_refused`): at once when it occupies sequence space, so a FIN that comes again
+            // is acknowledged every time, and through the limiter when it occupies none or carries a SYN. A SYN is
+            // answered so, as Linux answers it, where RFC 6191 drops in silence one that is not newer. Where this
+            // departs from Linux: a SYN that step 2 would have taken but for the listener goes through the limiter too,
+            // where `tcp_v4_rcv` answers it through `tcp_v4_timewait_ack` with no limit (TCP_TW_SYN returns before
+            // `tcp_timewait_check_oow_rate_limit`); the brick keeps the limiter, which exists so that a stream of SYNs
+            // draws at most one answer per `challenge_ack_interval`.
+            if (header.flags.has(wire::TcpFlag::Ack) || paws) {
+                lifecycle_.restart_wait(block);
+            }
+            answer_refused(block, segment);
         }
 
         /**
@@ -617,7 +734,8 @@ namespace aloe::tcp::detail {
         /**
          * An ACK that passed `accept_ack`. In SynReceived it completes the passive open. What an acceptable ACK does to
          * the send side is the AckProcessor's (`AckProcessor::on_ack`); this step publishes what it reports, `Acked`
-         * and `Writable`, and moves the close on once our FIN is acknowledged. False when the connection finished.
+         * and `Writable`, and moves the close on once our FIN is acknowledged. False when the connection finished, at
+         * Closed or in TimeWait: the segment that completed the close has nothing left to do.
          */
         [[nodiscard]] bool receive_ack(ControlBlock& block, const Segment& segment) noexcept {
             const wire::TcpHeader& header = segment.header;
@@ -640,8 +758,13 @@ namespace aloe::tcp::detail {
             if (outcome.writable) {
                 lifecycle_.raise(block, stream::Event::Writable);
             }
+            // Only a finish ends the connection here, so with none pending the segment goes on, at the cost of the test
+            // `maybe_finish` makes first anyway.
+            if (!block.finish_pending) {
+                return true;
+            }
             lifecycle_.maybe_finish(block);
-            return block.state != State::Closed;
+            return block.state != State::Closed && block.state != State::TimeWait;
         }
 
         /**
@@ -671,6 +794,9 @@ namespace aloe::tcp::detail {
                 ack_now(block, Edge::Restate);
                 return false;
             }
+            // In-order data held moves keepalive's stamp whatever its ACK, as Linux's `tcp_event_data_recv` writes
+            // `lrcvtime`: an old ACK did not move it at the ACK step.
+            block.keepalive.heard(context_.now);
             lifecycle_.raise(block, stream::Event::Readable);
             // A full-sized segment is the connection's `mss()`: the peer's MSS or ours, less the timestamp option.
             const AckPolicy::Ack ack = block.ack_policy.on_data(
@@ -712,6 +838,7 @@ namespace aloe::tcp::detail {
                 ack_now(block, Edge::Restate);
                 return false;
             }
+            block.keepalive.heard(context_.now);               // in-order data held, as in `receive_payload`
             lifecycle_.raise(block, stream::Event::Readable);  // once, for the segment and any run it joins
             if (segment.header.flags.has(wire::TcpFlag::Fin)) {
                 // The FIN step that follows releases what is held above and drops the blocks, and its ACK, sent or

@@ -1,0 +1,30 @@
+// A SYN that is provably newer opens a new connection on a four-tuple in TimeWait (RFC 6191). The close is
+// local-close-then-remote-fin.pkt's: close(4) with nothing unread hands the connection to the stack, and the ACK of
+// the peer's FIN leaves it waiting, SND.NXT 2, RCV.NXT 2, TS.Recent 100. At +0.1 the peer's port sends a SYN without
+// ACK at its old initial number, 0, below RCV.NXT, so the sequence test does not take it, but its stamp, 200, is
+// strictly newer than TS.Recent, and the listener is still open: the wait ends and the SYN is taken as any SYN to the
+// listener is, as Linux's `tcp_timewait_state_process` returns TCP_TW_SYN and `tcp_v4_rcv` hands it to the listener.
+// The new connection's initial sequence number is the old SND.NXT + 65535 + 2, Linux's `tw_snd_nxt + 65535 + 2`:
+// 2 + 65537 = 65539, in the script's numbers, which stay relative to the stack's first ISN. Its timestamp offset is the
+// flow's, so its TS val goes on from the old connection's: the clock's 100 ms past the first SYN-ACK's 0. The peer's
+// ACK of 65540 completes the handshake and accept(3) takes the new connection. On the wire Linux does the same: its new
+// connection's offset is the same keyed hash of the flow (`secure_tcp_seq_and_ts_off`), so its TS val goes on too.
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>
++0 accept(3, ..., ...) = 4
+
++0 close(4) = 0
++0 > F. 1:1(0) ack 1 win 65535 <nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>
++0 < F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>
++0 > . 2:2(0) ack 2 win 65534 <nop,nop,TS val 0 ecr 100>
+
++0.1 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 200 ecr 0>
++0 > S. 65539:65539(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 100 ecr 200>
++0 < . 1:1(0) ack 65540 win 65535 <nop,nop,TS val 200 ecr 100>
++0 accept(3, ..., ...) = 5

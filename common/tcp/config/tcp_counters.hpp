@@ -29,6 +29,9 @@ namespace aloe::tcp {
         std::uint64_t retransmits_deferred  = 0;
         std::uint64_t retransmits_copied    = 0;  ///< A resend sent as a copy, after the deferral bound.
         std::uint64_t zero_window_probes    = 0;
+        /// Keepalive probes that left (RFC 1122 4.2.3.6); one the device refused is not counted here, nor in
+        /// `zero_window_probes`, whose segment it is.
+        std::uint64_t keepalive_probes_sent = 0;
         std::uint64_t duplicate_acks        = 0;
         std::uint64_t rtt_samples           = 0;
         std::uint64_t window_updates        = 0;  ///< Segments that extended the advertised edge.
@@ -63,26 +66,60 @@ namespace aloe::tcp {
         /// episode's first resend, or nothing of the episode had been resent.
         std::uint64_t undos_original_ack       = 0;
 
-        std::uint64_t connections_opened         = 0;  ///< Active opens that reached ESTABLISHED.
-        std::uint64_t connections_accepted       = 0;
-        std::uint64_t connections_closed         = 0;  ///< Normal closes, both FINs acknowledged.
-        std::uint64_t connections_reset          = 0;  ///< RST received on a connection we own.
-        std::uint64_t connections_timed_out      = 0;
-        std::uint64_t connections_user_timed_out = 0;  ///< Of connections_timed_out, those the user timeout ended.
-        std::uint64_t connections_unresolved     = 0;  ///< Owned connections whose next hop never answered ARP.
-        std::uint64_t handshakes_failed          = 0;  ///< A passive open nobody owned yet was reset or timed out.
+        std::uint64_t connections_opened              = 0;  ///< Active opens that reached ESTABLISHED.
+        std::uint64_t connections_accepted            = 0;
+        /// Normal closes, both FINs acknowledged, of a connection the application owns or one it released.
+        std::uint64_t connections_closed              = 0;
+        std::uint64_t connections_reset               = 0;  ///< RST received on a connection we own.
+        std::uint64_t connections_timed_out           = 0;
+        /// Of connections_timed_out, those the user timeout ended at an expiry of the send timer. A connection
+        /// keepalive gave up by the user timeout is counted in `connections_keepalive_timed_out` instead.
+        std::uint64_t connections_user_timed_out      = 0;
+        /// Of connections_timed_out, those keepalive gave up, each with a RST: by `keepalive_probes` unanswered, or by
+        /// the user timeout in their place, which `connections_user_timed_out` does not count.
+        std::uint64_t connections_keepalive_timed_out = 0;
+        std::uint64_t connections_unresolved          = 0;  ///< Owned connections whose next hop never answered ARP.
+        std::uint64_t handshakes_failed               = 0;  ///< A passive open nobody owned yet was reset or timed out.
         /// Handshakes refused because the peer's MSS, stated or assumed, was below `min_peer_mss`: a SYN to a listener
         /// that took no slot, or an active open whose SYN-ACK was answered with a RST. Each drew a RST; neither moves
         /// `connections_reset`.
-        std::uint64_t handshakes_refused_mss     = 0;
+        std::uint64_t handshakes_refused_mss          = 0;
         /// SYNs a listener took that carried payload, which is neither held nor acknowledged: the peer sends it again
         /// after the handshake. A SYN refused before it takes a slot counts only where it was refused.
-        std::uint64_t syn_payload_discarded      = 0;
+        std::uint64_t syn_payload_discarded           = 0;
+        /// Connections `release()` handed to the stack before their close was complete: released after `close()` in
+        /// FinWait1, FinWait2, Closing or LastAck with nothing unread. Each ends in `connections_closed` or in one of
+        /// the four `released_*` counters below.
+        std::uint64_t connections_released            = 0;
+        /// RSTs `release()` sent, or tried to send, because bytes were unread on a connection whose close was under
+        /// way (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's TCPAbortOnClose). Not counted in `connections_released`.
+        std::uint64_t release_resets_unread           = 0;
+        /// Released connections ended by data that arrived before the peer's FIN, each answered with a RST (Linux's
+        /// TCPAbortOnData).
+        std::uint64_t released_reset_on_data          = 0;
+        /// Released connections the FIN-WAIT-2 timer ended: in FinWait2 the peer's FIN did not come within
+        /// `max(fin_wait2_timeout, 3.5 RTO)`. Nothing was sent.
+        std::uint64_t released_fin_wait2_timeouts     = 0;
+        /// Released connections given up, with nothing sent: by `released_retries`, or `data_retries` when smaller, by
+        /// the user timeout, or by a next hop that never answered ARP. Not counted in `connections_timed_out`.
+        std::uint64_t released_timed_out              = 0;
+        /// Released connections ended by the peer's RST. Not counted in `connections_reset`.
+        std::uint64_t released_reset                  = 0;
+        /// Connections that entered TimeWait: a close this side began, completed. Each is also one of
+        /// `connections_closed`.
+        std::uint64_t time_waits                      = 0;
+        /// Waits ended by the peer's RST exactly at RCV.NXT (Linux's TIME_WAIT assassination, `tcp_rfc1337` off).
+        std::uint64_t time_wait_reset                 = 0;
+        /// Released waits whose slot a new connection took at a full table, the oldest first.
+        std::uint64_t time_wait_taken                 = 0;
+        /// Waits ended by a SYN that opened a new connection on the same four-tuple.
+        std::uint64_t time_wait_reopened              = 0;
 
         std::uint64_t dropped_bad_header    = 0;
         std::uint64_t dropped_bad_checksum  = 0;
+        /// Segments for a flow the table does not hold, a Closed connection's included, that open no connection; each
+        /// but a RST is answered with RFC 793's reset.
         std::uint64_t dropped_no_connection = 0;
-        std::uint64_t dropped_closed        = 0;
         std::uint64_t dropped_unexpected    = 0;
         std::uint64_t dropped_duplicate     = 0;
         std::uint64_t dropped_out_of_order  = 0;
@@ -107,6 +144,9 @@ namespace aloe::tcp {
         /// included, and each drew a challenge ACK, or was held back by the limiter. An ACK above SND.NXT stays in
         /// `dropped_unexpected`.
         std::uint64_t dropped_old_ack          = 0;
+        /// Segments that arrived for a connection in TimeWait, each handled by the wait's own rules (answered,
+        /// restarting or ending it, or ignored) and none taken, but a SYN that opened a new connection.
+        std::uint64_t dropped_time_wait        = 0;
 
         std::uint64_t send_refused        = 0;
         std::uint64_t send_unresolved     = 0;

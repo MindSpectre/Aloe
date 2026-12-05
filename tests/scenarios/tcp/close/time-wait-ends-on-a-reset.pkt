@@ -1,0 +1,31 @@
+// A RST ends TimeWait only exactly at RCV.NXT. The close is local-close-then-remote-fin.pkt's: close(4) with nothing
+// unread hands the connection to the stack, and the ACK of the peer's FIN leaves it waiting, RCV.NXT 2. A RST one above
+// RCV.NXT, at 3, is dropped in silence and the wait goes on, as Linux's `tcp_timewait_state_process` drops it, where
+// RFC 9293 3.10.7.4 would challenge it as RFC 5961 does: the peer's FIN sent again after it is still acknowledged,
+// <SEQ=SND.NXT><ACK=RCV.NXT>, TS val the clock's 200 ms past the SYN-ACK's 0. A RST at 2 then ends the wait, as Linux's
+// does with `tcp_rfc1337` at its default of 0, where RFC 1337 recommends ignoring every RST in TIME-WAIT; the
+// connection was released, so its slot and its flow are freed. The FIN sent again once more finds no connection and is
+// answered with RFC 793's reset built from it, <SEQ=SEG.ACK><CTL=RST>, our FIN's end, 2, as Linux answers it from no
+// socket (`tcp_v4_send_reset`). Neither RST draws anything: a segment sent then would be the head at the next `>` line.
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>
++0 accept(3, ..., ...) = 4
+
++0 close(4) = 0
++0 > F. 1:1(0) ack 1 win 65535 <nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>
++0 < F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>
++0 > . 2:2(0) ack 2 win 65534 <nop,nop,TS val 0 ecr 100>
+
++0.1 < R. 3:3(0) ack 2 win 65535
++0.1 < F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>
++0 > . 2:2(0) ack 2 win 65534 <nop,nop,TS val 200 ecr 100>
+
++0.1 < R. 2:2(0) ack 2 win 65535
++0.1 < F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>
++0 > R 2:2(0) win 0

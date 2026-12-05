@@ -42,7 +42,8 @@ written from the RFCs and from what Aloe does, and its opening comment says wher
   millisecond unless the script's `--tolerance_usecs` says otherwise, and `any_bound`, how long a `*` line waits, 120
   seconds. A `Failure` is the script line and a message in the script's notation; `format` writes it as
   `path:line: message`. `observe(observer)`, before `run`, sets a function the runner calls after every event that
-  succeeded, once it has settled, with the event, the connections the script holds descriptors for (`Live`) and the
+  succeeded, once it has settled, with the event, the connections the script holds descriptors for (`Live`), those
+  `close` handed to the stack among them under the number they had for as long as their slot is taken, and the
   `Peer`.
 - **`aloe::scenario::Capture`**, **`CapturedLine`**, **`CapturedConnection`**, **`CapturedEntry`**,
   **`to_json(script, congestion, neighbours, lines)`** -- an observer that records each connection's state after every
@@ -97,13 +98,14 @@ the column, for anything outside it:
 
 - **Comments and blank lines.** `//` to the end of the line, inside a quoted string too.
 - **Option lines** before the first event, each at most once: `--tolerance_usecs=n`; `--tcp_rto_min_ms`,
-  `--tcp_rto_max_ms`, `--tcp_rto_initial_ms`, `--tcp_user_timeout_ms` (milliseconds), `--tcp_retries`,
-  `--tcp_data_retries`, `--tcp_retransmit_defers` (0 to 255), `--tcp_send_segments`, `--tcp_timestamps=0|1`,
-  `--tcp_receive_segments`, `--tcp_receive_window`, `--tcp_sack=0|1`, `--tcp_window_scaling=0|1`,
-  `--tcp_delayed_ack_ms`, `--tcp_tail_probe_ack_delay_ms`, `--tcp_challenge_ack_interval_ms` and `--tcp_min_peer_mss`,
-  which set the harness's `TcpConfig` for that script (`configured(config, script)` applies them); and
-  `--congestion=newreno|none|both`, the policies the script runs under (`both` when absent). Any other name is a parse
-  error, and so is an option line after the first event, so the dialect grows deliberately.
+  `--tcp_rto_max_ms`, `--tcp_rto_initial_ms`, `--tcp_user_timeout_ms`, `--tcp_fin_wait2_timeout_ms`,
+  `--tcp_time_wait_ms`, `--tcp_keepalive_idle_ms`, `--tcp_keepalive_interval_ms` (milliseconds), `--tcp_retries`,
+  `--tcp_data_retries`, `--tcp_released_retries`, `--tcp_keepalive_probes`, `--tcp_retransmit_defers` (0 to 255),
+  `--tcp_send_segments`, `--tcp_timestamps=0|1`, `--tcp_receive_segments`, `--tcp_receive_window`, `--tcp_sack=0|1`,
+  `--tcp_window_scaling=0|1`, `--tcp_delayed_ack_ms`, `--tcp_tail_probe_ack_delay_ms`, `--tcp_challenge_ack_interval_ms`
+  and `--tcp_min_peer_mss`, which set the harness's `TcpConfig` for that script (`configured(config, script)` applies
+  them); and `--congestion=newreno|none|both`, the policies the script runs under (`both` when absent). Any other name
+  is a parse error, and so is an option line after the first event, so the dialect grows deliberately.
 - **Backtick lines** are a parse error: the runner has no shell, and what a corpus script sets that way is the
   harness's configuration.
 - **Event times.** `+t` after the previous event, `t` since the script's start, a window `t1~t2` or `+a~+b`, and
@@ -140,7 +142,7 @@ and line, never silently:
 | `connect(n, ..., ...) = 0`, or `= -1 EINPROGRESS (...)`                  | `tcp.connect` to the harness's peer at the call's stamp; `n` becomes the connection. A `ConnectError` fails with its name.                                                                   |
 | `write(n, ..., count) = m`, `send(n, ..., count, 0) = m`                 | `prepare` and `commit` while `prepare` allows, up to `count` bytes filled with `frames::pattern`. Passes when the bytes accepted equal `m`, which may be fewer than `count`.                 |
 | `read(n, ..., count) = m`, `recv(n, ..., count, 0) = m`                  | `m > 0` needs `min(unread, count) == m` and consumes `m` bytes; `m == 0` needs the peer's FIN with nothing unread; `-1` needs its errno word's condition. Nothing unread yet is unsatisfied. |
-| `close(n) = 0`                                                           | On a listener, `unlisten`. On a connection, `close()`, a FIN after what was committed; the slot is released at the connection's terminal event.                                              |
+| `close(n) = 0`                                                           | On a listener, `unlisten`. On a connection, Linux's `close(2)`: with bytes unread `release()` alone, a RST; else `close()` then `release()`, the stack ending it. `n` is free at once.       |
 | `shutdown(n, SHUT_WR) = 0`                                               | `close()` on the connection, which stays readable.                                                                                                                                           |
 | anything else                                                            | Fails as `unbound call <name>`: `getsockopt`, `poll`, `epoll_*`, `ioctl`, `sendfile` and the rest.                                                                                           |
 
@@ -157,10 +159,13 @@ when the line writes none and a payload of `frames::pattern`. The peer's initial
 a stack that assumed zero would fail. Inbound sequence numbers are relative to it, and inbound acknowledgements
 to the stack's initial sequence number, read from its SYN or SYN-ACK. Outbound numbers are checked the other way
 round. Before the stack's number is known, an inbound acknowledgement and an outbound sequence number are taken
-as written, which is why a script that sees no handshake writes absolute numbers. An inbound line must write its
-options rather than `<...>`, as whole 32-bit words (`pad with nop`), and cannot carry `urg`, which the frame
-builder has no field for. ARP never appears in a script: the peer's MAC is known before it starts, from the static
-table or from a learned entry with a lifetime of an hour, beyond the `*` bound and the longest retry schedule.
+as written, which is why a script that sees no handshake writes absolute numbers. A second connection on the same
+four-tuple, opened by a SYN the wait in `TimeWait` takes, keeps the first one's bases: its numbers are relative to the
+first connection's initial sequence numbers, so its SYN-ACK, at the old SND.NXT + 65537, reads `65539` after a close at
+2, as `close/time-wait-syn-opens-anew` writes it. An inbound line must write its options rather than `<...>`, as
+whole 32-bit words (`pad with nop`), and cannot carry `urg`, which the frame builder has no field for. ARP never
+appears in a script: the peer's MAC is known before it starts, from the static table or from a learned entry with a
+lifetime of an hour, beyond the `*` bound and the longest retry schedule.
 
 Timestamps are relative too, to the value of the first segment the stack sent with the option, its SYN or
 SYN-ACK. An outbound `TS val` is matched less that base, so the SYN shows `TS val 0` and a segment sent 200 ms
@@ -217,16 +222,17 @@ A mismatch says so first: `early:`, `late:`, `missing:`, `unexpected:` or `bad c
 
 What the runner does not model yet, which a script author needs to know:
 
-- The runner releases a connection's slot at its first terminal event, `Closed`, `Reset`, `TimedOut` or
-  `Unresolved`, so whatever was unread is gone after it. After a `shutdown`, the peer's data followed by its FIN
-  takes the connection to `Closed`, and a later `read` fails where Linux would return the data.
-- A closed connection's descriptor keeps its number until its terminal event, which frees it (closing a listener or a
-  socket frees it at once): `accept(3, ..., ...) = 4` after `close(4)` fails with descriptor 4 in use while the FIN
-  exchange is still open. Number the next connection 5.
-- `close` in SynSent does nothing, since the brick's `close()` acts in Established and CloseWait only; closing a
-  listener leaves the connections it had accepted and `accept` had not taken where they are.
-- `close` on an established connection sends a FIN even with unread data. The reset Linux sends in that case
-  (RFC 2525, 2.17) is a question for the lifecycle step of phase 2, and no script closes with unread data.
+- The runner releases a connection at its first terminal event, `Closed`, `Reset`, `TimedOut` or `Unresolved`, so
+  whatever was unread is gone after it. After a `shutdown`, the peer's data and its FIN complete the close, which
+  raises `Closed` as the connection enters `TimeWait`, and a later `read` fails where Linux would return the data.
+- `close(n)` frees the number `n` at once, but the connection it handed to the stack keeps its four-tuple until it
+  ends, and a script drives one four-tuple: no second connection can be accepted while the close is under way, and
+  after a close the stack began only the end of the wait, or a SYN the wait takes as newer, frees it, as in
+  `close/time-wait-syn-opens-anew`.
+- When a SYN the wait takes opens a new connection in the slot the closed one held, the capture lists the new one under
+  the closed one's descriptor until the `Accepted` that names it.
+- `close` in SynSent frees the connection and sends nothing, since `release()` sends no RST there; closing a listener
+  leaves the connections it had accepted and `accept` had not taken where they are.
 - Each inbound line is its own tick: the runner drains, flushes and collects after every one, so two inbound lines are
   never one `process` call. What a real loop sees from a burst in one call, such as the three ACKs at once and the one
   at the flush that answer four segments above a gap, is a test of the brick, not a script.
@@ -236,8 +242,9 @@ What the runner does not model yet, which a script author needs to know:
   `SO_REUSEADDR` and `TCP_NODELAY`.
 - An inbound option list must fit TCP's 40 bytes; the runner does not check that yet, and the frame builder's
   assertion is what stops a longer one.
-- A script drives one connection: the peer takes the stack's initial sequence number, its port and its timestamp
-  base from the first SYN or SYN-ACK the stack sends.
+- A script drives one four-tuple: the peer takes the stack's initial sequence number, its port and its timestamp
+  base from the first SYN or SYN-ACK the stack sends, and numbers a second connection on that four-tuple from them
+  too.
 - A `write` cannot wait. The brick has no send buffer, so a `write` accepts what the windows and the send cap
   allow at its stamp, the script says how much with its result, and it writes the rest after the ACK it injects;
   a `write` that waited for a later line's ACK could never finish in a runner that runs every line in order.
@@ -282,7 +289,10 @@ script that fails prints the runner's `path:line: message` on standard error, no
 The document names the script and the two policies, then holds one entry per script line, in order: `line`, the
 script's source line; `stack`, the shard's free held-packet nodes and retransmission-queue nodes (`nodes_available`,
 `send_nodes_available`); and `connections`, one object per connection the script holds a descriptor for, in
-descriptor order. A passive open's connection appears from its `accept`.
+descriptor order. A passive open's connection appears from its `accept`, and one `close(n)` handed to the stack keeps
+its place under `n` for as long as its slot is taken, so the lines after the `close` show it in `FinWait1`, in
+`TimeWait` and gone once its slot is free, or once a new connection takes the slot: a SYN that ends the wait opens one
+there at once, in `SynReceived`, which appears under no number until its `accept`.
 
 A connection's keys are what `tcp::Connection` and `tcp::Stack` expose for tests and monitoring, and nothing more:
 `state`, `mss`, the options (`timestamps`, `sack`, `window_scaling`, `window_shift`, `peer_window_shift`), `snd.una`
@@ -308,9 +318,11 @@ connection whose peer offers `sackOK`, the peer's blocks read, RACK's marks and 
 two smoothed round trips after a send and 40 ms more for a lone segment, ahead of the RTO; NewReno's windows, with the
 rate reduction in recovery, where a script names it; a challenge ACK, the connection's pure ACK with the edge restated,
 for a RST inside the window at no exact position, a SYN past SynReceived and an ACK of unsent data or older than the
-bound, at most one every 500 ms per connection, a limit the ACK for an empty segment refused shares; and no delayed ACK
-unless a script sets `--tcp_delayed_ack_ms`. A script that names no policy runs under both. Its opening comment says
-what it pins, with the arithmetic behind every number.
+bound, at most one every 500 ms per connection, a limit the ACK for an empty segment refused shares; a close the stack
+began ending in `TimeWait` for 60 seconds, where a FIN that comes again is acknowledged again; `close(n)` as Linux's
+`close(2)`, which leaves the close to the stack or, with bytes unread, resets; no delayed ACK unless a script sets
+`--tcp_delayed_ack_ms`; and no keepalive unless it sets `--tcp_keepalive_idle_ms`. A script that names no policy runs
+under both. Its opening comment says what it pins, with the arithmetic behind every number.
 
 A script shows a wait, RACK's or the probe's, only when its handshake has a round trip. At a round trip of zero, two
 round trips are zero and so is a quarter of the shortest: a probe for several segments is due at the next tick and RACK
@@ -375,10 +387,19 @@ comment.
 | `ack/delayed-ack-not-above-a-gap`                                | `--tcp_delayed_ack_ms=40`: a segment above a gap, and the one that fills it, are still answered at once.                                             |
 | `ack/ack-of-unsent-data-is-challenged`                           | Data acknowledging 2, past SND.NXT, at 0, 100 and 500 ms: dropped whole and challenged at 0 and 500 ms; sent again with ACK 1, taken.                |
 | `ack/ack-older-than-what-was-acknowledged-is-challenged`         | SND.UNA 1001 after 1000 bytes acknowledged: data acknowledging 1, at the bound, is taken; data acknowledging 0, below it, is challenged.             |
-| `close/local-close-then-remote-fin`                              | `close`, FIN out, ACK in, the peer's FIN in, ACK out at once; no TIME_WAIT.                                                                          |
+| `close/local-close-then-remote-fin`                              | `close(4)`, FIN out, ACK in, the peer's FIN in, ACK out at once: `TimeWait`; the FIN again a second later is acknowledged again.                     |
 | `close/remote-fin-then-local-close`                              | The peer's FIN in, ACK out at `+0`, `read` returns 0, `close`, FIN out, ACK in; a later segment is reset.                                            |
 | `close/close-at-zero-window-holds-fin`                           | `close` at a zero window: no FIN, a probe at +0.2, the answer opens the window and the FIN leaves at once; the peer's ACK and FIN end it.            |
 | `close/fin-waits-behind-a-full-window`                           | `close` with data filling the window: the FIN waits, unsent, until the ACK of the data, 100 ms later, makes room, then leaves at once.               |
+| `close/close-fd-finishes-without-a-reset`                        | `close(4)` with nothing unread hands the connection to the stack: the FIN again at +0.2, then the peer's ACK and FIN; no RST.                        |
+| `close/close-fd-with-unread-data-resets`                         | Five bytes unread: `close(4)` is `release()` alone, `R.` at SND.NXT with the timestamps and no FIN.                                                  |
+| `close/data-after-close-fd-is-reset`                             | Released, then in `FinWait2`: five bytes from the peer 100 ms later draw `R` at 2, built from the segment, and free the slot.                        |
+| `close/fin-wait-2-times-out`                                     | `--tcp_fin_wait2_timeout_ms=1000`: released, then in `FinWait2`, freed at +1.0 with nothing sent; the FIN at +1.5 draws `R` at 2.                    |
+| `close/time-wait-ends-on-a-reset`                                | In `TimeWait` `R.` at 3 is dropped in silence and the FIN again still acknowledged; `R.` at 2 ends the wait, and the next FIN draws `R`.             |
+| `close/time-wait-syn-opens-anew`                                 | A SYN at 0 with a newer stamp ends the wait: the SYN-ACK at the old SND.NXT + 65537, 65539, its TS val going on; `accept` = 5.                       |
+| `keepalive/probe-after-the-idle-time`                            | `--tcp_keepalive_idle_ms=1000`, interval 500 ms, two probes: a probe at +1.0, one below SND.UNA; answered at once, the next 1.0 s after it.          |
+| `keepalive/an-answer-starts-the-count-again`                     | As above: the answer to the second probe starts the count again, two more go, and at 3.5 s `R.` and `ETIMEDOUT`.                                     |
+| `keepalive/unanswered-probes-end-it`                             | As above, no answer: probes at 1.0 and 1.5 s, and the expiry at 2.0 s sends `R.` at SND.NXT; `read` reports `ETIMEDOUT`.                             |
 | `reset/rst-in-established`                                       | `R.` in, without timestamps: `read` fails with `ECONNRESET`, the slot is released, and a later segment is answered with `R`.                         |
 | `reset/rst-to-syn-is-refused`                                    | `connect`, SYN out, `R.` in: `read` reports `ECONNREFUSED`.                                                                                          |
 | `reset/rst-inside-the-window-is-challenged`                      | `R` at 101 draws a challenge, `ack 1 win 65535`; the `R` at 1 that answers it ends the connection, and `read` reports `ECONNRESET`.                  |
@@ -447,7 +468,9 @@ to the probe for several segments and to RACK's reordering timer, where Aloe add
 no second tail probe while the first one's verdict is open, so the second of two lone segments lost in a row waits for
 its RTO, where Aloe probes it once the first probe is acknowledged; probes a zero window only while it holds unsent
 data; raises a peer's MSS below its floor where Aloe refuses the open; drops whole a segment refused for the window, its
-ACK with it, where Aloe reads the ACK; and bounds its resends into a closed window by time where Aloe counts them. The
+ACK with it, where Aloe reads the ACK; bounds its resends into a closed window by time where Aloe counts them; and
+switches keepalive per socket and, once it is on, waits two hours before the first probe, where Aloe's is set for the
+whole stack and its idle time has no default. The
 TCP page's [note on departures](tcp.md#where-the-brick-departs-from-the-rfcs-and-from-linux) lists where the brick
 departs from the RFCs and from Linux.
 

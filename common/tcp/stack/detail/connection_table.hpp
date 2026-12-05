@@ -33,6 +33,7 @@ namespace aloe::tcp::detail {
         ConnectionTable(const TcpConfig& config, const device::RssDescription& steering)
             : flows_{config.connections},
               listener_limit_{config.listeners},
+              slots_{config.connections},
               first_port_{config.ephemeral_first},
               last_port_{config.ephemeral_last},
               cursor_{config.ephemeral_first},
@@ -56,6 +57,11 @@ namespace aloe::tcp::detail {
         /// A slot taken and now free; within the reserved capacity, so no allocation.
         void free_slot(const std::uint32_t index) noexcept {
             free_.push_back(index);
+        }
+
+        /// Slots handed out and not yet given back.
+        [[nodiscard]] std::size_t slots_in_use() const noexcept {
+            return slots_ - free_.size();
         }
 
         [[nodiscard]] std::optional<std::uint32_t> find(const FlowKey key,
@@ -156,6 +162,7 @@ namespace aloe::tcp::detail {
         std::vector<std::uint16_t> listeners_ = {};
         std::size_t listener_limit_           = 0;
         std::vector<std::uint32_t> free_      = {};  ///< A stack of free slot indices.
+        std::size_t slots_                    = 0;   ///< Every slot, free or taken: `connections`.
         std::uint16_t first_port_             = 0;
         std::uint16_t last_port_              = 0;
         std::uint16_t cursor_                 = 0;

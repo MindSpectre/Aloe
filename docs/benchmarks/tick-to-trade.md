@@ -1087,6 +1087,25 @@ tick's p50 is unchanged, 490 ns, and its p99 is 50 ns higher in the headline run
 runs of that configuration alone. The second, under "Second rerun of step 6's first part", met the bar at both: 490 ns
 at p50 on both sides and 720 against 740 ns at p99. The step's later parts gate against `main` at the same base.
 
+Step 6's second part (the life cycle: TIME_WAIT, the hand-over at `release()` with the FIN-WAIT-2 timer, and keepalive)
+gates the same way, on the same bar, against `main` at the step's base, 7dae733. Its rerun is owed: the machine it was
+built on had no hugepages reserved and no root to reserve them. It is made as the receive side's is above: one machine,
+the `release` preset and 64 hugepages; `main` at 7dae733 built in a worktree and the branch's head, each with
+`-DDO_BENCHMARKS=ON`; three runs of each alternating, base first; compared by the medians of the three, p50 and p99 of
+the 64-byte tick at level 0, cross-core, with the `tcp` leg of a `--breakdown` run beside them; the result files under
+`docs/benchmarks/results/`, named for their revisions, and the numbers on this page whether or not anything moved.
+Beside them, in the same session, three runs of `main` at this part's branch point, 34132a4, tell this part's share
+from the hardening's: the comparison with 7dae733 is the gate, and the one with 34132a4 only divides it. What
+it measures is what the life cycle added to that tick: one store of keepalive's stamp at the ACK step, made whether
+keepalive is on or off; one comparison of `owned` after the ACK step, which is false at once for a connection an
+application holds; one comparison of `owned` in `Lifecycle::raise`, which every `Readable` and `Acked` passes through;
+and the 24 bytes `Keepalive` adds to the control block after `timestamps`, which move the parts behind it. If p50 or
+p99 moves beyond the bar, three changes are ready, tried one at a time and each recorded here. The first to try:
+`Keepalive` keeps only its stamp, `heard_`, beside the timestamps, and its other two fields, `probed_` and `out_`, move
+to the cold end of the block. Then the store guarded by a flag of the stack's context, set when keepalive is on, beside
+`delay_acks`; and, in place of the comparison in `raise`, a released connection that raises its events while
+`poll_event` skips and clears them, `pending_events()` then counting an upper bound.
+
 ## What comes next
 
 The second part adds loads on the critical shard, venue responses landing inside the window, idle connections, a burst

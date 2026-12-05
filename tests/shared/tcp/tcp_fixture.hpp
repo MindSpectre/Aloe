@@ -216,6 +216,7 @@ namespace aloe::testing {
         TimePoint now_{};
         std::vector<Packet> burst_ = std::vector<Packet>(64);
         std::size_t last_burst_    = 0;
+        std::size_t timers_fired_  = 0;  ///< The expiries the wheel fired in `advance`, since construction.
         frames::TcpPeer peer_{peer_spec(), wire::TcpSequence{tcp_peer_isn}};
 
         /// Replaces the stack: setup only, before any connection exists.
@@ -242,12 +243,12 @@ namespace aloe::testing {
         }
 
         /// Moves time, steps the fabric, runs a receive pass at the new stamp over what it delivered (usually
-        /// nothing), then fires the timers due.
+        /// nothing), then fires the timers due, counted in `timers_fired_`.
         void advance(const core::Duration by) {
             now_ += by;
             fabric_->advance(now_);  // delayed frames and finished loans, first, so this tick receives them
             process_pending();
-            std::ignore = wheel_.advance(now_);
+            timers_fired_ += wheel_.advance(now_);
         }
 
         /// Flushes TCP and the queue, then returns every frame the harness received, oldest first.

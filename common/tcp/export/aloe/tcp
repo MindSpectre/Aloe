@@ -17,6 +17,7 @@
 #include <detail/frame_template.hpp>
 #include <detail/held_segment_pool.hpp>
 #include <detail/isn_generator.hpp>
+#include <detail/keepalive.hpp>
 #include <detail/lifecycle.hpp>
 #include <detail/loss_recovery.hpp>
 #include <detail/node_pool.hpp>

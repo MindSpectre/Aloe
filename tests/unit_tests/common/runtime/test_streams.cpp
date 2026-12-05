@@ -113,6 +113,12 @@ namespace {
 
         /// The receive half of a step: inject nothing or `frame`, process IP and TCP, then the first wake.
         void receive(const std::span<const std::byte> frame) {
+            inject(frame);
+            streams_.wake(now_);
+        }
+
+        /// `frame` through IP and TCP with no wake: the events it raises stay pending in the brick.
+        void inject(const std::span<const std::byte> frame) {
             auto packet = harness_.allocate(0);
             ASSERT_TRUE(packet.has_value());
             ASSERT_TRUE(aloe::frames::fill(*packet, frame));
@@ -121,7 +127,6 @@ namespace {
             const std::size_t received = queue_.receive(burst_);
             ip_.process(std::span<aloe::fabric::Packet>{burst_}.first(received), now_);
             tcp_.process(ip_.received(aloe::wire::Ipv4Protocol::Tcp), now_);
-            streams_.wake(now_);
         }
 
         /// The rest of a step: tasks, the second wake, flush. Returns how many completions ran.
@@ -258,10 +263,13 @@ TEST_F(StreamsTest, EverySenderValueAndError) {
     EXPECT_EQ(closed.completions, 1) << "already closed: completes at once";
     EXPECT_TRUE(closed.value.has_value() && closed.value->has_value()) << "a normal close is not an error";
     stream.release();
-    EXPECT_EQ(tcp_.table_size(), 0U);
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": released in
+    // TimeWait, the connection holds its slot until the wait ends, and the release sends nothing.
+    EXPECT_EQ(tcp_.slots_in_use(), 1U);
+    EXPECT_EQ(tcp_.released_in_time_wait(), 1U);
 
     // closed() parked on its own: one Closed wait per slot, so close() and closed() never park together.
-    std::ignore = on_the_wire();  // the ACK of the peer's FIN and the RST of the release
+    std::ignore = on_the_wire();  // the ACK of the peer's FIN
     aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
     Stream second = accept_one(other);
     ASSERT_TRUE(second.valid());
@@ -299,6 +307,24 @@ TEST_F(StreamsTest, ClosedSeesUndrainedTimeout) {
     ex::start(closed_op);
     EXPECT_EQ(closed.completions, 1);
     EXPECT_EQ(closed.value, Done{std::unexpected{Error::TimedOut}}) << "a timeout, not a normal close";
+}
+
+TEST_F(StreamsTest, ClosedStartedWhileClosedIsPendingInTheWaitCompletes) {
+    Stream stream = accept_one(peer_);
+    ASSERT_TRUE(stream.valid());
+    std::ignore = on_the_wire();
+    stream.connection().close();  // the brick's close: no Closed wait is parked
+    const auto fin = on_the_wire();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer_.ack(fin[0]));
+    inject(peer_.fin());  // completes the close this side began, with no wake after it
+    ASSERT_EQ(stream.state(), aloe::tcp::State::TimeWait);
+    ASSERT_TRUE(stream.events().closed()) << "raised and not yet drained";
+    Slot<Done> closed;
+    auto closed_op = ex::connect(stream.closed(), closed.receiver());
+    ex::start(closed_op);
+    EXPECT_EQ(closed.completions, 1) << "completes at once, from the pending event";
+    EXPECT_EQ(closed.value, Done{}) << "a normal close is not an error";
 }
 
 TEST_F(StreamsTest, ResetCompletesWaitersWithErrors) {
@@ -360,7 +386,8 @@ TEST_F(StreamsTest, ConnectValueAndErrors) {
     EXPECT_EQ(run_step(), 1U);
     ASSERT_TRUE(reset.value.has_value());
     EXPECT_EQ(reset.value->error(), Error::Refused) << "a reset before Connected is a refusal";
-    EXPECT_EQ(tcp_.table_size(), 1U) << "the refused slot was released by the operation";
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(tcp_.slots_in_use(), 1U) << "the refused slot was released by the operation";
 }
 
 TEST_F(StreamsTest, AcceptedBacklogAndListenerErrors) {
@@ -563,9 +590,10 @@ TEST_F(StreamsTest, MoveOwnerReleasesOnce) {
         Stream moved = std::move(stream);
         EXPECT_FALSE(stream.valid());  // NOLINT(bugprone-use-after-move): the moved-from handle is inert by contract
         EXPECT_TRUE(moved.valid());
-        EXPECT_EQ(tcp_.table_size(), 1U);
+        // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+        EXPECT_EQ(tcp_.slots_in_use(), 1U);
     }
-    EXPECT_EQ(tcp_.table_size(), 0U) << "the owner's destructor released";
+    EXPECT_EQ(tcp_.slots_in_use(), 0U) << "the owner's destructor released";
     stream.release();  // NOLINT(bugprone-use-after-move): inert: a no-op
     EXPECT_EQ(tcp_.counters().resets_sent, 1U);
 }
@@ -607,7 +635,8 @@ TEST_F(StreamsTest, ConnectDeadlineStopsAnUnansweredSyn) {
     }
     EXPECT_EQ(run_step(), 1U) << "the deadline fired inside run_once and the completion ran next";
     EXPECT_TRUE(opened.stopped);
-    EXPECT_EQ(tcp_.table_size(), 0U) << "the half-open connection was released by the operation";
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(tcp_.slots_in_use(), 0U) << "the half-open connection was released by the operation";
     EXPECT_TRUE(on_the_wire().empty()) << "a SYN-SENT abort sends no RST";
     EXPECT_EQ(context_.timers().pending(), 0U);
 }
@@ -645,7 +674,8 @@ TEST_F(StreamsTest, ConnectToASilentNextHopIsUnresolved) {
     ASSERT_TRUE(opened.value.has_value());
     EXPECT_EQ(opened.value->error(), Error::Unresolved);
     EXPECT_GE(now_ - start, 3000ms);
-    EXPECT_EQ(tcp_.table_size(), 0U) << "released by the operation";
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(tcp_.slots_in_use(), 0U) << "released by the operation";
     EXPECT_EQ(tcp_.counters().connections_unresolved, 1U);
     EXPECT_EQ(context_.timers().pending(), 0U);
 }
@@ -692,9 +722,10 @@ TEST_F(StreamsTest, UnlistenReleasesTheBacklogWithReset) {
         peer.see(frames[0]);
         receive(peer.ack());
     }
-    EXPECT_EQ(tcp_.table_size(), 2U) << "accepted and taken by nobody: two slots held";
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(tcp_.slots_in_use(), 2U) << "accepted and taken by nobody: two slots held";
     streams_.unlisten(aloe::testing::tcp_listen_port);
-    EXPECT_EQ(tcp_.table_size(), 0U) << "the backlog went back to the brick";
+    EXPECT_EQ(tcp_.slots_in_use(), 0U) << "the backlog went back to the brick";
     EXPECT_EQ(tcp_.counters().resets_sent, 2U) << "each peer learns its connection is gone";
     const auto frames = on_the_wire();
     EXPECT_EQ(std::ranges::count_if(
@@ -734,14 +765,15 @@ TEST_F(StreamsTest, HandshakeInFlightAtUnlistenIsReleasedOnArrival) {
     receive(peer_.syn());
     auto frames = on_the_wire();
     ASSERT_EQ(frames.size(), 1U) << "the SYN-ACK: a handshake in flight";
-    EXPECT_EQ(tcp_.table_size(), 1U);
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(tcp_.slots_in_use(), 1U);
     streams_.unlisten(aloe::testing::tcp_listen_port);
     EXPECT_EQ(run_step(), 1U);
     EXPECT_TRUE(parked.stopped);
-    EXPECT_EQ(tcp_.table_size(), 1U) << "the brick keeps a handshake already in flight";
+    EXPECT_EQ(tcp_.slots_in_use(), 1U) << "the brick keeps a handshake already in flight";
     peer_.see(frames[0]);
     receive(peer_.ack());  // Accepted is raised for a port nobody listens on any more
-    EXPECT_EQ(tcp_.table_size(), 0U) << "released on arrival";
+    EXPECT_EQ(tcp_.slots_in_use(), 0U) << "released on arrival";
     EXPECT_EQ(tcp_.counters().resets_sent, 1U);
     EXPECT_EQ(tcp_.counters().connections_accepted, 1U);
 }

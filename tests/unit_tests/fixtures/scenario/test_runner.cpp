@@ -257,20 +257,53 @@ TEST_P(RunnerTest, PassiveOpenWithAcceptAndClose) {
     EXPECT_TRUE(result.has_value()) << result.error().message;
 }
 
-TEST_P(RunnerTest, AClosedConnectionsNumberIsFreedAtItsTerminalEvent) {
-    const auto before = run_text(std::string{passive_open} + "+0 close(4) = 0\n"
-                                                             "+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 4\n",
-                                 GetParam());
-    EXPECT_TRUE(mentions(before, "descriptor 4 is in use")) << (before ? "passed" : before.error().message);
+TEST_P(RunnerTest, CloseWithNothingUnreadSendsAFinAndFreesTheNumberAtOnce) {
+    // The life-cycle design: "The descriptor's number is free at once, which removes one of the page's limits": the
+    // number is taken again on the line after `close(4)`, while the FIN exchange is still open. A script drives one
+    // four-tuple, which the closing connection still holds, so `socket` takes it rather than an `accept`.
+    HarnessConfig config;
+    config.offloads   = GetParam();
+    const auto script = parse_script(std::string{passive_open} + "+0 close(4) = 0\n"
+                                                                 "+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 4\n"
+                                                                 "+0 > F. 1:1(0) ack 1 win 65535\n"
+                                                                 "+0 < . 1:1(0) ack 2 win 65535\n"
+                                                                 "+0 < F. 1:1(0) ack 2 win 65535\n"
+                                                                 "+0 > . 2:2(0) ack 2 win 65534\n");
+    ASSERT_TRUE(script.has_value()) << script.error().message;
+    Harness harness{config};
+    Runner runner{harness, *script};
+    const auto result = runner.run();
+    EXPECT_TRUE(result.has_value()) << result.error().message;
+    EXPECT_EQ(harness.tcp().counters().resets_sent, 0) << "close(fd) is close() then release(): no RST";
+    EXPECT_EQ(harness.tcp().counters().connections_released, 1);
+    EXPECT_EQ(harness.tcp().counters().connections_closed, 1);
+}
 
-    const auto after = run_text(std::string{passive_open} + "+0 close(4) = 0\n"
-                                                            "+0 > F. 1:1(0) ack 1 win 65535\n"
-                                                            "+0 < . 1:1(0) ack 2 win 65535\n"
-                                                            "+0 < F. 1:1(0) ack 2 win 65535\n"
-                                                            "+0 > . 2:2(0) ack 2 win 65534\n"
-                                                            "+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 4\n",
-                                GetParam());
-    EXPECT_TRUE(after.has_value()) << after.error().message;
+TEST_P(RunnerTest, CloseWithBytesUnreadSendsAResetAndNoFin) {
+    // Linux's close(2) with data unread (`__tcp_close`, RFC 2525 2.17): `release()` alone, a RST at SND.NXT and no FIN.
+    // The slot and the four-tuple are free at once: the peer's SYN again, at the same stamp, is answered from the same
+    // initial sequence number (the flow's keyed hash and a clock term that has not moved), and the number 4 is taken
+    // again by the connection it opens.
+    HarnessConfig config;
+    config.offloads   = GetParam();
+    const auto script = parse_script(std::string{passive_open} + "+0 < P. 1:6(5) ack 1 win 65535\n"
+                                                                 "+0 > . 1:1(0) ack 6 win 65530\n"
+                                                                 "+0 close(4) = 0\n"
+                                                                 "+0 > R. 1:1(0) ack 6 win 65530\n"
+                                                                 "+0 < S 0:0(0) win 65535 <mss 1460>\n"
+                                                                 "+0 > S. 0:0(0) ack 1 win 65535 <mss 1460>\n"
+                                                                 "+0 < . 1:1(0) ack 1 win 65535\n"
+                                                                 "+0 accept(3, ..., ...) = 4\n");
+    ASSERT_TRUE(script.has_value()) << script.error().message;
+    Harness harness{config};
+    Runner runner{harness, *script};
+    const auto result = runner.run();
+    EXPECT_TRUE(result.has_value()) << result.error().message;
+    EXPECT_EQ(harness.tcp().counters().resets_sent, 1);
+    // In Established `release()` is the abort it always was: `release_resets_unread` counts only a close under way.
+    EXPECT_EQ(harness.tcp().counters().release_resets_unread, 0);
+    EXPECT_EQ(harness.tcp().counters().connections_released, 0);
+    EXPECT_EQ(harness.tcp().slots_in_use(), 1) << "the new connection's alone";
 }
 
 TEST_P(RunnerTest, ActiveOpenWithConnect) {
@@ -380,9 +413,10 @@ TEST_P(RunnerTest, ResetGivesEconnresetAndTheSlotIsReleased) {
     Runner runner{harness, *script};
     const auto result = runner.run();
     EXPECT_TRUE(result.has_value()) << result.error().message;
-    // The RST must come from the no-connection path: a slot still indexed in Closed would answer with a RST too.
     EXPECT_EQ(harness.tcp().counters().dropped_no_connection, 1);
-    EXPECT_EQ(harness.tcp().counters().dropped_closed, 0);
+    // A Closed connection leaves the flow table whether released or not (the life-cycle design, "`Closed` leaves the
+    // flow table"), so the slot count is what tells that the runner released it.
+    EXPECT_EQ(harness.tcp().slots_in_use(), 0);
 }
 
 TEST_P(RunnerTest, AReleasedSlotIsReusedByTheNextSyn) {
@@ -397,8 +431,9 @@ TEST_P(RunnerTest, AReleasedSlotIsReusedByTheNextSyn) {
     const auto result = runner.run();
     EXPECT_TRUE(result.has_value()) << result.error().message;
     EXPECT_EQ(harness.tcp().counters().connections_reset, 1);
-    // The flow table holds no entry once the runner has released the slot.
-    EXPECT_EQ(harness.tcp().table_size(), 0);
+    // The slot is free once the runner has released it. The life-cycle design: "`table_size()` falls at `Closed`
+    // instead of at `release()`".
+    EXPECT_EQ(harness.tcp().slots_in_use(), 0);
 }
 
 TEST_P(RunnerTest, ARefusedConnectGivesEconnrefused) {
@@ -509,7 +544,8 @@ namespace {
         bool stack_isn_known = false;
     };
 
-    /// Runs `text` on a learning harness with an observer that records every call; returns the run and the record.
+    /// Runs `text` on a learning harness configured by its option lines, as the scripts binary and the capture build
+    /// theirs, with an observer that records every call; returns the run and the record.
     std::pair<std::expected<void, Failure>, std::vector<Observed>> run_observed(const std::string& text) {
         const auto script = parse_script(text);
         EXPECT_TRUE(script.has_value()) << script.error().message;
@@ -517,7 +553,7 @@ namespace {
         if (!script) {
             return {std::unexpected{Failure{.line = script.error().line, .message = script.error().message}}, seen};
         }
-        Harness harness{HarnessConfig{}};
+        Harness harness{aloe::scenario::configured(HarnessConfig{}, *script)};
         Runner runner{harness, *script};
         runner.observe([&seen](const aloe::scenario::Event& event,
                                const std::span<const Runner::Live> live,
@@ -548,6 +584,68 @@ TEST(RunnerObserver, SeesEveryLineAfterItSettles) {
     ASSERT_EQ(seen[7].descriptors, std::vector<std::int64_t>{4});
     EXPECT_EQ(seen[7].states, std::vector<aloe::tcp::State>{aloe::tcp::State::Established});
     EXPECT_TRUE(seen[7].stack_isn_known);
+}
+
+TEST(RunnerObserver, AClosedConnectionIsListedUntilItsSlotIsFree) {
+    const auto [result, seen] = run_observed("--tcp_time_wait_ms=1000\n" + std::string{passive_open} +
+                                             "+0 close(4) = 0\n"
+                                             "+0 > F. 1:1(0) ack 1 win 65535\n"
+                                             "+0 < . 1:1(0) ack 2 win 65535\n"
+                                             "+0 < F. 1:1(0) ack 2 win 65535\n"
+                                             "+0 > . 2:2(0) ack 2 win 65534\n"
+                                             "+1 close(3) = 0\n");
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    ASSERT_EQ(seen.size(), 14U);
+    using aloe::tcp::State;
+    const std::vector<std::int64_t> four{4};
+    // The descriptor was closed at the ninth event and the stack holds the connection: listed under 4 while its slot is
+    // taken.
+    EXPECT_EQ(seen[8].descriptors, four);
+    EXPECT_EQ(seen[8].states, std::vector<State>{State::FinWait1}) << "close(4)";
+    EXPECT_EQ(seen[9].descriptors, four);
+    EXPECT_EQ(seen[9].states, std::vector<State>{State::FinWait1}) << "the FIN";
+    EXPECT_EQ(seen[10].descriptors, four);
+    EXPECT_EQ(seen[10].states, std::vector<State>{State::FinWait2}) << "the ACK of the FIN";
+    // The life-cycle design: "A connection enters it when the close that this side began is complete": the peer's FIN
+    // completed the close and the released connection waits, its slot taken, until `time_wait`, set to 1 s, has passed.
+    EXPECT_EQ(seen[11].descriptors, four);
+    EXPECT_EQ(seen[11].states, std::vector<State>{State::TimeWait}) << "the peer's FIN";
+    EXPECT_EQ(seen[12].descriptors, four);
+    EXPECT_EQ(seen[12].states, std::vector<State>{State::TimeWait}) << "the ACK of the peer's FIN";
+    EXPECT_TRUE(seen[13].descriptors.empty()) << "the wait ended a second later, and the slot is free";
+}
+
+TEST(RunnerObserver, AClosedConnectionIsForgottenOnceANewOneTakesItsSlot) {
+    // close/time-wait-syn-opens-anew.pkt: the newer SYN at +0.1 ends the released connection's wait and frees its slot,
+    // and the passive open takes that slot at once, in SynReceived, which raises no event. The slot is in use again,
+    // but by a connection no descriptor names until its `accept`.
+    const auto [result, seen] =
+        run_observed("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n"
+                     "+0 bind(3, ..., ...) = 0\n"
+                     "+0 listen(3, 1) = 0\n"
+                     "+0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>\n"
+                     "+0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>\n"
+                     "+0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>\n"
+                     "+0 accept(3, ..., ...) = 4\n"
+                     "+0 close(4) = 0\n"
+                     "+0 > F. 1:1(0) ack 1 win 65535 <nop,nop,TS val 0 ecr 100>\n"
+                     "+0 < . 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>\n"
+                     "+0 < F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>\n"
+                     "+0 > . 2:2(0) ack 2 win 65534 <nop,nop,TS val 0 ecr 100>\n"
+                     "+0.1 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 200 ecr 0>\n"
+                     "+0 > S. 65539:65539(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 100 ecr 200>\n"
+                     "+0 < . 1:1(0) ack 65540 win 65535 <nop,nop,TS val 200 ecr 100>\n"
+                     "+0 accept(3, ..., ...) = 5\n");
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    ASSERT_EQ(seen.size(), 16U);
+    using aloe::tcp::State;
+    EXPECT_EQ(seen[11].descriptors, std::vector<std::int64_t>{4});
+    EXPECT_EQ(seen[11].states, std::vector<State>{State::TimeWait}) << "the ACK of the peer's FIN";
+    EXPECT_TRUE(seen[12].descriptors.empty()) << "the newer SYN: the slot holds the new connection, not 4's";
+    EXPECT_TRUE(seen[13].descriptors.empty()) << "the SYN-ACK";
+    EXPECT_TRUE(seen[14].descriptors.empty()) << "accepted, and not yet taken";
+    EXPECT_EQ(seen[15].descriptors, std::vector<std::int64_t>{5});
+    EXPECT_EQ(seen[15].states, std::vector<State>{State::Established}) << "accept(3) = 5";
 }
 
 TEST(RunnerObserver, IsNotCalledForAFailedLine) {

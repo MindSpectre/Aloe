@@ -51,7 +51,8 @@ namespace aloe::scenario {
         };
 
         /// Called after every event that succeeded, once it has settled: the event, the live connections in descriptor
-        /// order, and the peer, whose ISNs are the bases of the script's relative numbers.
+        /// order, those `close` handed to the stack among them under the descriptor they had for as long as their slot
+        /// is taken, and the peer, whose ISNs are the bases of the script's relative numbers.
         using Observer = std::function<void(const Event& event, std::span<const Live> live, const Peer& peer)>;
 
         BasicRunner(HarnessT& harness, const Script& script, const RunnerConfig& config = {});
@@ -74,10 +75,10 @@ namespace aloe::scenario {
 
         /// What a script descriptor stands for.
         struct Binding {
-            enum class Kind : std::uint8_t { Socket, Listener, Connection, Closed };
+            enum class Kind : std::uint8_t { Socket, Listener, Connection };
             Kind kind                                 = Kind::Socket;
             std::uint16_t port                        = 0;  ///< Set by `bind`; zero until then.
-            /// A connection's slot, or a closed one's until its terminal event; null once released.
+            /// A connection's slot; null once its terminal event released it.
             typename HarnessT::Connection* connection = nullptr;
             bool established                          = false;  ///< `Connected` or `Accepted` was seen.
             std::optional<stream::Event> terminal{};  ///< `Closed`, `Reset`, `TimedOut` or `Unresolved`, once seen.
@@ -113,7 +114,8 @@ namespace aloe::scenario {
         [[nodiscard]] Outcome step(const Event& event);
         [[nodiscard]] Outcome collect(const Event& event);
 
-        /// Binds the stack's events to the descriptors; a terminal event releases its connection.
+        /// Binds the stack's events to the descriptors; a terminal event releases its connection. Then forgets the
+        /// connections `close` handed to the stack whose slot is free.
         void drain_events();
         void on_event(const typename HarnessT::Event& polled);
         [[nodiscard]] Window window_of(const Event& event) const;
@@ -128,6 +130,9 @@ namespace aloe::scenario {
         [[nodiscard]] Outcome call_connect(const Event& event, const CallLine& call);
         [[nodiscard]] Outcome call_write(const Event& event, const CallLine& call);
         [[nodiscard]] Outcome call_read(const Event& event, const CallLine& call);
+        /// Linux's close(2), as its `__tcp_close` takes a connection: on a connection with bytes unread `release()`
+        /// alone, which resets; otherwise `close()` and then `release()`, which leaves the close to the stack. Closing
+        /// a listener unlistens. The descriptor's number is free at once.
         [[nodiscard]] Outcome call_close(const Event& event, const CallLine& call);
         [[nodiscard]] Outcome call_shutdown(const Event& event, const CallLine& call);
 
@@ -157,6 +162,10 @@ namespace aloe::scenario {
         /// As `descriptor_of` a connection, and its slot must not be released yet.
         [[nodiscard]] std::expected<Binding*, Failure> live_connection(const Event& event, const CallLine& call);
 
+        /// Forgets what `closed_` holds of `connection`: an event or a `connect` named it again, so its slot holds a
+        /// new connection.
+        void forget_closed(const typename HarnessT::Connection* connection);
+
         /// The third argument of a `write`, `send`, `read` or `recv`: the count of bytes.
         [[nodiscard]] static std::expected<std::size_t, Failure> count_of(const Event& event, const CallLine& call);
 
@@ -180,6 +189,9 @@ namespace aloe::scenario {
         std::map<std::int64_t, Binding> descriptors_{};
         std::deque<typename HarnessT::Connection*>
             pending_accepts_{};  ///< Accepted, not yet taken by `accept`; oldest first.
+        /// The connections `close` handed to the stack, under the descriptor each had, until their slot is free or
+        /// holds a new connection: the observer sees them with the live ones.
+        std::vector<Live> closed_{};
         Observer observer_{};
     };
 

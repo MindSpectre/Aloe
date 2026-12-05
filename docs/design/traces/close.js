@@ -1,14 +1,14 @@
 Aloe.trace({
   "id": "close",
   "title": "Close",
-  "summary": "We close first. The FIN takes the retransmission node Established set aside, so a full queue never keeps a connection from closing; it is kept and lent like data. The peer's ACK of it moves us to FinWait2, its own FIN is answered at once, and Closed is raised only after that last ACK has left. Releasing the connection gives the slot back. There is no TIME_WAIT in this phase.",
+  "summary": "We close first, as Linux's close(2) does: the runner's close(4) is the brick's close() and then release(), which with nothing unread hands the connection to the stack. The FIN takes the retransmission node Established set aside, so a full queue never keeps a connection from closing; it is kept and lent like data. The peer's ACK of it moves the released connection to FinWait2 on the FIN-WAIT-2 timer, and the peer's own FIN ends that timer and is answered at once. Once that last ACK has left, the connection enters TimeWait on its third timer for 60 seconds, raising nothing, since nobody owns it. The peer's FIN sent again a second later is acknowledged again and restarts the wait.",
   "script": "tests/scenarios/tcp/close/local-close-then-remote-fin.pkt",
   "congestion": "newreno",
   "test": null,
   "descriptor": 4,
   "bound": [
     10,
-    14
+    26
   ],
   "lanes": [
     "peer",
@@ -29,12 +29,13 @@ Aloe.trace({
       "lane": "app",
       "call": "BasicRunner::try_accept",
       "at": "fixtures/scenario/run/runner.cpp",
-      "text": "The handshake, as the Passive open trace follows it. Established set one send node aside for the FIN: the shard's free count shows it.",
+      "text": "The handshake, as the Passive open trace follows it. Established set one send node aside for the FIN: the shard's free count shows it. Keepalive is off by default, so the connection's third timer is not armed.",
       "set": {
         "connection": {
           "state": "Established",
           "snd.una": 1,
-          "snd.nxt": 1
+          "snd.nxt": 1,
+          "owned": true
         },
         "congestion": {
           "in_flight": 0
@@ -52,6 +53,12 @@ Aloe.trace({
         }
       },
       "line": 10
+    },
+    {
+      "lane": "app",
+      "call": "BasicRunner::call_close",
+      "at": "fixtures/scenario/run/runner.cpp",
+      "text": "close(4) is Linux's close(2): nothing is unread, so the runner calls the brick's close() and then release(), and descriptor 4 is free at once. The capture goes on listing the connection under 4 for as long as its slot is taken."
     },
     {
       "lane": "lifecycle",
@@ -113,6 +120,25 @@ Aloe.trace({
         "timers": {
           "timer": "Retransmit, at +200 ms"
         }
+      }
+    },
+    {
+      "lane": "lifecycle",
+      "from": "app",
+      "call": "Lifecycle::release",
+      "at": "common/tcp/stack/detail/lifecycle.hpp",
+      "text": "release() in FinWait1 with nothing unread: no RST. The close is under way and nothing was thrown away, so the stack takes the connection and finishes the close on its own.",
+      "see": "docs/architecture/tcp.md#design-notes"
+    },
+    {
+      "lane": "lifecycle",
+      "call": "Lifecycle::hand_over",
+      "at": "common/tcp/stack/detail/lifecycle.hpp",
+      "text": "The hand-over: owned is false, so from here the connection raises no event; its pending events go and it leaves the event list, nothing held above a gap stays, and connections_released counts it. It goes on as a full connection: the FIN stays in the queue, lent, on the RTO, and the slot stays taken until the connection ends.",
+      "set": {
+        "connection": {
+          "owned": false
+        }
       },
       "line": 13
     },
@@ -154,10 +180,13 @@ Aloe.trace({
       "from": "receiver",
       "call": "Lifecycle::fin_acknowledged",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
-      "text": "receive_ack sees our FIN acknowledged: FinWait2. Our side is done; the peer may still send data, and the receive side takes it as before.",
+      "text": "receive_ack sees our FIN acknowledged: FinWait2. Nobody owns the connection, so arm_fin_wait2 arms its third timer as the FIN-WAIT-2 timer, max(fin_wait2_timeout, 3.5 RTO): 60 s against 700 ms at an RTO of 200 ms. Should the peer's FIN never come, the expiry frees the slot and sends nothing.",
       "set": {
         "connection": {
           "state": "FinWait2"
+        },
+        "timers": {
+          "life_timer": "FinWait2, at +60 s"
         }
       },
       "line": 14
@@ -167,7 +196,7 @@ Aloe.trace({
       "from": "peer",
       "call": "Receiver::receive_fin",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "The peer's FIN, in order at RCV.NXT. take_fin moves RCV.NXT past it; nothing above it is kept and no SACK block is reported any more.",
+      "text": "The peer's FIN, in order at RCV.NXT: a released connection's segment meets the same first checks as any other, and a bare FIN at RCV.NXT is not data, so nothing resets it. take_fin moves RCV.NXT past it.",
       "wire": {
         "dir": "in",
         "segment": "F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>"
@@ -184,10 +213,12 @@ Aloe.trace({
       "from": "receiver",
       "call": "Lifecycle::peer_closed",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
-      "text": "PeerClosed is raised. In FinWait2 the close waits only on the ACK of this FIN, so the ACK goes at once, and the connection is marked to finish once it has left.",
+      "text": "PeerClosed raises nothing, since nobody owns the connection. In FinWait2 the FIN ends the FIN-WAIT-2 wait, so its timer is cancelled; the close now waits only on the ACK of this FIN, which goes at once, and the connection is marked to finish once it has left.",
       "set": {
+        "timers": {
+          "life_timer": null
+        },
         "events": {
-          "flags": "PeerClosed",
           "finish_pending": true
         }
       }
@@ -213,53 +244,77 @@ Aloe.trace({
       "from": "receiver",
       "call": "Lifecycle::maybe_finish",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
-      "text": "The last ACK left, so the connection finishes: set_closed disarms both timers, drops what is left of the queue and releases anything held above a gap, and Closed is raised. A FIN-WAIT-2 timer and TIME_WAIT are the next part of phase 2.",
-      "set": {
-        "connection": {
-          "state": "Closed"
-        },
-        "events": {
-          "flags": "PeerClosed, Closed",
-          "finish_pending": null
-        }
-      },
-      "see": "docs/roadmap.md"
+      "text": "The last ACK left, so the close is complete: finish counts connections_closed and, the state being FinWait2 and not LastAck, takes the connection into TimeWait, the side that closed first."
     },
     {
-      "lane": "app",
-      "from": "lifecycle",
-      "call": "Lifecycle::release",
+      "lane": "lifecycle",
+      "call": "Lifecycle::enter_wait",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
-      "text": "The loop drains PeerClosed and Closed, and the program releases the connection, which it owned since Accepted. free_slot erases the flow key from the flow table, returns any held packets and gives the slot back to the table; the block is cleared for the next open.",
+      "text": "TimeWait, counted in time_waits. The protocol is over as at Closed: the send timer and the delayed ACK's unarmed, the queue empty, nothing held above a gap. The flow stays in the table, and the block keeps RCV.NXT, SND.NXT, the edge last offered and the timestamps, which the wait's answers state; the limiter starts with no stamp. restart_wait arms the third timer for time_wait. An owned connection would raise Closed here, once; this one raises nothing and joins the list of released waits, whose oldest gives its slot to a new connection at a full table.",
       "set": {
         "connection": {
-          "state": null,
-          "snd.una": null,
-          "snd.nxt": null,
-          "slot": "free"
+          "state": "TimeWait"
         },
         "events": {
-          "flags": null
+          "finish_pending": null
         },
-        "receive": {
-          "rcv.nxt": null,
-          "rcv.wnd": null,
-          "peer closed": null
+        "timers": {
+          "life_timer": "TimeWait, at +60 s"
+        },
+        "shard": {
+          "released_in_time_wait": 1
         }
       },
-      "line": 16
+      "line": 16,
+      "see": "docs/architecture/tcp.md#design-notes"
+    },
+    {
+      "lane": "receiver",
+      "from": "peer",
+      "call": "Receiver::receive_time_wait",
+      "at": "common/tcp/stack/detail/receiver.hpp",
+      "text": "A second later the peer's FIN again, as if our ACK had been lost. The wait takes it step by step as Linux's tcp_timewait_state_process does, with none of the first checks: its stamp passes PAWS; it is not empty, not a SYN and not a RST, so it is step 4's: it carries an ACK, so it restarts the wait, and it occupies sequence space, so it is answered at once, never through the limiter. dropped_time_wait counts it.",
+      "wire": {
+        "dir": "in",
+        "segment": "F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>"
+      }
+    },
+    {
+      "lane": "lifecycle",
+      "from": "receiver",
+      "call": "Lifecycle::restart_wait",
+      "at": "common/tcp/stack/detail/lifecycle.hpp",
+      "text": "The wait's timer again for time_wait from now: one re-arm of the one timer, and the block keeps its place on the list of waits.",
+      "set": {
+        "timers": {
+          "life_timer": "TimeWait, at +61 s"
+        }
+      },
+      "line": 22
+    },
+    {
+      "lane": "transmitter",
+      "from": "receiver",
+      "call": "Transmitter::send_pure_ack",
+      "at": "common/tcp/stack/detail/transmitter.hpp",
+      "text": "The answer, <SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK> with the edge restated: the same window, 65534, and TS val the clock's 1000 ms, echoing TS.Recent. The peer's close ends cleanly instead of in a RST.",
+      "wire": {
+        "dir": "out",
+        "segment": ". 2:2(0) ack 2 win 65534 <nop,nop,TS val 1000 ecr 100>"
+      },
+      "line": 23
     },
     {
       "lane": "app",
       "call": "Stack::unlisten",
       "at": "common/tcp/stack/tcp_stack.hpp",
-      "text": "Five quiet seconds: nothing is resent, since a closed connection has no timer. Then the listener closes and its port is free.",
+      "text": "Five quiet seconds: the wait sends nothing of its own. Then close(3) closes the listener and its port is free; the connection in TimeWait stays where it is, and its slot is freed when the wait ends, 60 seconds after the FIN again.",
       "set": {
         "shard": {
           "listening": null
         }
       },
-      "line": 19
+      "line": 26
     }
   ]
 });

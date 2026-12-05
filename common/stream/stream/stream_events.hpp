@@ -15,8 +15,9 @@ namespace aloe::stream {
         Acked      = 1U << 4U,  ///< The peer acknowledged more of what was committed.
         PeerClosed = 1U << 5U,  ///< The peer's FIN arrived; `unread()` still holds what came before it.
         Closed     = 1U << 6U,  ///< Both directions are done, or `abort()` was called.
-        Reset      = 1U << 7U,  ///< The peer sent RST.
-        TimedOut   = 1U << 8U,  ///< A control retransmit ran out of tries.
+        Reset      = 1U << 7U,  ///< The peer sent RST, or an open was refused.
+        /// A retransmission, a probe or keepalive ran out of tries, or the user timeout passed.
+        TimedOut   = 1U << 8U,
         Unresolved = 1U << 9U,  ///< The next hop never answered ARP: a control segment ran out of polls.
     };
 
@@ -98,7 +99,7 @@ namespace aloe::stream {
     /// Why an operation on a stream did not succeed; the runtime's senders carry it in the value channel.
     enum class Error : std::uint8_t {
         Reset,        ///< The peer sent RST.
-        TimedOut,     ///< A control retransmit ran out of tries.
+        TimedOut,     ///< A retransmission, a probe or keepalive ran out of tries, or the user timeout passed.
         Unresolved,   ///< The next hop never answered ARP.
         PeerClosed,   ///< The peer closed before the requested bytes arrived.
         Refused,      ///< An active open was reset, or a listener was in use.

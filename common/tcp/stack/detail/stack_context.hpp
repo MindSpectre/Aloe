@@ -28,12 +28,13 @@ namespace aloe::tcp::detail {
         using ControlBlock = detail::ControlBlock<Ip, CongestionControl>;
 
         /// `validated` is the config after `TcpConfig::validate`; one block per slot is built here over `owner`, with
-        /// the trampolines of its two timers.
+        /// the trampolines of its three timers.
         StackContext(Ip& ip_brick,
                      const TcpConfig& validated,
                      Stack<Ip, CongestionControl>& owner,
                      const loop::Timer::Function fire,
-                     const loop::Timer::Function fire_ack)
+                     const loop::Timer::Function fire_ack,
+                     const loop::Timer::Function fire_life)
             : ip{ip_brick},
               config{validated},
               mss{static_cast<std::uint16_t>(ip_brick.max_l4_size() - wire::TcpHeader::size)},
@@ -48,7 +49,7 @@ namespace aloe::tcp::detail {
               delay_acks{config.delayed_ack > core::Duration::zero()},
               pool{config.receive_pool} {
             for (std::size_t index = 0; index < config.connections; ++index) {
-                blocks.emplace_back(owner, fire, fire_ack, static_cast<std::uint32_t>(index), mss);
+                blocks.emplace_back(owner, fire, fire_ack, fire_life, static_cast<std::uint32_t>(index), mss);
             }
         }
 

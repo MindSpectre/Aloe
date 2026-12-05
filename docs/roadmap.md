@@ -85,9 +85,9 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    `NoCongestionControl`; and bounded recovery, a retransmit cap and a user timeout, both ending in `TimedOut`.
    Each connection keeps its link and network headers pre-built by the IP brick, so a send writes the TCP header
    behind them and posts. Leaving the fast path shows in the counters, `retransmits`, `fast_retransmits`,
-   `retransmits_deferred`, `retransmits_copied`, `zero_window_probes` and `dropped_paws`, until step 6 adds an
-   event for it. Landed; the tap run under netem loss and the benchmark's rerun wait for a machine with root and
-   hugepages. See the [TCP brick](architecture/tcp.md).
+   `retransmits_deferred`, `retransmits_copied`, `zero_window_probes` and `dropped_paws`: the counters are the
+   signal, and no event is raised for it. Landed; the tap run under netem loss and the benchmark's rerun wait for a
+   machine with root and hugepages. See the [TCP brick](architecture/tcp.md).
 4. **Receive side.** A segment above a gap is held as the packet it arrived in, on a second chain under the connection's
    packet cap and the shard's pool, and joins the in-order chain by a change of links when the gap fills: nothing is
    copied, with or without loss, and at the cap the lower sequence wins. SACK blocks (RFC 2018) and duplicate SACK
@@ -137,8 +137,15 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    tick-to-trade benchmark the 64-byte tick at level 0, cross-core, kept its p50 against `main` at the step's base,
    490 ns both, and in a second rerun its p99 too, 720 against 740 ns: the 50 ns at p99 the first rerun's headline runs
    gave did not recur, as its page records. The net and TCP tap suites both changed, and
-   their runs wait for a machine with root. Three pull requests remain: the life cycle (TIME_WAIT, what `release()`
-   means during a close, the FIN-WAIT-2 timer, keepalive), ICMP with path MTU, and the phase's close. The public API
+   their runs wait for a machine with root. The second pull request, the life cycle, is built. The side that closes
+   first waits in TIME_WAIT, a state of the connection's own slot, for 60 seconds, acknowledges a FIN that comes again,
+   and lets a new connection take the same four-tuple only by RFC 6191's rule; a `release()` after `close()` hands the
+   connection to the stack, which finishes the close with no RST and frees the slot within a time the configuration
+   fixes once the peer falls silent, the FIN-WAIT-2 timer among those bounds; a close that throws received data away
+   says so with a RST, at `release()` and when data arrives after it; and keepalive (RFC 1122 4.2.3.6) is set per stack
+   and off by default. No event comes for a connection that leaves the fast path: the code that serves it sees a loss
+   only as lateness and waits, so the counters stay the signal. Its benchmark rerun waits for hugepages and its tap
+   cases for a machine with root. Two pull requests remain: ICMP with path MTU, and the phase's close. The public API
    freezes as v1 at the end of this step.
 
 Left for after this phase, because a client does not need them yet: CUBIC and pacing, since orders are small;

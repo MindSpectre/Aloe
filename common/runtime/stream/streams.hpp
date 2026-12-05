@@ -36,7 +36,10 @@ namespace aloe::runtime {
      * backlog allocated here. `wake` drains `poll_event()` and, per flag, detaches the matching parked
      * wait and pushes it onto the run queue; it never calls a receiver. `cancel` requests the slot's
      * stop source and aborts; `deadline` arms the slot's timer, whose fire is `cancel`; `release` stops
-     * every active wait, clears the slot, rebuilds its stop source and releases the brick's connection.
+     * every active wait, clears the slot, rebuilds its stop source and releases the brick's connection,
+     * which the brick keeps until the connection ends when it was closed first, unless bytes are unread while its
+     * close is still under way (`tcp::Connection::release`): the slot here is clean at once, and the brick hands the
+     * index out again only once its own slot is free.
      * `unlisten` ends a listener: its parked accept completes stopped, its backlog is released, its record
      * freed.
      */
@@ -90,7 +93,11 @@ namespace aloe::runtime {
             context_.timers().arm(slots_[index].deadline, when);
         }
 
-        /// The owner's last call for a connection: every active wait is stopped, the slot is clean for reuse.
+        /// The owner's last call for a connection: every active wait is stopped and the slot here is clean at once.
+        /// The brick's release (`tcp::Connection::release`) leaves a connection closed first to the stack, unless bytes
+        /// are unread while its close is still under way, and the stack frees the brick's slot when the connection
+        /// ends and only then hands the index out again, so a released connection and a new one never share it. Any
+        /// other connection's slot is freed now.
         void release(const std::uint32_t index) noexcept {
             Slot& slot = slots_[index];
             context_.timers().cancel(slot.deadline);

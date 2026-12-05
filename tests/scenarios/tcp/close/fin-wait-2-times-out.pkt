@@ -1,0 +1,23 @@
+// close(4) with nothing unread hands the connection to the stack in FinWait1, and the peer's ACK of our FIN takes it to
+// FinWait2, where a released connection waits for the peer's FIN max(fin_wait2_timeout, 3.5 RTO) from that ACK. The
+// handshake and the FIN each give a round trip of zero, so the RTO is rto_min, 200 ms, and 3.5 times it is 700 ms: the
+// setting, 1000 ms, decides. The timer runs out at +1.0 after the ACK and frees the slot with nothing sent; a segment
+// sent then would be the head of the queue at the `> R` line below and fail it. The peer's FIN at +1.5 finds no
+// connection and is answered with RFC 793's reset built from it, <SEQ=SEG.ACK><CTL=RST>, our FIN's end, 2. Linux's
+// orphan does the same on the wire: a timewait sock of substate FIN_WAIT2 for `tcp_fin_time`, which expires in silence
+// (`tcp_time_wait`, then `tw_timer_handler`), and then no socket for the FIN, answered by `tcp_v4_send_reset`.
+--tcp_fin_wait2_timeout_ms=1000
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>
++0 accept(3, ..., ...) = 4
+
++0 close(4) = 0
++0 > F. 1:1(0) ack 1 win 65535 <nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>
++1.5 < F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>
++0 > R 2:2(0) win 0
