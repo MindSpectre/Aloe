@@ -326,9 +326,14 @@ namespace aloe::scenario {
         while (const auto polled = harness_.tcp().poll_event()) {
             on_event(*polled);
         }
-        // Every way a connection the stack holds ends frees its slot; a slot freed and taken again within one step
-        // is told apart by the event or the `connect` that names its new connection (`forget_closed`).
-        std::erase_if(closed_, [this](const Live& entry) { return !harness_.tcp().in_use(entry.connection->index()); });
+        // Every way a connection the stack holds ends frees its slot. A slot freed and taken again within one step is
+        // told apart by the event or the `connect` that names its new connection (`forget_closed`), and a passive open,
+        // which raises nothing before `Accepted`, by its state: the stack holds a connection from FinWait1 on, never in
+        // SynReceived.
+        std::erase_if(closed_, [this](const Live& entry) {
+            return !harness_.tcp().in_use(entry.connection->index()) ||
+                   entry.connection->state() == tcp::State::SynReceived;
+        });
     }
 
     template <typename HarnessT>

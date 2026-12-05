@@ -189,8 +189,8 @@ namespace aloe::scenario {
         std::map<std::int64_t, Binding> descriptors_{};
         std::deque<typename HarnessT::Connection*>
             pending_accepts_{};  ///< Accepted, not yet taken by `accept`; oldest first.
-        /// The connections `close` handed to the stack, under the descriptor each had, until their slot is free: the
-        /// observer sees them with the live ones.
+        /// The connections `close` handed to the stack, under the descriptor each had, until their slot is free or
+        /// holds a new connection: the observer sees them with the live ones.
         std::vector<Live> closed_{};
         Observer observer_{};
     };

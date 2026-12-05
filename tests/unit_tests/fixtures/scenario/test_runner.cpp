@@ -615,6 +615,39 @@ TEST(RunnerObserver, AClosedConnectionIsListedUntilItsSlotIsFree) {
     EXPECT_TRUE(seen[13].descriptors.empty()) << "the wait ended a second later, and the slot is free";
 }
 
+TEST(RunnerObserver, AClosedConnectionIsForgottenOnceANewOneTakesItsSlot) {
+    // close/time-wait-syn-opens-anew.pkt: the newer SYN at +0.1 ends the released connection's wait and frees its slot,
+    // and the passive open takes that slot at once, in SynReceived, which raises no event. The slot is in use again,
+    // but by a connection no descriptor names until its `accept`.
+    const auto [result, seen] =
+        run_observed("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n"
+                     "+0 bind(3, ..., ...) = 0\n"
+                     "+0 listen(3, 1) = 0\n"
+                     "+0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>\n"
+                     "+0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>\n"
+                     "+0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>\n"
+                     "+0 accept(3, ..., ...) = 4\n"
+                     "+0 close(4) = 0\n"
+                     "+0 > F. 1:1(0) ack 1 win 65535 <nop,nop,TS val 0 ecr 100>\n"
+                     "+0 < . 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>\n"
+                     "+0 < F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>\n"
+                     "+0 > . 2:2(0) ack 2 win 65534 <nop,nop,TS val 0 ecr 100>\n"
+                     "+0.1 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 200 ecr 0>\n"
+                     "+0 > S. 65539:65539(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 100 ecr 200>\n"
+                     "+0 < . 1:1(0) ack 65540 win 65535 <nop,nop,TS val 200 ecr 100>\n"
+                     "+0 accept(3, ..., ...) = 5\n");
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    ASSERT_EQ(seen.size(), 16U);
+    using aloe::tcp::State;
+    EXPECT_EQ(seen[11].descriptors, std::vector<std::int64_t>{4});
+    EXPECT_EQ(seen[11].states, std::vector<State>{State::TimeWait}) << "the ACK of the peer's FIN";
+    EXPECT_TRUE(seen[12].descriptors.empty()) << "the newer SYN: the slot holds the new connection, not 4's";
+    EXPECT_TRUE(seen[13].descriptors.empty()) << "the SYN-ACK";
+    EXPECT_TRUE(seen[14].descriptors.empty()) << "accepted, and not yet taken";
+    EXPECT_EQ(seen[15].descriptors, std::vector<std::int64_t>{5});
+    EXPECT_EQ(seen[15].states, std::vector<State>{State::Established}) << "accept(3) = 5";
+}
+
 TEST(RunnerObserver, IsNotCalledForAFailedLine) {
     std::string text{passive_open};
     const std::string expected = "+0 > S. 0:0(0) ack 1 win 65535 <mss 1460>\n";

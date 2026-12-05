@@ -291,7 +291,8 @@ script's source line; `stack`, the shard's free held-packet nodes and retransmis
 `send_nodes_available`); and `connections`, one object per connection the script holds a descriptor for, in
 descriptor order. A passive open's connection appears from its `accept`, and one `close(n)` handed to the stack keeps
 its place under `n` for as long as its slot is taken, so the lines after the `close` show it in `FinWait1`, in
-`TimeWait` and gone once its slot is free.
+`TimeWait` and gone once its slot is free, or once a new connection takes the slot: a SYN that ends the wait opens one
+there at once, in `SynReceived`, which appears under no number until its `accept`.
 
 A connection's keys are what `tcp::Connection` and `tcp::Stack` expose for tests and monitoring, and nothing more:
 `state`, `mss`, the options (`timestamps`, `sack`, `window_scaling`, `window_shift`, `peer_window_shift`), `snd.una`

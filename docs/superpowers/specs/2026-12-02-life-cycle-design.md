@@ -802,6 +802,11 @@ text above disagree, the ruling is what was built:
   `tcp_ack` jumps to `old_ack` before it writes `rcv_tstamp`, so a replayed old ACK kept a dead connection open. The
   stamp moves for an ACK not below SND.UNA, at step 5, and for in-order data held, where `tcp_event_data_recv` writes
   `lrcvtime`; data above a gap moves it only once it is joined.
+- **The runner forgets a closed descriptor once a new connection takes its slot.** "Fixtures and the scenario runner"
+  lists a connection `close(fd)` handed to the stack until its slot is free; a SYN that ends the wait frees the slot
+  and a passive open takes it at once, in `SynReceived`, which raises no event before `Accepted`. The runner drops the
+  descriptor's entry when its slot is free or holds a connection in `SynReceived`, a state the stack never holds a
+  released connection in.
 
 ## Left to the builder
 
