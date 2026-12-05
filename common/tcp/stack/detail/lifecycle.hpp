@@ -196,7 +196,10 @@ namespace aloe::tcp::detail {
         }
 
         // Closing.
-        /// The last ACK the peer is owed must be queued before Closed is published; flush retries the rest.
+        /// The last ACK the peer is owed must be queued before Closed is published; flush retries the rest. A released
+        /// connection waits for it too, with no timer: while IP or the device refuses that ACK it holds its slot, off
+        /// the list of waits, where Linux sends the ACK once and moves on, as the TCP page's note "Where the brick
+        /// departs from the RFCs and from Linux" lists.
         void maybe_finish(ControlBlock& block) noexcept {
             if (block.finish_pending && !transmitter_.ack_pending(block)) {
                 finish(block);
@@ -626,7 +629,8 @@ namespace aloe::tcp::detail {
          * TimeWait, not by the time each spent there: one released during its close joins it when it enters the wait
          * (`enter_wait`), one released in the wait at its release (`hand_over`), and a restart does not move it
          * (`restart_wait`). So one that entered the wait first and was released later stands behind one that entered
-         * later and was released earlier. A connection its owner holds is never on the list, and so never taken.
+         * later and was released earlier. A connection its owner holds is never on the list, and so never taken, nor
+         * is a released one still closing, one whose last ACK IP or the device refuses (`maybe_finish`) among them.
          * Nothing when no slot is free and no released connection waits. Where this departs from Linux, which instead
          * gives a closing connection no TIME_WAIT at all once `tcp_max_tw_buckets` are in use (`inet_twsk_alloc`,
          * inet_timewait_sock.c:176-178), as the TCP page's note "Where the brick departs from the RFCs and from Linux"

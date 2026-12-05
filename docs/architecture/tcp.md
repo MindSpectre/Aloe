@@ -1501,7 +1501,9 @@ each time, as for an owned connection, but nothing is queued after the release, 
 long as at most `send_segments` segments and the FIN take. A peer at a closed window stretches nothing, since every
 expiry counts. In `TimeWait` the wait is restarted by the segments the next note lists, without limit, as in Linux,
 whose rule there reads neither the sequence nor the acknowledgement number: what bounds that is the take at a full
-table.
+table. One wait has no bound but the flush: the ACK the close completes on, in `FinWait2` after the peer's FIN and in
+`Closing` and `LastAck` after the ACK of ours, waits for `flush` while IP or the device refuses it, as the note on the
+terminal ACK says, with no timer armed and off the list of waits, so a full table cannot take the slot either.
 
 **TIME_WAIT for the side that closes first.** A connection enters `TimeWait` when the close this side began is
 complete: in `FinWait2` when the peer's FIN arrived in order, and in `Closing` when our FIN is acknowledged; a FIN that
@@ -1731,6 +1733,10 @@ Where an RFC leaves the choice and Aloe does not do what Linux does:
 - **A released connection drops what it held above a gap, and its SACK blocks**; Linux's orphan keeps its out-of-order
   queue, since `__tcp_close` frees only `sk_receive_queue`. No SACK block is reported after the release, and a RST at
   the end of what was held is challenged like any other inside the window.
+- **A released connection's close completes only once its last ACK has left**, a choice made when the life cycle was
+  built, as an owned connection's does: while IP or the device refuses that ACK, the flush retries it with no timer,
+  and the connection holds its slot, off the list of waits. Linux sends it once, whatever becomes of it, and moves on:
+  an orphan becomes a timewait sock, which answers the FIN the peer sends again.
 - **The FIN-WAIT-2 wait is one timer of `max(fin_wait2_timeout, 3.5 RTO)`**; Linux, with `tcp_fin_timeout` above 60
   seconds, splits it between its keepalive timer and a timewait sock (`tcp_keepalive_timer`). At 60 seconds and below
   the two agree.

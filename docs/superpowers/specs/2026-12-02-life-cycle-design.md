@@ -807,6 +807,14 @@ text above disagree, the ruling is what was built:
   and a passive open takes it at once, in `SynReceived`, which raises no event before `Accepted`. The runner drops the
   descriptor's entry when its slot is free or holds a connection in `SynReceived`, a state the stack never holds a
   released connection in.
+- **Only the flush bounds a released connection whose last ACK is refused.** "How long a released connection can
+  last" says a peer that falls silent frees the slot within a time the configuration fixes; that does not hold when IP
+  or the device refuses the ACK the close completes on, in `FinWait2` after the peer's FIN or in `Closing` and
+  `LastAck` after the ACK of ours. The ruling that the peer's FIN ends the FIN-WAIT-2 wait stands: such a connection
+  waits for the flush, as an owned one does, with no timer, off the list of waits. The code and the TCP page say so,
+  and the TCP page lists it as a departure from Linux, which sends that ACK once and moves on. Entering `TimeWait` at
+  once, whose answers would carry the ACK to the peer's next FIN as Linux's timewait sock does, would close it; it is
+  not built.
 
 ## Left to the builder
 
