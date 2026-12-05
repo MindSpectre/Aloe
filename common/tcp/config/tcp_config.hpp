@@ -86,12 +86,12 @@ namespace aloe::tcp {
         /// How long a connection stays in TimeWait after a close this side began. Linux's TCP_TIMEWAIT_LEN; RFC 9293
         /// says 2 MSL, four minutes.
         core::Duration time_wait          = std::chrono::seconds{60};
-        /// Keepalive (RFC 1122 4.2.3.6, as Linux's `tcp_keepalive_timer` does it): the silence, since the last segment
-        /// that passed the ACK's checks, before the first probe; zero, the default, is off. Where this departs from
-        /// RFC 1122 4.2.3.6: keepalive is switched for every connection of the stack, by the author's decision, where
-        /// the application "MUST be able to turn them on or off for each TCP connection"; and it has no default of two
-        /// hours, Linux's TCP_KEEPALIVE_TIME, a choice made when the life cycle was built: this field is the switch,
-        /// and a deployment that turns keepalive on names its idle time.
+        /// Keepalive (RFC 1122 4.2.3.6, as Linux's `tcp_keepalive_timer` does it): the silence, since the last ACK not
+        /// below SND.UNA that passed the ACK's checks or in-order data held, before the first probe; zero, the default,
+        /// is off. Where this departs from RFC 1122 4.2.3.6: keepalive is switched for every connection of the stack,
+        /// by the author's decision, where the application "MUST be able to turn them on or off for each TCP
+        /// connection"; and it has no default of two hours, Linux's TCP_KEEPALIVE_TIME, a choice made when the life
+        /// cycle was built: this field is the switch, and a deployment that turns keepalive on names its idle time.
         core::Duration keepalive_idle     = core::Duration::zero();
         core::Duration keepalive_interval = std::chrono::seconds{75};  ///< Between probes. Linux's TCP_KEEPALIVE_INTVL.
         /// Unanswered probes before the connection ends with a RST and TimedOut; with `user_timeout` set, that decides

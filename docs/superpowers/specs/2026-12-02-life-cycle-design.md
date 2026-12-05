@@ -797,6 +797,11 @@ text above disagree, the ruling is what was built:
   "TIME_WAIT" says a full table takes the released connection "that has been in `TimeWait` longest"; a connection
   that entered the wait first and was released later is behind one released earlier. A restart does not move a
   connection in the list.
+- **Keepalive's stamp skips an old ACK.** "Keepalive" says the stamp is that of the last segment that passed the ACK's
+  checks, and calls it Linux's pair of stamps in one; an old ACK inside the bound passes those checks, while Linux's
+  `tcp_ack` jumps to `old_ack` before it writes `rcv_tstamp`, so a replayed old ACK kept a dead connection open. The
+  stamp moves for an ACK not below SND.UNA, at step 5, and for in-order data held, where `tcp_event_data_recv` writes
+  `lrcvtime`; data above a gap moves it only once it is joined.
 
 ## Left to the builder
 

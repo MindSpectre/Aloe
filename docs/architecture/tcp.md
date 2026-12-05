@@ -463,7 +463,7 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 | `released_retries`                  | 8            | Timer expiries before a released connection is given up, with nothing sent; the smaller of it and `data_retries` applies. Linux's `tcp_orphan_retries`, as a count.  | zero                                                                                                                  |
 | `fin_wait2_timeout`                 | 60 s         | The least a released connection waits in `FinWait2` for the peer's FIN; the wait is the larger of it and 3.5 RTOs. Linux's `tcp_fin_timeout`.                        | not positive, below the wheel's resolution, or above a quarter of `core::Duration`'s range                            |
 | `time_wait`                         | 60 s         | How long a connection stays in `TimeWait` after a close this side began, from its entry or last restart; Linux's `TCP_TIMEWAIT_LEN`. Nothing turns it off.           | not positive, below the wheel's resolution, or above a quarter of `core::Duration`'s range                            |
-| `keepalive_idle`                    | 0 (off)      | The silence, since the last segment that passed the ACK's checks, before the first keepalive probe; zero is off.                                                     | negative, positive and below the wheel's resolution, or above a quarter of `core::Duration`'s range                   |
+| `keepalive_idle`                    | 0 (off)      | The silence, since the last ACK not below SND.UNA or in-order data held, before the first keepalive probe; zero is off.                                              | negative, positive and below the wheel's resolution, or above a quarter of `core::Duration`'s range                   |
 | `keepalive_interval`                | 75 s         | Between keepalive probes; Linux's `TCP_KEEPALIVE_INTVL`. Checked with keepalive off too.                                                                             | not positive, below the wheel's resolution, or above a quarter of `core::Duration`'s range                            |
 | `keepalive_probes`                  | 9            | Unanswered probes before keepalive ends the connection with a RST and `TimedOut`; with `user_timeout` set, the timeout decides instead.                              | zero                                                                                                                  |
 | `user_timeout`                      | 0 (off)      | RFC 5482's bound: a synchronized connection whose oldest unacknowledged segment was first sent, or whose first unanswered probe went, this long ago ends `TimedOut`. | negative, or above a quarter of `core::Duration`'s range                                                              |
@@ -549,13 +549,13 @@ a gap and the number of a FIN that arrived above it; `SackBlocks` whether SACK i
 they are reported and the pending duplicate; `ReceiveWindow` the budget, our scale and the edge already offered; and
 `AckPolicy` when the ACK of data goes, in order and above a gap: at once, at the `flush` or after the delay, with the
 count of answers above a gap; and `AnswerLimiter` the stamp of the last answer that went through the limiter.
-`Keepalive` keeps the stamp of the last segment that passed the ACK's checks, that of the last probe and the count of
-probes unanswered. On the send side, `SendSequence` keeps SND.UNA, SND.NXT, the peer's window with its scale, the
-largest window it offered, and the sum of SND.UNA's advances since `Established`, which the bound on an old ACK reads;
-`RetransmissionQueue` the entries and the scoreboard on them, the two marks, reported and lost, with their totals and
-what the ACKs delivered; `LossRecovery` the recovery state, open, recovery or loss, `recover`, the duplicate count for a
-peer without SACK, the policy's state and the undo's record; `RateReduction` the rate reduction's counts, what the ACKs
-of an episode delivered and what it sent, the flight on entry and the window in recovery; `Rack` RACK's segment and
+`Keepalive` keeps the stamp of the last ACK not below SND.UNA or in-order data held, that of the last probe and the
+count of probes unanswered. On the send side, `SendSequence` keeps SND.UNA, SND.NXT, the peer's window with its scale,
+the largest window it offered, and the sum of SND.UNA's advances since `Established`, which the bound on an old ACK
+reads; `RetransmissionQueue` the entries and the scoreboard on them, the two marks, reported and lost, with their totals
+and what the ACKs delivered; `LossRecovery` the recovery state, open, recovery or loss, `recover`, the duplicate count
+for a peer without SACK, the policy's state and the undo's record; `RateReduction` the rate reduction's counts, what the
+ACKs of an episode delivered and what it sent, the flight on entry and the window in recovery; `Rack` RACK's segment and
 round trip, the minimum round trip, whether reordering was seen and the reordering window's multiplier and its
 persistence; `TailProbe` whether a probe is in flight and where it ends, whether its verdict is open and whether a
 round-trip sample was taken since; and `WindowUse` whether the window limited a send of the round and the most in flight
@@ -886,11 +886,12 @@ peer's ACKs meanwhile are no duplicates, since nothing is in flight to be a dupl
 with `keepalive_interval`, 75 s, between probes and `keepalive_probes`, 9, unanswered before the end. It runs on a
 connection its owner holds, from `Established` until `TimeWait`, `Closed` or `release()`; while our FIN is
 unacknowledged the retransmission queue is never empty, so in effect it probes in `Established`, `CloseWait` and an
-owned `FinWait2`, the last being what ends a half-closed connection whose peer vanished. The connection keeps the stamp
-of the last segment that passed the ACK's checks, Linux's two stamps in one, since every segment on a synchronized
-connection carries an ACK: one store on the receive path, made whether keepalive is on or off, and no timer touched.
-The third timer is armed at `Established` for `keepalive_idle` and after that only by its own expiry, which, in Linux's
-order:
+owned `FinWait2`, the last being what ends a half-closed connection whose peer vanished. The connection keeps one
+stamp for Linux's two: an ACK that passed the ACK's checks and is not below SND.UNA moves it, where `tcp_ack` writes
+`rcv_tstamp`, and in-order data held moves it, where `tcp_event_data_recv` writes `lrcvtime`. An old ACK inside the
+bound moves neither, as Linux's `tcp_ack` jumps to `old_ack` before its write, so a replayed old ACK keeps no dead
+connection open. A store on the receive path, made whether keepalive is on or off, and no timer touched. The third
+timer is armed at `Established` for `keepalive_idle` and after that only by its own expiry, which, in Linux's order:
 
 1. arms a full idle period again while the retransmission queue holds anything, sent or waiting to leave, a FIN held
    behind the peer's closed window included: the retransmission timer or the zero-window probes are at work, and they

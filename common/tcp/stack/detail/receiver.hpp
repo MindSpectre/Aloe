@@ -443,13 +443,17 @@ namespace aloe::tcp::detail {
             // what is held, where a RST resets, is never set by a segment whose ACK was too old or of what was never
             // sent. TS.Recent moves only for a segment that passed these checks, as Linux's tcp_ack replaces
             // `ts_recent` after its tests for an ACK too old and of unsent data, an old ACK inside the bound included.
-            // Keepalive's stamp moves at the same place, as Linux's `tcp_ack` writes `rcv_tstamp` there (RFC 1122
-            // 4.2.3.6): one store, whether keepalive is on or off, and no timer touched.
+            // Keepalive's stamp moves here only for an ACK not below SND.UNA, as Linux's `tcp_ack` writes `rcv_tstamp`
+            // past its jump to `old_ack`, which an old ACK inside the bound takes (RFC 1122 4.2.3.6): a replayed old
+            // ACK keeps no dead connection open. In-order data moves it where it is held (`receive_payload`,
+            // `receive_below_held`). A store, whether keepalive is on or off, and no timer touched.
             if (!accept_ack(block, segment)) {
                 return;
             }
             block.timestamps.update(segment.ts_value, arrived, context_.now);  // acceptable, trimmed or not
-            block.keepalive.heard(context_.now);
+            if (!segment.header.acknowledgement.before(block.send.una)) {
+                block.keepalive.heard(context_.now);
+            }
             if (!receive_ack(block, segment)) {
                 return;
             }
@@ -790,6 +794,9 @@ namespace aloe::tcp::detail {
                 ack_now(block, Edge::Restate);
                 return false;
             }
+            // In-order data held moves keepalive's stamp whatever its ACK, as Linux's `tcp_event_data_recv` writes
+            // `lrcvtime`: an old ACK did not move it at the ACK step.
+            block.keepalive.heard(context_.now);
             lifecycle_.raise(block, stream::Event::Readable);
             // A full-sized segment is the connection's `mss()`: the peer's MSS or ours, less the timestamp option.
             const AckPolicy::Ack ack = block.ack_policy.on_data(
@@ -831,6 +838,7 @@ namespace aloe::tcp::detail {
                 ack_now(block, Edge::Restate);
                 return false;
             }
+            block.keepalive.heard(context_.now);               // in-order data held, as in `receive_payload`
             lifecycle_.raise(block, stream::Event::Readable);  // once, for the segment and any run it joins
             if (segment.header.flags.has(wire::TcpFlag::Fin)) {
                 // The FIN step that follows releases what is held above and drops the blocks, and its ACK, sent or

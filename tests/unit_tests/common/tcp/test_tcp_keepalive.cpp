@@ -16,7 +16,7 @@
 #include <tcp_fixture.hpp>
 
 // Keepalive (RFC 1122 4.2.3.6, as Linux's `tcp_keepalive_timer` does it; the life-cycle design, "Keepalive"): the stamp
-// of the last segment that passed the ACK's checks, the count of probes unanswered, and the verdict of an expiry
+// of the last ACK not below SND.UNA or in-order data held, the count of probes unanswered, and the verdict of an expiry
 // (`Keepalive`); then the brick: one timer per connection, armed at Established and by its own expiry only, which waits
 // while the retransmission queue holds anything, probes with the zero-window probe's segment once the connection has
 // been silent for `keepalive_idle`, and gives up with a RST and `TimedOut` after `keepalive_probes` unanswered, or by
@@ -101,6 +101,25 @@ namespace {
 
         [[nodiscard]] Duration elapsed() const {
             return this->now_ - TimePoint{};
+        }
+
+        /// `c` sends `count` bytes, which the peer sees and acknowledges at once: SND.UNA moves by `count`, and the sum
+        /// of its advances with it, so an ACK up to `count` below it is old and inside the bound.
+        void acknowledge_data(Connection& c, const std::size_t count) {
+            ASSERT_EQ(c.send(aloe::frames::pattern(count)), count);
+            for (const ParsedFrame& frame : this->collect()) {
+                this->peer_.see(frame);
+            }
+            this->receive(this->peer_.ack());
+            ASSERT_EQ(c.unacknowledged(), 0U);
+        }
+
+        /// The peer's segment at `sequence` with `payload`, acknowledging 50 below SND.UNA: an old ACK inside the
+        /// bound after `acknowledge_data(c, 100)`. The peer's state is unchanged.
+        [[nodiscard]] std::vector<std::byte>
+        with_old_ack(const Connection& c, const TcpSequence sequence, const std::vector<std::byte>& payload) const {
+            const TcpFlags flags = payload.empty() ? TcpFlags{TcpFlag::Ack} : TcpFlags{TcpFlag::Psh, TcpFlag::Ack};
+            return this->peer_.segment(flags, payload, sequence, TcpSequence{c.acknowledged().value - 50U});
         }
 
         /// The clock moved to `until`, since the epoch, in steps of 100 ms, and every frame the stack sent, collected
@@ -325,6 +344,58 @@ TEST_P(TcpKeepaliveBrick, ASegmentHeardPutsTheProbeOff) {
     const auto sent = run_until(3600ms);
     ASSERT_EQ(stamps(sent), (std::vector<std::int64_t>{3500})) << "2 s after the data, none at the idle time";
     expect_probe(sent[0].frame, c->acknowledged(), peer_.snd_nxt());
+}
+
+TEST_P(TcpKeepaliveBrick, AnOldAckDoesNotPutTheProbeOff) {
+    // An old ACK inside the bound passes the ACK's checks, but Linux's `tcp_ack` jumps to `old_ack` before it writes
+    // `rcv_tstamp`, and without data no `lrcvtime` moves: replayed, it would keep a dead connection open.
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    ASSERT_NO_FATAL_FAILURE(acknowledge_data(*c, 100));  // at the epoch
+    ASSERT_TRUE(run_until(1500ms).empty());
+    receive(with_old_ack(*c, peer_.snd_nxt(), {}));  // at 1.5 s
+    EXPECT_TRUE(collect().empty()) << "an old ACK draws nothing";
+    EXPECT_EQ(counters().dropped_old_ack, 0U) << "inside the bound";
+    const auto sent = run_until(2100ms);
+    ASSERT_EQ(stamps(sent), (std::vector<std::int64_t>{2000})) << "2 s after the ACK of the data";
+    expect_probe(sent[0].frame, c->acknowledged(), peer_.snd_nxt());
+}
+
+TEST_P(TcpKeepaliveBrick, InOrderDataWithAnOldAckPutsTheProbeOff) {
+    // In-order data held moves the stamp whatever its ACK, as Linux's `tcp_event_data_recv` writes `lrcvtime`.
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    ASSERT_NO_FATAL_FAILURE(acknowledge_data(*c, 100));
+    ASSERT_TRUE(run_until(1500ms).empty());
+    receive(with_old_ack(*c, peer_.snd_nxt(), aloe::frames::pattern(10)));  // at 1.5 s
+    ASSERT_EQ(c->unread().size(), 10U) << "taken";
+    ASSERT_EQ(collect().size(), 1U) << "the data's ACK";
+    const auto sent = run_until(3600ms);
+    ASSERT_EQ(stamps(sent), (std::vector<std::int64_t>{3500})) << "2 s after the data, none at the idle time";
+    expect_probe(sent[0].frame, c->acknowledged(), peer_.snd_nxt() + 10U);
+}
+
+TEST_P(TcpKeepaliveBrick, DataAboveAGapDoesNotPutTheProbeOffAndTheDataThatFillsItDoes) {
+    // Linux's out-of-order queue writes no `lrcvtime`, and the data that fills the gap is in-order data held: both with
+    // an old ACK, so only the data can move the stamp.
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    ASSERT_NO_FATAL_FAILURE(acknowledge_data(*c, 100));
+    ASSERT_TRUE(run_until(1500ms).empty());
+    const TcpSequence next = peer_.snd_nxt();
+    receive(with_old_ack(*c, next + 10U, aloe::frames::pattern(10)));  // above a gap, at 1.5 s
+    ASSERT_EQ(collect().size(), 1U) << "the answer above a gap";
+    const auto first = run_until(2s);
+    ASSERT_EQ(stamps(first), (std::vector<std::int64_t>{2000})) << "2 s after the ACK of the data";
+    expect_probe(first[0].frame, c->acknowledged(), next);
+    ASSERT_TRUE(run_until(2500ms).empty());
+    receive(with_old_ack(*c, next, aloe::frames::pattern(10)));  // the gap filled, at 2.5 s
+    ASSERT_EQ(c->unread().size(), 20U) << "joined";
+    ASSERT_EQ(collect().size(), 1U) << "the ACK of the run";
+    // The expiry at 3 s finds 500 ms of silence and waits the rest: the next probe 2 s after the data that filled it.
+    const auto second = run_until(4600ms);
+    ASSERT_EQ(stamps(second), (std::vector<std::int64_t>{4500}));
+    expect_probe(second[0].frame, c->acknowledged(), next + 20U);
 }
 
 TEST_P(TcpKeepaliveBrick, NothingIsProbedWhileSomethingIsQueued) {

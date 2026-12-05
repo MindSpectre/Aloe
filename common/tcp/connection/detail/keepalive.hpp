@@ -11,12 +11,14 @@ namespace aloe::tcp::detail {
      * @brief Keepalive's state for one connection (RFC 1122 4.2.3.6; Linux's `tcp_keepalive_timer`): when a segment was
      * last heard, when the last probe went, and how many went unanswered.
      *
-     * The stamp is that of the last segment that passed the ACK's checks, which is Linux's pair of stamps in one: the
-     * last data segment (`lrcvtime`) and the last accepted ACK (`rcv_tstamp`), whose later one `keepalive_time_elapsed`
-     * reads, since every segment on a synchronized connection carries an ACK. Storing it is the one thing keepalive
-     * adds to the receive path; the timer that reads it is armed at Established and then only by its own expiry, never
-     * per segment. Linux's `tcp_ack` clears the count at every accepted ACK; here the next expiry clears it when the
-     * stamp is not older than the last probe, which is the same count at the only moment it is read.
+     * The stamp is Linux's pair of stamps in one, whose later one `keepalive_time_elapsed` reads: the last ACK that
+     * passed the ACK's checks and is not below SND.UNA (`rcv_tstamp`, which `tcp_ack` writes past its jump to
+     * `old_ack`) and the last in-order data held (`lrcvtime`, which `tcp_event_data_recv` writes). An old ACK inside
+     * the bound moves neither. Storing it is the one thing keepalive adds to the receive path; the timer that reads it
+     * is armed at Established and then only by its own expiry, never per segment. Linux's `tcp_ack` clears the count at
+     * every ACK not below SND.UNA; here the next expiry clears it when the stamp is not older than the last probe,
+     * which is the same count at the only moment it is read, but for in-order data with an old ACK, which moves the
+     * stamp and not Linux's count: a peer that sends data is there.
      */
     class Keepalive {
     public:
@@ -43,7 +45,8 @@ namespace aloe::tcp::detail {
             out_    = 0;
         }
 
-        /// A segment passed the ACK's checks. The one store keepalive adds to the receive path.
+        /// An ACK not below SND.UNA passed the ACK's checks, or in-order data was held. The store keepalive adds to the
+        /// receive path.
         void heard(const core::TimePoint now) noexcept {
             heard_ = now;
         }
@@ -97,7 +100,7 @@ namespace aloe::tcp::detail {
         }
 
     private:
-        core::TimePoint heard_{};   ///< The last segment that passed the ACK's checks.
+        core::TimePoint heard_{};   ///< The last ACK not below SND.UNA that passed the checks, or in-order data held.
         core::TimePoint probed_{};  ///< The last probe that went; at the start, the handshake's stamp.
         std::uint8_t out_ = 0;      ///< Probes unanswered, as of the last expiry and the probes that went since.
     };
