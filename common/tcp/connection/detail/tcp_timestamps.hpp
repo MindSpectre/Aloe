@@ -22,6 +22,9 @@ namespace aloe::tcp::detail {
         /// RFC 7323's bound on TS.Recent: PAWS ignores a value older than 24 days, past which the peer's clock may
         /// have wrapped half its range at one tick per millisecond.
         static constexpr core::Duration paws_window = std::chrono::hours{24 * 24};
+        /// Linux's TCP_PAWS_MSL: in TIME_WAIT, a RST older than TS.Recent is exempt from PAWS once TS.Recent is this
+        /// old (`tcp_paws_reject`).
+        static constexpr core::Duration paws_msl    = std::chrono::seconds{60};
 
         /// The option the SYN or SYN-ACK offers, and the clock's offset.
         void offer(const bool enabled, const std::uint32_t offset) noexcept {
@@ -73,6 +76,32 @@ namespace aloe::tcp::detail {
         rejects(const std::optional<std::uint32_t> value, const bool rst, const core::TimePoint now) const noexcept {
             return enabled_ && recent_valid_ && value && !rst && static_cast<std::int32_t>(*value - recent_) < 0 &&
                    now - recent_stamp_ < paws_window;
+        }
+
+        /**
+         * PAWS as TIME_WAIT applies it (Linux's tcp_paws_reject): as `rejects`, but a RST is exempt only when TS.Recent
+         * was set at least 60 seconds ago, `paws_msl`, so an old RST cannot end the wait. Where this departs from RFC
+         * 7323 5.2, by which a received RST "MUST NOT be subjected to the PAWS check", and which `rejects` follows, it
+         * follows Linux's `tcp_timewait_state_process`, which holds a RST to PAWS in TIME_WAIT.
+         */
+        [[nodiscard]] bool rejects_in_time_wait(const std::optional<std::uint32_t> value,
+                                                const bool rst,
+                                                const core::TimePoint now) const noexcept {
+            if (!enabled_ || !recent_valid_ || !value || static_cast<std::int32_t>(*value - recent_) >= 0) {
+                return false;
+            }
+            const core::Duration age = now - recent_stamp_;
+            return age < paws_window && (!rst || age < paws_msl);
+        }
+
+        /**
+         * Whether a SYN's `value` is strictly newer than TS.Recent, in the option's signed 32-bit arithmetic, on a
+         * connection that uses the option: RFC 6191's test of a SYN in TIME-WAIT, as Linux's
+         * `tcp_timewait_state_process` makes it, `(s32)(tw_ts_recent - rcv_tsval) < 0`. False for a SYN without the
+         * option and on a connection without it, whose TS.Recent was never set.
+         */
+        [[nodiscard]] bool newer_than_recent(const std::optional<std::uint32_t> value) const noexcept {
+            return enabled_ && recent_valid_ && value && static_cast<std::int32_t>(recent_ - *value) < 0;
         }
 
         /**

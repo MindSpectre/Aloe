@@ -8,7 +8,9 @@ packet it left in, until the peer acknowledges it, and recovers from a loss by w
 and by time, RACK-TLP: phase 1 of the [roadmap](../roadmap.md), and steps 3 to 5 of phase 2, reliable send, the
 receive side and loss recovery with SACK. The first part of step 6 hardens it against a peer off the path: initial
 sequence numbers no observer can predict, and RFC 5961's checks, under which a forged RST, SYN or old ACK moves counters
-and nothing else. The brick has four verbs: `process` the segments IP sorted out,
+and nothing else. The second gives a connection its end: the side that closes first waits in TIME_WAIT, a `release()`
+after `close()` leaves the rest of the close to the stack, and keepalive, off by default, ends a connection whose peer
+is gone. The brick has four verbs: `process` the segments IP sorted out,
 `poll_event` to drain notifications, the connections' own non-blocking operations, and `flush` for the resends and
 ACKs that waited. Every connection is a [stream](stream.md): the contract TLS and WebSocket
 reuse later. Everything is reached through the umbrella `#include <aloe/tcp>` (`export/aloe/tcp`), and targets
@@ -30,10 +32,13 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   notification; `flush(now)` retries the resends that waited for their packet, a tail probe's among them, and sends the
   ordinary ACKs that waited. `listen(port)` and `unlisten(port)` manage listeners; `connect(peer, now)` returns a
   `SynSent` connection the caller owns, or a `ConnectError`; the slot is the caller's even while its SYN waits for ARP.
-  `counters()`, `pending_events()`, `table_size()`, `nodes_available()`, `send_nodes_available()`, `byte_budget()`, the
-  largest receive budget the configuration allows, counted in the stack's own MSS without timestamps (373760 bytes with
-  the defaults, where a timestamped connection's is 370688), and `sent_segment(connection, position)`, one entry of a
-  connection's retransmission queue with its scoreboard marks, `reported` and `lost`, are for tests and monitoring;
+  `connection(index)` is the handle of any slot. `counters()`, `pending_events()`, `table_size()` (the flows in the
+  table), `slots_in_use()` (the slots taken, owned or not: a `Closed` connection holds its slot until `release()`, and
+  no flow), `in_use(index)` (whether one slot is taken), `released_in_time_wait()` (the released connections waiting in
+  `TimeWait`), `nodes_available()`, `send_nodes_available()`, `byte_budget()`, the largest receive budget the
+  configuration allows, counted in the stack's own MSS without timestamps (373760 bytes with the defaults, where a
+  timestamped connection's is 370688), and `sent_segment(connection, position)`, one entry of a connection's
+  retransmission queue with its scoreboard marks, `reported` and `lost`, are for tests and monitoring;
   `force_next_isn(isn)` and `force_recover(connection, recover)` are for tests. The stack keeps the stamp of the last
   `process`, `flush` or `connect` and uses it for everything a connection does in between. It names its types
   `ConnectionType` (`Connection<Ip, CongestionControl>`), `EventType` (`ConnectionEvent<Ip, CongestionControl>`) and
@@ -41,8 +46,16 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
 - **`aloe::tcp::Connection<Ip, CongestionControl>`** -- one connection, a slot of its stack with a stable `index()` and
   address until `release`. It models `stream::IsStream`: `unread()` and `consume(n)` on the receive side; `writable()`,
   `prepare(n)`, `commit(n)` and the copying convenience `send(bytes)` on the transmit side; `close()`, `abort()` and
-  `release()`. TCP adds `state()`, `local()`, `remote()`, `mss()`, `timestamps()`, `sack()`, `window_scaling()`,
-  `committed()`, `acknowledged()` and `unacknowledged()`. For tests and monitoring it reports the receive side:
+  `release()`. `close()` sends a FIN in `Established` and `CloseWait` and does nothing elsewhere; `abort()` closes the
+  connection at once, with a RST in every state but `SynSent`, and does nothing in `Closed` and `TimeWait`. `release()`
+  is the owner's last call, after which the handle is invalid and no event for the connection is raised again: in
+  `FinWait1`, `FinWait2`, `Closing` or `LastAck` with nothing unread, and in `TimeWait`, the stack takes the connection,
+  sends no RST and frees the slot when the connection ends; anywhere else it frees the slot at once, after `abort()`'s
+  RST unless the connection is `Closed` or in `SynSent` (see "Ownership is logical state" under
+  [design notes](#design-notes)). TCP adds `state()`, `local()`, `remote()`, `mss()`, `timestamps()`, `sack()`,
+  `window_scaling()`, `committed()`, `acknowledged()` and `unacknowledged()`. For tests and monitoring it reports
+  whether an application holds it, `owned()`, false before `Accepted` and once `release()` handed it to the stack, and
+  the receive side:
   `receive_budget()` (the budget the handshake settled), `receive_window()` (the bytes on offer from RCV.NXT to the edge
   already offered), `window_shift()` and `peer_window_shift()` (both scales, zero without scaling), and
   `out_of_order_segments()` and `out_of_order_bytes()` (what is held above a gap, outside `unread()`); and the send
@@ -67,16 +80,19 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `receive_segments`, in order and above a gap together, which also sizes the default byte window, the byte
   window `receive_window` when one is set, the shard's shared `receive_pool` of held-packet nodes, the send cap
   `send_segments` and the shard's `send_pool` of retransmission-queue nodes, the ephemeral port range, the
-  retransmission timer's `rto_initial`, `rto_min` and `rto_max`, the caps `retries` and `data_retries`, the
-  `user_timeout`, the options `timestamps`, `sack` and `window_scaling`, the `delayed_ack`, the tail loss probe's
-  `tail_probe_ack_delay`, `retransmit_defers`, the ARP wait's `unresolved_retry` and `unresolved_polls`, the
-  limiter's `challenge_ack_interval` and the floor under the peer's MSS, `min_peer_mss`.
+  retransmission timer's `rto_initial`, `rto_min` and `rto_max`, the caps `retries` and `data_retries`, the life
+  cycle's `released_retries`, `fin_wait2_timeout` and `time_wait`, keepalive's `keepalive_idle`, `keepalive_interval`
+  and `keepalive_probes`, the `user_timeout`, the options `timestamps`, `sack` and `window_scaling`, the `delayed_ack`,
+  the tail loss probe's `tail_probe_ack_delay`, `retransmit_defers`, the ARP wait's `unresolved_retry` and
+  `unresolved_polls`, the limiter's `challenge_ack_interval` and the floor under the peer's MSS, `min_peer_mss`.
 - **`aloe::tcp::TcpCounters`** -- monotonic, one per drop reason and one per send failure: what was sent by
   kind and resent by cause, challenge ACKs and the answers the limiter held back, recoveries, duplicate ACKs and
   round-trip samples, segments held above a gap and released for room, ACKs that carried SACK blocks or a duplicate
   SACK, sent and received, ACKs the delay timer sent, what RACK marked, reordering seen, reneging, tail probes and their
-  verdicts, undos by their sign, connections opened, accepted, closed, reset and timed out, handshakes refused for the
-  peer's MSS and SYNs whose payload was discarded, every reason a segment was dropped, and `send_refused`,
+  verdicts, undos by their sign, keepalive's probes, connections opened, accepted, closed, reset and timed out, those
+  keepalive gave up, handshakes refused for the peer's MSS and SYNs whose payload was discarded, connections released
+  during their close and how each ended, the RSTs a release sent for unread bytes, waits in `TimeWait` and how each
+  ended, every reason a segment was dropped, and `send_refused`,
   `send_unresolved`, `commits_refused` and `allocation_failures`.
 - **`aloe::tcp::RecoveryState`** -- where a connection's loss recovery stands: `Open`, nothing known lost;
   `Recovery`, from the first entry marked lost to the ACK that covers what was sent by then; `Loss`, from an expiry
@@ -94,7 +110,10 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   port, local port) to a slot: linear probing, backward-shift deletion, at most half full, no allocation
   after construction.
 - **`aloe::tcp::State`** -- the RFC 793 states the brick has: `Closed`, `SynSent`, `SynReceived`,
-  `Established`, `FinWait1`, `FinWait2`, `CloseWait`, `Closing`, `LastAck`. There is no `TimeWait`.
+  `Established`, `FinWait1`, `FinWait2`, `CloseWait`, `Closing`, `LastAck` and `TimeWait`, the last appended so that no
+  value moved. A close this side began raises `Closed` as it enters `TimeWait`, and `state()` reads `TimeWait` until the
+  wait ends and `Closed` after it, so code that learns of a completed close from `state() == State::Closed` reads the
+  event instead, or takes both.
 - **`aloe::tcp::ConnectError`** -- `TableFull` (no slot, or no retransmission-queue node for the SYN),
   `NoPort`, `Unplaceable`, `NoRoute` (no next hop: off the subnet with no gateway, or, over a static IP brick, a
   neighbour outside its table). **`aloe::tcp::ListenError`** -- `InUse`, `TableFull`.
@@ -322,8 +341,10 @@ using Stack    = aloe::runtime::TcpStack<aloe::ethdev::Port, aloe::tcp::NoConges
 ## Counters
 
 `TcpCounters`, one per stack, monotonic, read on the owning thread or after it has stopped. Every drop and every send
-failure increments exactly one counter. Until step 6 adds an event for it, the counters are the signal that a connection
-left the fast path: one that never does moves none of `retransmits`, `fast_retransmits`, `recoveries`,
+failure increments exactly one counter. The counters are the signal that a connection left the fast path, and no event
+says so: the code that serves a connection sees a loss only as lateness, `Readable` when the gap fills and `Acked` when
+the resend is acknowledged, and `recovery_state()`, `retransmit_count()` and `probing()` answer for one connection. One
+that never leaves it moves none of `retransmits`, `fast_retransmits`, `recoveries`,
 `retransmits_deferred`, `retransmits_copied`, `tail_probes`, `reorder_timeouts`, `zero_window_probes` and
 `dropped_paws`; one whose incoming segments each arrive once and in order moves none of `out_of_order_held`,
 `out_of_order_released`, `sack_acks_sent` and `duplicate_sacks_sent`; and one whose own segments each arrive once and in
@@ -336,72 +357,84 @@ retransmission timer, one per expiry, where it also counted one per ACK of the l
 entries marked lost, by RACK, by duplicate ACKs or by the timeout's marking, are all `fast_retransmits`, in recovery
 and in the loss state; and `recoveries` counts the episodes entered by either detector.
 
-| Group       | Counter                      | Counts                                                                                                                                                                                                      |
-|-------------|------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Segments    | `segments_received`          | Segments handed to `process`.                                                                                                                                                                               |
-|             | `data_segments_sent`         | Committed data segments queued.                                                                                                                                                                             |
-|             | `pure_acks_sent`             | ACKs without data, from `flush`, the immediate-ACK exceptions, the challenges and the delay timer; probes are counted apart.                                                                                |
-|             | `control_segments_sent`      | SYN, SYN-ACK and FIN transmissions: first sends, resends and copies alike.                                                                                                                                  |
-|             | `resets_sent`                | RSTs: from `abort` and `release`, and the replies to a segment with no connection, to a bad ACK or a new SYN in `SynReceived` and to a handshake refused for the peer's MSS.                                |
-|             | `challenge_acks_sent`        | Challenge ACKs the limiter let go (RFC 5961): sent at once, or left for the flush when the device refused them. Each is also one of `pure_acks_sent` once it leaves.                                        |
-|             | `acks_rate_limited`          | Answers the limiter held back: challenge ACKs, ACKs for a refused segment that occupies no sequence space or carries a SYN, and the SYN-ACK again for the peer's SYN again in `SynReceived`.                |
-|             | `window_updates`             | Segments that extended the advertised right edge; a restating ACK too, when rounding its field up moved it.                                                                                                 |
-|             | `out_of_order_held`          | Segments held above a gap.                                                                                                                                                                                  |
-|             | `out_of_order_released`      | Held out-of-order segments released to make room for a lower sequence.                                                                                                                                      |
-|             | `sack_acks_sent`             | Pure ACKs that carried SACK blocks.                                                                                                                                                                         |
-|             | `duplicate_sacks_sent`       | Of them, those whose first block reported data that arrived twice.                                                                                                                                          |
-|             | `delayed_acks_sent`          | Of `pure_acks_sent`, the ACKs the delay timer sent.                                                                                                                                                         |
-| Resends     | `retransmits`                | Resends at an expiry of the retransmission timer, of any kept segment, SYN, SYN-ACK, data or FIN: one per expiry, whether the resend left, waited or was refused.                                           |
-|             | `fast_retransmits`           | Resends of entries marked lost, in recovery and in the loss state: one per entry per mark, at its first try, whether it left, waited or was refused. The expiry's own resend of the head is `retransmits`'. |
-|             | `recoveries`                 | Episodes of recovery entered, by RACK on an ACK or at the reordering timer, or by duplicate ACKs, from the loss state too; a timeout's loss state is not one.                                               |
-|             | `retransmits_deferred`       | Resends that found their packet still lent after a reclaim and waited for the next flush: one per deferral, and one per tick while a segment's packet and its copy are both lent.                           |
-|             | `retransmits_copied`         | Resends sent as a copy, after `retransmit_defers` deferrals.                                                                                                                                                |
-|             | `tail_probes`                | Tail loss probes sent (RFC 8985 7.3), each counted when its resend leaves: one the busy rule holds counts at the flush that sends it, and one that never leaves counts nothing.                             |
-|             | `tail_probes_needless`       | Probes found needless: both copies arrived, as a duplicate report of the probe or a plain duplicate ACK showed.                                                                                             |
-|             | `tail_probe_recoveries`      | Losses a probe repaired: the window cut to the target once, nothing resent, no episode. Counts `tail_probes_early` too.                                                                                     |
-|             | `tail_probes_early`          | Of them, verdicts a second probe closed as a loss before an ACK said which: how often the departure from RFC 8985 7.3 and 7.4.2 was used.                                                                   |
-|             | `zero_window_probes`         | Zero-window probes sent.                                                                                                                                                                                    |
-|             | `duplicate_acks`             | Duplicate ACKs received, by RFC 5681's definition.                                                                                                                                                          |
-|             | `rtt_samples`                | Round-trip samples taken, the handshake's included.                                                                                                                                                         |
-| Loss        | `sack_acks_received`         | ACKs received whose SACK option was read: on a connection that uses SACK, from an ACK that passed the bound on old ACKs.                                                                                    |
-|             | `duplicate_sacks_received`   | Of them, those whose first block was a believed duplicate report.                                                                                                                                           |
-|             | `rack_marked`                | Segments RACK marked lost.                                                                                                                                                                                  |
-|             | `lost_retransmits`           | Of them, resends marked lost again.                                                                                                                                                                         |
-|             | `reorder_timeouts`           | Expiries of the reordering timer.                                                                                                                                                                           |
-|             | `reordering_seen`            | ACKs that showed reordering.                                                                                                                                                                                |
-|             | `sack_reneging`              | Expiries of the retransmission timer that found the head reported received: the peer reneged, and every received mark was cleared.                                                                          |
-|             | `undos_duplicate_sack`       | Reductions taken back because every resend of the episode was reported as a duplicate.                                                                                                                      |
-|             | `undos_original_ack`         | Reductions taken back because an ACK that moved `acknowledged()` answered an original: its echo is older than the episode's first resend, or nothing of the episode had been resent.                        |
-| Connections | `connections_opened`         | Active opens that reached `Established`.                                                                                                                                                                    |
-|             | `connections_accepted`       | Passive opens handed to the application by `Accepted`.                                                                                                                                                      |
-|             | `connections_closed`         | Normal closes, both FINs acknowledged.                                                                                                                                                                      |
-|             | `connections_reset`          | RSTs received on a connection the application owns; an active open refused for the peer's MSS is not one.                                                                                                   |
-|             | `connections_timed_out`      | Owned connections whose retries or probes ran out, or whose user timeout passed.                                                                                                                            |
-|             | `connections_user_timed_out` | Of `connections_timed_out`, those the user timeout ended.                                                                                                                                                   |
-|             | `connections_unresolved`     | Owned connections whose next hop never answered ARP within `unresolved_polls` polls; over a learning IP brick only.                                                                                         |
-|             | `handshakes_failed`          | Passive opens nobody owned yet that were reset, ended by a SYN at a new number, timed out or, over a learning IP brick, never resolved, freed silently.                                                     |
-|             | `handshakes_refused_mss`     | Handshakes refused because the peer's MSS, stated or assumed, was below `min_peer_mss`: a SYN to a listener that took no slot, or an active open whose SYN-ACK drew a RST.                                  |
-|             | `syn_payload_discarded`      | SYNs a listener took a slot for that carried payload, neither held nor acknowledged: the peer sends it again. A SYN refused before it takes a slot counts under its refusal alone.                          |
-| Drops       | `dropped_bad_header`         | Unparseable headers and malformed option lists.                                                                                                                                                             |
-|             | `dropped_bad_checksum`       | A `Bad` verdict, or an `Unknown` one that failed the software check.                                                                                                                                        |
-|             | `dropped_no_connection`      | No connection and no listener; answered with RST unless it was one or its source has no next hop.                                                                                                           |
-|             | `dropped_closed`             | Segments for a `Closed` connection not yet released; answered with RST.                                                                                                                                     |
-|             | `dropped_unexpected`         | Valid segments the state does not admit: a stray answer in `SynSent`, a bad ACK in `SynReceived`, an ACK of unsent data, no ACK flag, data after the peer's FIN or past one remembered.                     |
-|             | `dropped_duplicate`          | Data entirely before `rcv_nxt`, or above a gap where held data covers every byte.                                                                                                                           |
-|             | `dropped_out_of_order`       | Data above a gap with no room for it: at the cap or with the pool empty, and above every segment held out of order.                                                                                         |
-|             | `dropped_out_of_window`      | Segments outside the window, and data at `rcv_nxt` at a zero window, whose ACK was read first.                                                                                                              |
-|             | `dropped_no_slot`            | Data for a connection already holding `receive_segments` packets.                                                                                                                                           |
-|             | `dropped_no_node`            | Data when the shard's `receive_pool` is empty, and SYNs to a listener when `send_pool` has no node for the SYN-ACK.                                                                                         |
-|             | `dropped_table_full`         | SYNs to a listener with no free connection slot.                                                                                                                                                            |
-|             | `dropped_no_route`           | SYNs to a listener whose source has no next hop: off the subnet with no gateway, or, over a static IP brick, outside its table. No slot is taken and nothing is sent.                                       |
-|             | `dropped_paws`               | Segments whose timestamp is older than `TS.Recent`, never kept: answered at once, through the limiter when empty or a SYN; a SYN past `SynReceived` counts as challenged instead.                           |
-|             | `dropped_reset_challenged`   | RSTs inside the window at none of the positions that reset (RFC 5961 3.2); each challenged.                                                                                                                 |
-|             | `dropped_syn_challenged`     | SYNs on a connection past `SynReceived` (RFC 5961 4.2), wherever their sequence number lay and whether or not they passed PAWS; each challenged.                                                            |
-|             | `dropped_old_ack`            | Segments whose ACK was below `snd_una - min(max_wnd, bytes_acked)` (RFC 5961 5.2), dropped whole, payload and FIN included, and challenged.                                                                 |
-| Send        | `send_refused`               | Segments IP, the queue or a pool refused, a FIN that found no queue node included; the numbers stay as they were.                                                                                           |
-|             | `send_unresolved`            | Segments that waited for ARP, a rebuild of the frame template that found no next hop included; over a learning IP brick only.                                                                               |
-|             | `commits_refused`            | Commits after the connection left `Established` and `CloseWait`, or whose count the windows no longer cover; the prepared packet is dropped.                                                                |
-|             | `allocation_failures`        | `prepare` calls the packet pool could not serve and commits that found no queue node, both with a retry hint, and copies the packet pool could not serve.                                                   |
+| Group       | Counter                           | Counts                                                                                                                                                                                                          |
+|-------------|-----------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Segments    | `segments_received`               | Segments handed to `process`.                                                                                                                                                                                   |
+|             | `data_segments_sent`              | Committed data segments queued.                                                                                                                                                                                 |
+|             | `pure_acks_sent`                  | ACKs without data, from `flush`, the immediate-ACK exceptions, the challenges and the delay timer; probes are counted apart.                                                                                    |
+|             | `control_segments_sent`           | SYN, SYN-ACK and FIN transmissions: first sends, resends and copies alike.                                                                                                                                      |
+|             | `resets_sent`                     | RSTs: from `abort`, `release` and keepalive's end, and the replies to a segment with no connection, to a bad ACK or a new SYN in `SynReceived`, to an MSS below the floor and to data on a released connection. |
+|             | `challenge_acks_sent`             | Challenge ACKs the limiter let go (RFC 5961): sent at once, or left for the flush when the device refused them. Each is also one of `pure_acks_sent` once it leaves.                                            |
+|             | `acks_rate_limited`               | Answers the limiter held back: challenge ACKs, ACKs for a refused segment that occupies no sequence space or carries a SYN, and the SYN-ACK again for the peer's SYN again in `SynReceived`.                    |
+|             | `window_updates`                  | Segments that extended the advertised right edge; a restating ACK too, when rounding its field up moved it.                                                                                                     |
+|             | `out_of_order_held`               | Segments held above a gap.                                                                                                                                                                                      |
+|             | `out_of_order_released`           | Held out-of-order segments released to make room for a lower sequence.                                                                                                                                          |
+|             | `sack_acks_sent`                  | Pure ACKs that carried SACK blocks.                                                                                                                                                                             |
+|             | `duplicate_sacks_sent`            | Of them, those whose first block reported data that arrived twice.                                                                                                                                              |
+|             | `delayed_acks_sent`               | Of `pure_acks_sent`, the ACKs the delay timer sent.                                                                                                                                                             |
+| Resends     | `retransmits`                     | Resends at an expiry of the retransmission timer, of any kept segment, SYN, SYN-ACK, data or FIN: one per expiry, whether the resend left, waited or was refused.                                               |
+|             | `fast_retransmits`                | Resends of entries marked lost, in recovery and in the loss state: one per entry per mark, at its first try, whether it left, waited or was refused. The expiry's own resend of the head is `retransmits`'.     |
+|             | `recoveries`                      | Episodes of recovery entered, by RACK on an ACK or at the reordering timer, or by duplicate ACKs, from the loss state too; a timeout's loss state is not one.                                                   |
+|             | `retransmits_deferred`            | Resends that found their packet still lent after a reclaim and waited for the next flush: one per deferral, and one per tick while a segment's packet and its copy are both lent.                               |
+|             | `retransmits_copied`              | Resends sent as a copy, after `retransmit_defers` deferrals.                                                                                                                                                    |
+|             | `tail_probes`                     | Tail loss probes sent (RFC 8985 7.3), each counted when its resend leaves: one the busy rule holds counts at the flush that sends it, and one that never leaves counts nothing.                                 |
+|             | `tail_probes_needless`            | Probes found needless: both copies arrived, as a duplicate report of the probe or a plain duplicate ACK showed.                                                                                                 |
+|             | `tail_probe_recoveries`           | Losses a probe repaired: the window cut to the target once, nothing resent, no episode. Counts `tail_probes_early` too.                                                                                         |
+|             | `tail_probes_early`               | Of them, verdicts a second probe closed as a loss before an ACK said which: how often the departure from RFC 8985 7.3 and 7.4.2 was used.                                                                       |
+|             | `zero_window_probes`              | Zero-window probes sent.                                                                                                                                                                                        |
+|             | `keepalive_probes_sent`           | Keepalive probes that left, the zero-window probe's segment; one the pool or the device refused is counted neither here nor in `zero_window_probes`.                                                            |
+|             | `duplicate_acks`                  | Duplicate ACKs received, by RFC 5681's definition.                                                                                                                                                              |
+|             | `rtt_samples`                     | Round-trip samples taken, the handshake's included.                                                                                                                                                             |
+| Loss        | `sack_acks_received`              | ACKs received whose SACK option was read: on a connection that uses SACK, from an ACK that passed the bound on old ACKs.                                                                                        |
+|             | `duplicate_sacks_received`        | Of them, those whose first block was a believed duplicate report.                                                                                                                                               |
+|             | `rack_marked`                     | Segments RACK marked lost.                                                                                                                                                                                      |
+|             | `lost_retransmits`                | Of them, resends marked lost again.                                                                                                                                                                             |
+|             | `reorder_timeouts`                | Expiries of the reordering timer.                                                                                                                                                                               |
+|             | `reordering_seen`                 | ACKs that showed reordering.                                                                                                                                                                                    |
+|             | `sack_reneging`                   | Expiries of the retransmission timer that found the head reported received: the peer reneged, and every received mark was cleared.                                                                              |
+|             | `undos_duplicate_sack`            | Reductions taken back because every resend of the episode was reported as a duplicate.                                                                                                                          |
+|             | `undos_original_ack`              | Reductions taken back because an ACK that moved `acknowledged()` answered an original: its echo is older than the episode's first resend, or nothing of the episode had been resent.                            |
+| Connections | `connections_opened`              | Active opens that reached `Established`.                                                                                                                                                                        |
+|             | `connections_accepted`            | Passive opens handed to the application by `Accepted`.                                                                                                                                                          |
+|             | `connections_closed`              | Normal closes, both FINs acknowledged, of a connection the application owns or one it released.                                                                                                                 |
+|             | `connections_reset`               | RSTs received on a connection the application owns; an active open refused for the peer's MSS is not one.                                                                                                       |
+|             | `connections_timed_out`           | Owned connections whose retries or probes ran out, whose user timeout passed, or that keepalive gave up.                                                                                                        |
+|             | `connections_user_timed_out`      | Of `connections_timed_out`, those the user timeout ended at an expiry of the send timer; keepalive's end under a user timeout is not one.                                                                       |
+|             | `connections_keepalive_timed_out` | Of `connections_timed_out`, those keepalive gave up, each with a RST: `keepalive_probes` unanswered, or the user timeout in their place.                                                                        |
+|             | `connections_unresolved`          | Owned connections whose next hop never answered ARP within `unresolved_polls` polls; over a learning IP brick only.                                                                                             |
+|             | `handshakes_failed`               | Passive opens nobody owned yet that were reset, ended by a SYN at a new number, timed out or, over a learning IP brick, never resolved, freed silently.                                                         |
+|             | `handshakes_refused_mss`          | Handshakes refused because the peer's MSS, stated or assumed, was below `min_peer_mss`: a SYN to a listener that took no slot, or an active open whose SYN-ACK drew a RST.                                      |
+|             | `syn_payload_discarded`           | SYNs a listener took a slot for that carried payload, neither held nor acknowledged: the peer sends it again. A SYN refused before it takes a slot counts under its refusal alone.                              |
+| Life cycle  | `connections_released`            | Connections `release()` handed to the stack during their close, after `close()` with nothing unread. Each ends in `connections_closed` or in one of the four `released_*` counters.                             |
+|             | `release_resets_unread`           | RSTs `release()` sent, or tried to send, because bytes were unread on a connection whose close was under way (RFC 1122 4.2.2.13, RFC 2525 2.17). Not counted in `connections_released`.                         |
+|             | `released_reset_on_data`          | Released connections ended by data that arrived before the peer's FIN, each answered with RFC 793's reset (Linux's `TCPAbortOnData`).                                                                           |
+|             | `released_fin_wait2_timeouts`     | Released connections the FIN-WAIT-2 timer ended: the peer's FIN did not come within `max(fin_wait2_timeout, 3.5 RTO)`. Nothing was sent.                                                                        |
+|             | `released_timed_out`              | Released connections given up with nothing sent: by `released_retries`, or `data_retries` when smaller, by the user timeout, or by a next hop that never answered ARP. Not in `connections_timed_out`.          |
+|             | `released_reset`                  | Released connections ended by the peer's RST. Not counted in `connections_reset`.                                                                                                                               |
+|             | `time_waits`                      | Connections that entered `TimeWait`: a close this side began, completed. Each is also one of `connections_closed`.                                                                                              |
+|             | `time_wait_reset`                 | Waits ended by the peer's RST exactly at RCV.NXT.                                                                                                                                                               |
+|             | `time_wait_taken`                 | Released waits whose slot a new connection took at a full table, the oldest first.                                                                                                                              |
+|             | `time_wait_reopened`              | Waits ended by a SYN that opened a new connection on the same four-tuple (RFC 6191).                                                                                                                            |
+| Drops       | `dropped_bad_header`              | Unparseable headers and malformed option lists.                                                                                                                                                                 |
+|             | `dropped_bad_checksum`            | A `Bad` verdict, or an `Unknown` one that failed the software check.                                                                                                                                            |
+|             | `dropped_no_connection`           | No connection, a `Closed` one's four-tuple included, and no listener; answered with RST unless it was one or its source has no next hop.                                                                        |
+|             | `dropped_unexpected`              | Valid segments the state does not admit: a stray answer in `SynSent`, a bad ACK in `SynReceived`, an ACK of unsent data, no ACK flag, data after the peer's FIN or past one remembered.                         |
+|             | `dropped_duplicate`               | Data entirely before `rcv_nxt`, or above a gap where held data covers every byte.                                                                                                                               |
+|             | `dropped_out_of_order`            | Data above a gap with no room for it: at the cap or with the pool empty, and above every segment held out of order.                                                                                             |
+|             | `dropped_out_of_window`           | Segments outside the window, and data at `rcv_nxt` at a zero window, whose ACK was read first.                                                                                                                  |
+|             | `dropped_no_slot`                 | Data for a connection already holding `receive_segments` packets.                                                                                                                                               |
+|             | `dropped_no_node`                 | Data when the shard's `receive_pool` is empty, and SYNs to a listener when `send_pool` has no node for the SYN-ACK.                                                                                             |
+|             | `dropped_table_full`              | SYNs to a listener with no free connection slot.                                                                                                                                                                |
+|             | `dropped_no_route`                | SYNs to a listener whose source has no next hop: off the subnet with no gateway, or, over a static IP brick, outside its table. No slot is taken and nothing is sent.                                           |
+|             | `dropped_paws`                    | Segments whose timestamp is older than `TS.Recent`, never kept: answered at once, through the limiter when empty or a SYN; a SYN past `SynReceived` counts as challenged instead.                               |
+|             | `dropped_reset_challenged`        | RSTs inside the window at none of the positions that reset (RFC 5961 3.2); each challenged.                                                                                                                     |
+|             | `dropped_syn_challenged`          | SYNs on a connection past `SynReceived` (RFC 5961 4.2), wherever their sequence number lay and whether or not they passed PAWS; each challenged.                                                                |
+|             | `dropped_old_ack`                 | Segments whose ACK was below `snd_una - min(max_wnd, bytes_acked)` (RFC 5961 5.2), dropped whole, payload and FIN included, and challenged.                                                                     |
+|             | `dropped_time_wait`               | Segments for a connection in `TimeWait`, each handled by the wait's own rules, answered, restarting or ending it, or ignored, and none taken; a SYN that opened a new connection is not one.                    |
+| Send        | `send_refused`                    | Segments IP, the queue or a pool refused, a FIN that found no queue node included; the numbers stay as they were.                                                                                               |
+|             | `send_unresolved`                 | Segments that waited for ARP, a rebuild of the frame template that found no next hop included; over a learning IP brick only.                                                                                   |
+|             | `commits_refused`                 | Commits after the connection left `Established` and `CloseWait`, or whose count the windows no longer cover; the prepared packet is dropped.                                                                    |
+|             | `allocation_failures`             | `prepare` calls the packet pool could not serve and commits that found no queue node, both with a retry hint, and copies the packet pool could not serve.                                                       |
 
 The runtime's `TcpStack` over a learning IP brick adds two counters of its own, `forwards_dropped()` and
 `forwards_rejected()`, for ARP forwards between shards (see the [runtime page](runtime.md)); over a static one it has
@@ -427,6 +460,12 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 | `rto_max`                           | 120 s        | The RTO's ceiling, where the backoff stops; Linux's `TCP_RTO_MAX`.                                                                                                   | above a quarter of `core::Duration`'s range                                                                           |
 | `retries`                           | 5            | Timer-driven resends of the SYN or SYN-ACK before `TimedOut`.                                                                                                        | zero, or 63 and more                                                                                                  |
 | `data_retries`                      | 15           | Timer-driven resends of data and the FIN, and unanswered zero-window probes and resends into a closed window, before `TimedOut`; Linux's `tcp_retries2`.             | zero, or 63 and more                                                                                                  |
+| `released_retries`                  | 8            | Timer expiries before a released connection is given up, with nothing sent; the smaller of it and `data_retries` applies. Linux's `tcp_orphan_retries`, as a count.  | zero                                                                                                                  |
+| `fin_wait2_timeout`                 | 60 s         | The least a released connection waits in `FinWait2` for the peer's FIN; the wait is the larger of it and 3.5 RTOs. Linux's `tcp_fin_timeout`.                        | not positive, below the wheel's resolution, or above a quarter of `core::Duration`'s range                            |
+| `time_wait`                         | 60 s         | How long a connection stays in `TimeWait` after a close this side began, from its entry or last restart; Linux's `TCP_TIMEWAIT_LEN`. Nothing turns it off.           | not positive, below the wheel's resolution, or above a quarter of `core::Duration`'s range                            |
+| `keepalive_idle`                    | 0 (off)      | The silence, since the last ACK not below SND.UNA or in-order data held, before the first keepalive probe; zero is off.                                              | negative, positive and below the wheel's resolution, or above a quarter of `core::Duration`'s range                   |
+| `keepalive_interval`                | 75 s         | Between keepalive probes; Linux's `TCP_KEEPALIVE_INTVL`. Checked with keepalive off too.                                                                             | not positive, below the wheel's resolution, or above a quarter of `core::Duration`'s range                            |
+| `keepalive_probes`                  | 9            | Unanswered probes before keepalive ends the connection with a RST and `TimedOut`; with `user_timeout` set, the timeout decides instead.                              | zero                                                                                                                  |
 | `user_timeout`                      | 0 (off)      | RFC 5482's bound: a synchronized connection whose oldest unacknowledged segment was first sent, or whose first unanswered probe went, this long ago ends `TimedOut`. | negative, or above a quarter of `core::Duration`'s range                                                              |
 | `timestamps`                        | true         | Offer and use RFC 7323 timestamps.                                                                                                                                   | never                                                                                                                 |
 | `sack`                              | true         | Offer and use SACK-permitted: report what is held and what arrived twice, read the peer's blocks for RACK and the tail probe; off, duplicate ACKs and the timer.     | never                                                                                                                 |
@@ -439,16 +478,20 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 | `challenge_ack_interval`            | 500 ms       | The least time between two answers through the limiter, per connection; zero sends every one. Linux's `tcp_invalid_ratelimit`.                                       | negative                                                                                                              |
 | `min_peer_mss`                      | 48           | The least MSS a peer may have, its option's value or 536 without one: below it a handshake is refused, passive or active.                                            | below 48, or above the stack's MSS                                                                                    |
 
-The constructor also refuses an MTU that leaves no room for a TCP header. The bounds on `rto_initial`, `rto_max` and
-`user_timeout` keep every deadline within a quarter of `core::Duration`'s range, so no arithmetic on the timer path can
-overflow, and `rto_min` below the wheel's resolution would ask for a timer finer than the wheel fires; `delayed_ack` has
-the same floor. Size the device's packet pool for the receive descriptors, `receive_pool` held packets, `send_pool` kept
-packets and the copies out beside them, the transmit ring and what the card holds, and the open preparations: neither
-node pool is carved out of it. With the defaults a connection offers 370688 bytes over 512 slots, half of 512 segments
-of 1448 bytes, to a peer that scales its window and sends timestamps (373760 without timestamps, 65535 to a peer that
-does not scale). `receive_pool` at 2048 is what four connections stalled at the default cap hold between them, and the
-cap is per connection, so one stalled connection cannot take another's nodes. A window the configuration derives beyond
-what the largest shift, 14, can state is capped there.
+The constructor also refuses an MTU that leaves no room for a TCP header. The bounds on `rto_initial`, `rto_max`,
+`user_timeout` and the life cycle's four durations keep every deadline within a quarter of `core::Duration`'s range but
+one: the FIN-WAIT-2 wait, `max(fin_wait2_timeout, 3.5 RTO)`, can reach 3.5 times `rto_max`, seven eighths of the range,
+computed so that it does not overflow and armed from a stamp of `core::Clock` far below the eighth left. So no
+arithmetic on the timer path can overflow, and `rto_min` below the wheel's resolution would ask for a timer finer than
+the wheel fires; `delayed_ack`, `fin_wait2_timeout`, `time_wait`, `keepalive_idle` and `keepalive_interval` have the
+same floor. `released_retries` is not held against `data_retries`, since the smaller applies, so a configuration
+that lowers `data_retries` alone stays valid. Size the device's packet pool for the receive descriptors, `receive_pool`
+held packets, `send_pool` kept packets and the copies out beside them, the transmit ring and what the card holds, and
+the open preparations: neither node pool is carved out of it. With the defaults a connection offers 370688 bytes over
+512 slots, half of 512 segments of 1448 bytes, to a peer that scales its window and sends timestamps (373760 without
+timestamps, 65535 to a peer that does not scale). `receive_pool` at 2048 is what four connections stalled at the default
+cap hold between them, and the cap is per connection, so one stalled connection cannot take another's nodes. A window
+the configuration derives beyond what the largest shift, 14, can state is capped there.
 
 `tail_probe_ack_delay` departs from Linux by default. RFC 8985 lets a sender wait longer before it probes a lone
 segment, for the peer's delayed ACK, and leaves the amount open; Linux, Onload and VPP add their minimum RTO, 200 ms, so
@@ -475,17 +518,21 @@ the packet cap, and `consume`; it owns nothing. The `AckProcessor` is what an ac
 the order of Linux's `tcp_ack` and `tcp_fastretrans_alert`: the peer's SACK blocks into the scoreboard, the entries the
 cumulative part frees, the round-trip sample, RACK's state, the tail probe's verdict, the undo, detection, the recovery
 state and the resends it allows, the peer's window and the zero-window probes, and the send timer; it owns nothing
-either, and tells the `Receiver` what moved. The `Lifecycle` owns the connection table, the ISN generator and the event
-list: slots in and out, every change of a connection's state from the open to `Closed`, `close`, `abort` and `release`.
-It is the only part that writes the state: the `Receiver` tells it what arrived (the handshake answered, the peer's FIN
-or RST, our FIN acknowledged), the `Transmitter` tells it a timer gave up, and it moves the connection on. The
-`Transmitter` owns the segment writer, the send pool and the ACK, retry and deferred lists: every segment that leaves,
-the retransmission queue's entries, the resend of any entry with the busy rule and the copy and the resend pass over
-those marked lost, what is in flight and the window it is held to, the pure ACKs with the SACK option, probes and
-resets, the scaled window every segment states and the edge it records, `writable`, `prepare`, `commit`, and both
-timers, the choice and arming of the send timer's kind and what each expiry marks and sends, the tail probe among them;
-an expiry that gives the connection up is returned as a verdict for the `Lifecycle` to carry out. The dependency runs
-one way, read off the includes: the `Receiver` calls the other three, the `Lifecycle` and the `AckProcessor` call the
+either, and tells the `Receiver` what moved. The `Lifecycle` owns the connection table, the ISN generator, the event
+list and the list of released connections in `TimeWait`: slots in and out, every change of a connection's state from
+the open to `Closed`, through `TimeWait` after a close this side began, `close`, `abort` and `release`, the connection
+`release` hands to the stack and every way it ends, and each connection's third timer, armed for keepalive, the
+FIN-WAIT-2 timer or the wait. It is the only part that writes the state: the `Receiver` tells it what arrived (the
+handshake answered, the peer's FIN or RST, our FIN acknowledged, data for a released connection), the `Transmitter`
+tells it a timer gave up, and it moves the connection on. The `Transmitter` owns the segment writer, the send pool and
+the ACK, retry and deferred lists: every segment that leaves, the retransmission queue's entries, the resend of any
+entry with the busy rule and the copy and the resend pass over those marked lost, what is in flight and the window it
+is held to, the pure ACKs with the SACK option, probes,
+keepalive's among them, and resets, the scaled window every segment states and the edge it records, `writable`,
+`prepare`, `commit`, and the send timer and the delayed ACK's, the choice and arming of the send timer's kind and what
+each expiry marks and sends, the tail probe among them, and the cap a released connection's expiries are held to; an
+expiry that gives the connection up is returned as a verdict for the `Lifecycle` to carry out. The dependency runs one
+way, read off the includes: the `Receiver` calls the other three, the `Lifecycle` and the `AckProcessor` call the
 `Transmitter` and not each other, and the `Transmitter` calls none, as Linux's `tcp_input.c` and `tcp_timer.c` call into
 `tcp_output.c` and not back; the triggers from the receive side (an immediate ACK, a resend, the SYN-ACK) are direct
 calls, and state defers work only where it must wait anyway: the ordinary ACK until `flush` or its delay, the retry hint
@@ -494,28 +541,32 @@ a connection's receive and transmit run on one shard thread, and nothing in it i
 `ConnectionTable`, `SegmentWriter`, `IsnGenerator` and one `NodePool` each for held packets and retransmission-queue
 entries; per connection `ReceiveQueue`, `ReceiveWindow`, `ReassemblyQueue`, `AckPolicy`, `SendSequence`,
 `RetransmissionQueue`, `LossRecovery` (over the policy's state, holding `RateReduction`), `RttEstimator`, `Rack`,
-`TailProbe`, `ZeroWindowProbe`, `Timestamps`, `WindowUse`, `SackBlocks` and `AnswerLimiter`, and two wheel timers, one
-for the sends and one for the delayed ACK. On the receive side, `ReceiveQueue` keeps RCV.NXT, the in-order chain, the
-unread count and whether the peer's FIN is in; `ReassemblyQueue` the chain above a gap and the number of a FIN that
-arrived above it; `SackBlocks` whether SACK is in use, the four blocks in the order they are reported and the pending
-duplicate; `ReceiveWindow` the budget, our scale and the edge already offered; and `AckPolicy` when the ACK of data
-goes, in order and above a gap: at once, at the `flush` or after the delay, with the count of answers above a gap; and
-`AnswerLimiter` the stamp of the last answer that went through the limiter. On the send side, `SendSequence` keeps
-SND.UNA, SND.NXT, the peer's window with its scale, the largest window it offered, and the sum of SND.UNA's advances
-since `Established`, which the bound on an old ACK reads; `RetransmissionQueue` the entries and the scoreboard on them,
-the two marks, reported and lost, with their totals and what the ACKs delivered; `LossRecovery` the recovery state,
-open, recovery or loss, `recover`, the duplicate count for a peer without SACK, the policy's state and the undo's
-record; `RateReduction` the rate reduction's counts, what the ACKs of an episode delivered and what it sent, the flight
-on entry and the window in recovery; `Rack` RACK's segment and round trip, the minimum round trip, whether reordering
-was seen and the reordering window's multiplier and its persistence; `TailProbe` whether a probe is in flight and where
-it ends, whether its verdict is open and whether a round-trip sample was taken since; and `WindowUse` whether the window
-limited a send of the round and the most in flight in it. The parts an in-order segment and an in-order ACK touch sit
-together at the front of the block, the window's use, the blocks, the limiter's stamp and the delayed ACK's timer behind
-them. The folders: `connection/` the handle and its read view, with the control block and the connection's parts in
-`connection/detail/`; `stack/` the façade and the forward header, with the four procedure classes, the context, the
-connection table, the ISN generator and the segment writer in `stack/detail/`; `pool/detail/` the node pools; `config/`
-the configuration and counters; `congestion/` the policies; `table/` the flow table. A header whose names are all in
-`tcp::detail` sits in the `detail/` folder of the folder it belongs to and is included as `<detail/name.hpp>`.
+`TailProbe`, `ZeroWindowProbe`, `Keepalive`, `Timestamps`, `WindowUse`, `SackBlocks` and `AnswerLimiter`, and three
+wheel timers, one for the sends, one for the delayed ACK and one for the life cycle, armed for one use at a time:
+keepalive, the FIN-WAIT-2 timer of a released connection, or the wait in `TimeWait`. On the receive side, `ReceiveQueue`
+keeps RCV.NXT, the in-order chain, the unread count and whether the peer's FIN is in; `ReassemblyQueue` the chain above
+a gap and the number of a FIN that arrived above it; `SackBlocks` whether SACK is in use, the four blocks in the order
+they are reported and the pending duplicate; `ReceiveWindow` the budget, our scale and the edge already offered; and
+`AckPolicy` when the ACK of data goes, in order and above a gap: at once, at the `flush` or after the delay, with the
+count of answers above a gap; and `AnswerLimiter` the stamp of the last answer that went through the limiter.
+`Keepalive` keeps the stamp of the last ACK not below SND.UNA or in-order data held, that of the last probe and the
+count of probes unanswered. On the send side, `SendSequence` keeps SND.UNA, SND.NXT, the peer's window with its scale,
+the largest window it offered, and the sum of SND.UNA's advances since `Established`, which the bound on an old ACK
+reads; `RetransmissionQueue` the entries and the scoreboard on them, the two marks, reported and lost, with their totals
+and what the ACKs delivered; `LossRecovery` the recovery state, open, recovery or loss, `recover`, the duplicate count
+for a peer without SACK, the policy's state and the undo's record; `RateReduction` the rate reduction's counts, what the
+ACKs of an episode delivered and what it sent, the flight on entry and the window in recovery; `Rack` RACK's segment and
+round trip, the minimum round trip, whether reordering was seen and the reordering window's multiplier and its
+persistence; `TailProbe` whether a probe is in flight and where it ends, whether its verdict is open and whether a
+round-trip sample was taken since; and `WindowUse` whether the window limited a send of the round and the most in flight
+in it. The parts an in-order segment and an in-order ACK touch sit together at the front of the block, `Keepalive`
+beside the timestamps, which the same step writes, the window's use, the blocks, the limiter's stamp and the delayed
+ACK's timer behind them, and the third timer and the link of the list of waits at the cold end. The folders:
+`connection/` the handle and its read view, with the control block and the connection's parts in `connection/detail/`;
+`stack/` the façade and the forward header, with the four procedure classes, the context, the connection table, the ISN
+generator and the segment writer in `stack/detail/`; `pool/detail/` the node pools; `config/` the configuration and
+counters; `congestion/` the policies; `table/` the flow table. A header whose names are all in `tcp::detail` sits in the
+`detail/` folder of the folder it belongs to and is included as `<detail/name.hpp>`.
 
 **Zero-copy both ways.** A received segment's packet is held as it arrived and `unread()` points into it; `consume`
 advances through it and returns each packet to the pool once it is empty. A segment above a gap is held the same way, on
@@ -545,7 +596,8 @@ marked lost         by RACK, by the third duplicate ACK or a partial ACK without
                     resent from its packet once the device has let go (below), lowest sequence first
 the tail is silent  the last segment sent goes again as the tail probe, ahead of the RTO
 retries run out     TimedOut; or earlier, at the user timeout's deadline
-release / abort     every entry is dropped; a lent packet is freed when the device returns it
+release / abort     every entry is dropped; a lent packet is freed when the device returns it. A release
+                    after close() with nothing unread keeps them, and the stack resends them (below)
 ```
 
 A cumulative ACK frees every entry it covers from the head and stops at the first it does not, as Linux's
@@ -657,22 +709,23 @@ Linux's `TCP_TIMEOUT_FALLBACK` in `tcp_init_metrics` gives.
 
 **Recovery is bounded.** `retries` caps the timer-driven resends of the SYN and SYN-ACK, `data_retries` those of
 data and the FIN at an open window, 15 by default as Linux's `tcp_retries2`, and the expiries at a closed window that
-go unanswered, as the note on zero-window probes says. Running out ends an owned connection with `TimedOut`
-and frees a passive open nobody owns, silently. With the defaults a peer that falls silent after the handshake is
-given up after about fifteen minutes, the backoff from 200 ms reaching `rto_max`; a tail probe before the first
-expiry takes no retry and backs nothing off, so it adds only its own wait to that. The user timeout (RFC 5482,
-Linux's `TCP_USER_TIMEOUT`), off by default, is the bound an application sets instead: when the timer fires and
-the oldest unacknowledged segment was first sent at least `user_timeout` ago, the connection ends with `TimedOut`
-whatever the retry count, and the timer is never armed later than that first transmission plus the timeout, so
-the connection ends at the configured instant rather than at the next backoff (`tcp_clamp_rto_to_user_timeout`).
-Such an end counts `connections_timed_out` and `connections_user_timed_out`. The tail probe and the reordering timer
-never pass the RTO's moment, so the user timeout bounds them through it: an expiry of either at the user timeout's
-moment ends the connection there and sends nothing. The user timeout bounds the synchronized states and zero-window
-probing, not the handshake, which `retries` bounds; the runtime's `connect(peer, deadline)` gives a caller a shorter
-bound there. Linux's `TCP_USER_TIMEOUT` differs in three ways (`tcp_write_timeout`): it counts from the first
-retransmission (`retrans_stamp`), not the first transmission, so it ends a connection about one RTO later and only after
-a resend; with the timeout set it ignores `tcp_retries2`, where Aloe ends at whichever of `data_retries` and the timeout
-comes first; and since Linux 5.4 it bounds the handshake too, once the retry count has not ended it.
+go unanswered, as the note on zero-window probes says. Running out ends an owned connection with `TimedOut`, and
+frees in silence a passive open nobody owns yet and a connection released during its close, whose cap is the smaller of
+`released_retries` and `data_retries` (see the note on the released connection). With the defaults a peer that falls
+silent after the handshake is given up after about fifteen minutes, the backoff from 200 ms reaching `rto_max`; a tail
+probe before the first expiry takes no retry and backs nothing off, so it adds only its own wait to that. The user
+timeout (RFC 5482, Linux's `TCP_USER_TIMEOUT`), off by default, is the bound an application sets instead: when the timer
+fires and the oldest unacknowledged segment was first sent at least `user_timeout` ago, the connection ends with
+`TimedOut` whatever the retry count, and the timer is never armed later than that first transmission plus the timeout,
+so the connection ends at the configured instant rather than at the next backoff (`tcp_clamp_rto_to_user_timeout`). Such
+an end counts `connections_timed_out` and `connections_user_timed_out`. The tail probe and the reordering timer never
+pass the RTO's moment, so the user timeout bounds them through it: an expiry of either at the user timeout's moment ends
+the connection there and sends nothing. The user timeout bounds the synchronized states and zero-window probing, not the
+handshake, which `retries` bounds; the runtime's `connect(peer, deadline)` gives a caller a shorter bound there. Linux's
+`TCP_USER_TIMEOUT` differs in three ways (`tcp_write_timeout`): it counts from the first retransmission
+(`retrans_stamp`), not the first transmission, so it ends a connection about one RTO later and only after a resend; with
+the timeout set it ignores `tcp_retries2`, where Aloe ends at whichever of `data_retries` and the timeout comes first;
+and since Linux 5.4 it bounds the handshake too, once the retry count has not ended it.
 
 **A next hop that never answers.** A SYN, SYN-ACK or FIN that finds no next hop on its first send, with nothing
 else queued, keeps its entry with the packet unsent, and the timer polls every `unresolved_retry` (10 ms by
@@ -723,7 +776,10 @@ passed, two flows that differ in any field start at unrelated numbers, and an ob
 either number of a connection from any number of others it opens or watches. Nothing reads the key back: no accessor,
 no counter and no log line, and a stack cannot be given one; `force_next_isn` replaces the next sequence number alone,
 for tests. The clock term is the stack's stamp, since the brick reads no clock, and the cost is twelve bytes hashed
-once per open. The key is per stack, so per shard: a flow lands on one shard while the card's steering stays as it is.
+once per open. One connection takes another number: the one a SYN opens on a four-tuple in `TimeWait` starts at the old
+connection's SND.NXT + 65535 + 2 (see the note on TIME_WAIT), while its timestamp offset is still the flow's, so its
+timestamps go on from the old connection's. The key is per stack, so per shard: a flow lands on one shard while the
+card's steering stays as it is.
 
 **The first checks of a segment, in Linux's order.** A segment on a synchronized connection meets its checks in the
 order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 5961's, and each may end it.
@@ -785,11 +841,12 @@ for the peer's SYN again in `SynReceived`. The ACK for a refused segment with pa
 data past the edge, data with no slot or no node, a FIN sent again because our ACK of it was lost. Nor do an ordinary
 ACK, a window update or any RST, each of which answers one segment and is no larger than it. The stamp is shared, as
 Linux's is, so a challenge holds back the answer to an empty segment out of the window and the other way round; a
-slot's next connection starts with none, and a setting of zero sends every answer. An answer the device refuses waits
-for the flush, as any immediate ACK does, and the stamp stands. Two things follow. A Linux peer's zero-window probes
-and keepalives are empty segments at RCV.NXT - 1, so they are answered at most twice a second, as Linux answers its
-own. And Aloe's own probes back off from one RTO, so against an Aloe peer with the defaults the second probe, 400 ms
-after the first, goes unanswered and every later one is answered: the count of unanswered probes never passes one.
+slot's next connection starts with none, and so does a wait in `TimeWait`, and a setting of zero sends every answer. An
+answer the device refuses waits for the flush, as any immediate ACK does, and the stamp stands. Two things follow. A
+Linux peer's zero-window probes and keepalives are empty segments at RCV.NXT - 1, so they are answered at most twice a
+second, as Linux answers its own. And Aloe's own probes back off from one RTO, so against an Aloe peer with the defaults
+the second probe, 400 ms after the first, goes unanswered and every later one is answered: the count of unanswered
+probes never passes one.
 
 **Zero-window probes, with or without data.** When an acceptable ACK leaves the peer's window at zero with
 nothing in flight, in `Established` or `CloseWait`, the connection probes: the first probe after one RTO, then at
@@ -823,6 +880,41 @@ not cover, at a zero window or behind data that fills it, waits in the queue uns
 probes go on, in `FinWait1` or `LastAck` too, and the ACK that opens the window, or frees the data in front,
 sends the FIN at once and starts its RTO. The congestion window does not gate a FIN, as it does not in Linux. The
 peer's ACKs meanwhile are no duplicates, since nothing is in flight to be a duplicate of.
+
+**Keepalive, per stack and off by default.** RFC 1122 4.2.3.6, as Linux's `tcp_keepalive_timer` does it.
+`keepalive_idle` is the switch: zero, the default, is off, and a positive value is the silence before the first probe,
+with `keepalive_interval`, 75 s, between probes and `keepalive_probes`, 9, unanswered before the end. It runs on a
+connection its owner holds, from `Established` until `TimeWait`, `Closed` or `release()`; while our FIN is
+unacknowledged the retransmission queue is never empty, so in effect it probes in `Established`, `CloseWait` and an
+owned `FinWait2`, the last being what ends a half-closed connection whose peer vanished. The connection keeps one
+stamp for Linux's two: an ACK that passed the ACK's checks and is not below SND.UNA moves it, where `tcp_ack` writes
+`rcv_tstamp`, and in-order data held moves it, where `tcp_event_data_recv` writes `lrcvtime`. An old ACK inside the
+bound moves neither, as Linux's `tcp_ack` jumps to `old_ack` before its write, so a replayed old ACK keeps no dead
+connection open. A store on the receive path, made whether keepalive is on or off, and no timer touched. The third
+timer is armed at `Established` for `keepalive_idle` and after that only by its own expiry, which, in Linux's order:
+
+1. arms a full idle period again while the retransmission queue holds anything, sent or waiting to leave, a FIN held
+   behind the peer's closed window included: the retransmission timer or the zero-window probes are at work, and they
+   end such a connection;
+2. arms for the rest when less than `keepalive_idle` has passed since the stamp;
+3. counts no probe unanswered when the stamp is not older than the last probe;
+4. gives the connection up when `keepalive_probes` probes went unanswered or, with `user_timeout` set, in their place,
+   when the silence has reached the timeout and a probe went: abort's RST, `TimedOut`, counted in
+   `connections_timed_out` and `connections_keepalive_timed_out`;
+5. otherwise sends a probe, the zero-window probe's segment, an empty ACK at `acknowledged() - 1`, counted in
+   `keepalive_probes_sent`, and arms for `keepalive_interval`.
+
+A probe that finds no next hop, over a learning IP brick whose entry for it expired and whose ARP request goes
+unanswered, counts as unanswered as one that left does, and the timer is armed for `keepalive_interval`; it is not
+counted in `keepalive_probes_sent`, since it did not leave. Linux counts it too, handing it to the unresolved
+neighbour's queue (`tcp_write_wakeup` returning 0), so a next hop that stopped answering ARP ends the connection after
+`keepalive_probes`. A probe the pool or the device refused is not counted as unanswered and goes again after the smaller
+of 500 ms, Linux's `TCP_RESOURCE_PROBE_INTERVAL`, and `keepalive_interval`. So while every probe is refused by the pool
+or the device, keepalive does not end the connection. Linux clears its count at every ACK it accepts; the stamps
+compared at the next expiry give the same count at the only moment it is read. A connection at the peer's closed window
+with nothing queued is probed for the window already, and the two do not interfere: the answers to those probes move
+the stamp, and a peer that answers none is given up by the zero-window rule or by keepalive's, whichever runs out
+first.
 
 **Loss recovery.** The sender learns of a loss from what the peer reports and from time, as Linux does by default. On a
 connection that uses SACK it reads the peer's blocks into a scoreboard on the retransmission queue and marks a segment
@@ -1069,6 +1161,15 @@ the limiter is read only by the answers to a segment that failed a check. Measur
 64-byte tick at level 0, cross-core, is 490 ns at p50 on both sides and 720 against 740 ns at p99, the `tcp` leg 220
 against 230 ns at p99. A first rerun's headline runs had given 770 against 720 ns at p99, which neither its breakdown
 runs nor a second rerun reproduced. The benchmark page records both.
+
+The life cycle adds three things to that path. Every segment that passes the ACK step, an in-order data segment and an
+in-order ACK alike, pays two: one store of keepalive's stamp, into the part beside the timestamps that step already
+writes, made whether keepalive is on or off, and one comparison of `owned` after the step, which is false at once for a
+connection an application holds. Each `Readable` and `Acked` pays the third, one comparison of `owned` in the function
+that raises every event. The dispatch by state tests two states before the synchronized path, `SynSent` and
+`TimeWait`, and none for `Closed`, since a `Closed` connection is not in the flow table; no wheel timer is armed or
+cancelled for keepalive but at `Established` and at its own expiry. A send adds nothing: the `Transmitter` reads `owned`
+only on its timer paths. The benchmark's rerun for these is owed, as its page says.
 
 **A silent peer holds what the caps allow.** A peer that never acknowledges keeps a connection's entries, and
 their packets, until `data_retries` or the user timeout ends the connection. `send_segments` bounds what one
@@ -1321,8 +1422,29 @@ a `close`, `abort`, received RST or time-out in between leaves the span writable
 packet, returns false, counts `commits_refused` and raises no retry hint, since the events already say why. A commit the
 windows no longer cover is refused the same way but with a retry hint: prepare again for what `writable()` allows. After
 `Closed`, `Reset`, `TimedOut` or `Unresolved` the retransmission queue is gone, the segments held above a gap go back to
-the pool, and the in-order held segments stay readable until `release`, the owner's last call, which aborts a connection
-that is still open and frees the slot.
+the pool, and the in-order held segments stay readable until `release`, the owner's last call. The connection leaves the
+flow table when it becomes `Closed`, by whatever path, so a segment for its four-tuple is one for no connection, reset
+as such and counted in `dropped_no_connection`, and a SYN to a listener opens a new connection in a slot of its own
+while the owner still holds this one: `table_size()` falls when the connection becomes `Closed`, and `slots_in_use()`
+when its slot is freed.
+
+What `release` does depends on where the close stands. Unread is what `unread()` holds; what is held above a gap and the
+peer's FIN do not count, as in Linux.
+
+| State at `release()`                         | Unread bytes | What happens                                                                            |
+|----------------------------------------------|--------------|-----------------------------------------------------------------------------------------|
+| `Closed`                                     | any          | The slot is freed.                                                                      |
+| `TimeWait`                                   | any          | The stack takes the connection; the wait runs on and frees the slot at its end. No RST. |
+| `FinWait1`, `FinWait2`, `Closing`, `LastAck` | none         | The stack takes the connection and finishes the close (the next notes). No RST.         |
+| `FinWait1`, `FinWait2`, `Closing`, `LastAck` | some         | A RST, as `abort` sends it, counted in `release_resets_unread`, and the slot is freed.  |
+| `Established`, `CloseWait`                   | any          | A RST, as `abort` sends it, and the slot is freed.                                      |
+| `SynSent`                                    | any          | The slot is freed, with no RST, as `abort` sends none there.                            |
+
+So a program calls `close()` when it has nothing more to send, reads what it wants, and calls `release()` when it wants
+nothing more. One that releases with bytes still unread while its close is under way, or on a connection still open
+with no `close()`, resets the connection, which is the truth: something was thrown away (RFC 1122 4.2.2.13, RFC 2525
+2.17; Linux's `__tcp_close`). Whichever row applies, the handle is invalid after `release()`, and no event for the
+connection is raised or delivered again.
 
 **The table hashes on its own; placement chooses ports.** The flow table mixes a base hash into its own
 bucket hash. When the card hashes IPv4 TCP tuples the base hash is the card's RSS hash, so a received segment
@@ -1332,17 +1454,105 @@ range and takes the first free port whose replies the card's hash steers back to
 hashes addresses only, or steering is off, the port cannot change the queue: `connect` succeeds on the queue
 the addresses select (queue 0 with steering off) and returns `Unplaceable` on every other, rather than open a
 connection whose replies go elsewhere. With steering off that is every queue but 0, even with a free port:
-every reply lands on queue 0.
+every reply lands on queue 0. A port whose flow is in the table, a connection's in `TimeWait` among them, is skipped,
+and with every port of the range in use or waiting `connect` answers `NoPort`.
 
 **The terminal ACK goes before `Closed`.** When the last segment of a close needs an ACK from us, the ACK is
-queued before `Closed` is raised. If IP refuses it, the connection keeps its state, `flush` retries the ACK,
-and `Closed` follows the first ACK that leaves, whether `flush` sent it or a duplicate prompted it. A duplicate
-FIN is acknowledged again without advancing the receive sequence twice; data after the peer's FIN is dropped,
-counted as `dropped_unexpected` and acknowledged.
+queued before the close completes. If IP refuses it, the connection keeps its state, `flush` retries the ACK,
+and the close completes with the first ACK that leaves, whether `flush` sent it or a duplicate prompted it: in `LastAck`
+the connection becomes `Closed`, and in `FinWait2` and `Closing`, where this side closed first, it enters `TimeWait`.
+An owned connection raises `Closed` either way, once, and `connections_closed` counts the close. A duplicate FIN is
+acknowledged again without advancing the receive sequence twice; data after the peer's FIN is dropped, counted as
+`dropped_unexpected` and acknowledged.
+
+**A released connection finishes its close.** A connection `release()` handed to the stack during its close is the same
+block in the same slot, `owned()` false again, and it goes on as a full connection: its FIN and whatever data is
+unacknowledged are resent by RACK, the tail probe and the RTO, a FIN that waits behind the peer's window leaves when the
+window opens, zero-window probes go, and every segment meets the first checks of a synchronized connection, RFC 5961's
+among them. At the release its pending events are cleared and it leaves the event list, an open preparation is
+dropped, what it holds above a gap goes back to the pool with its SACK blocks, nothing being unread in order, and
+keepalive stops; `connections_released` counts it. After it the connection raises no event and holds no packet of the
+receive pool. Its handle is invalid by contract, so a test or a monitor reads it through `Stack::connection(index)`, and
+`slots_in_use()` counts its slot. It ends in one of five ways, each counted, each freeing the slot:
+
+1. *The close completes*, counted in `connections_closed`. In `LastAck` the ACK of our FIN frees the slot; in `FinWait2`
+   the peer's FIN, and in `Closing` the ACK of our FIN, start TIME_WAIT, whose end frees it.
+2. *Data arrives before the peer's FIN*, in `FinWait1` or `FinWait2`: a segment past the ACK step that carries payload,
+   or a FIN above RCV.NXT, is answered with `<SEQ=SEG.ACK><CTL=RST>`, RFC 793's reset built from the segment, and
+   counted in `released_reset_on_data` (RFC 1122 4.2.2.13; Linux's `TCPAbortOnData`). The state is the one the ACK step
+   left, so the segment that acknowledges our FIN and brings data resets too. A pure ACK and the FIN at RCV.NXT are not
+   data, and once the peer's FIN has arrived, data past it is dropped and acknowledged as on an owned connection.
+3. *The peer's FIN never comes.* In `FinWait2` the FIN-WAIT-2 timer runs from the later of the release and the ACK of
+   our FIN, for `max(fin_wait2_timeout, 3.5 RTO)`, 60 seconds by default, Linux's `tcp_fin_time`. Nothing the peer
+   sends but its FIN changes it, and the FIN ends it; a connection released after that FIN arrived, whose ACK of it the
+   device still refuses, arms none and waits for the flush that sends the ACK. The expiry frees the slot and sends
+   nothing, counted in `released_fin_wait2_timeouts`; a FIN that comes later finds no connection and is reset.
+4. *The peer stops answering.* The expiries of the retransmission and probe timers are capped by the smaller of
+   `released_retries`, 8, and `data_retries`, 15, and held against `retransmit_count`, the expiries since the last ACK
+   of new data. At the peer's closed window every expiry counts towards the cap, answered or not, where an owned
+   connection the peer still answers is kept, as Linux keeps no orphan there (`tcp_retransmit_timer`). The user timeout
+   applies as it does to an owned connection, and so do the ARP polls of a FIN whose next hop never answers,
+   `unresolved_polls` of them. The slot is freed and nothing is sent, counted in `released_timed_out`.
+5. *The peer resets it*, at one of the exact positions, counted in `released_reset`.
+
+How long it can last is Linux's bound. A peer that falls silent frees the slot within a time the configuration fixes:
+the cap, the FIN-WAIT-2 timer or `time_wait`. A peer that keeps acknowledging new data clears the count of expiries
+each time, as for an owned connection, but nothing is queued after the release, so it can stretch the close only for as
+long as at most `send_segments` segments and the FIN take. A peer at a closed window stretches nothing, since every
+expiry counts. In `TimeWait` the wait is restarted by the segments the next note lists, without limit, as in Linux,
+whose rule there reads neither the sequence nor the acknowledgement number: what bounds that is the take at a full
+table. One wait has no bound but the flush: the ACK the close completes on, in `FinWait2` after the peer's FIN and in
+`Closing` and `LastAck` after the ACK of ours, waits for `flush` while IP or the device refuses it, as the note on the
+terminal ACK says, with no timer armed and off the list of waits, so a full table cannot take the slot either.
+
+**TIME_WAIT for the side that closes first.** A connection enters `TimeWait` when the close this side began is
+complete: in `FinWait2` when the peer's FIN arrived in order, and in `Closing` when our FIN is acknowledged; a FIN that
+also acknowledges ours in `FinWait1` passes through `FinWait2` on the same segment. `LastAck` does not enter it: the
+side that closed second ends at `Closed`, as RFC 9293 has it. The moment is the one the note on the terminal ACK gives,
+once the ACK of the peer's FIN has left. `time_waits` counts the entry, an owned connection raises `Closed`, once, and
+the third timer is armed for `time_wait`, 60 seconds by default, Linux's `TCP_TIMEWAIT_LEN`. The protocol is over as at
+`Closed`: the send timer and the delayed ACK's are unarmed, the retransmission queue is empty, nothing is held above a
+gap, and the in-order packets stay readable until `release()`. The wait keeps what the block holds, the four-tuple and
+its entry in the flow table, SND.NXT, RCV.NXT, the edge last offered and the timestamps; the limiter starts with no
+stamp, as Linux's `tcp_time_wait` starts its timewait sock, so the wait's first limited answer always goes. The wait is
+a state of the connection's own slot, and its owner sees it through `state()`.
+
+A segment in `TimeWait` meets none of the first checks of a synchronized connection. It is taken step by step as
+Linux's `tcp_timewait_state_process` takes it:
+
+0. PAWS, when the connection uses timestamps, a RST held to it too unless TS.Recent was set at least 60 seconds ago; the
+   verdict is remembered, not acted on yet.
+1. A segment that passed PAWS, exactly at RCV.NXT, empty or a RST: a RST ends the wait, counted in `time_wait_reset`;
+   anything else restarts the wait, moves TS.Recent and draws no answer.
+2. A SYN with neither RST nor ACK that passed PAWS, whose sequence number is above RCV.NXT or, on a connection that uses
+   timestamps, whose value is strictly newer than TS.Recent, to a port with a listener (RFC 6191): the wait ends,
+   counted in `time_wait_reopened`, and the SYN is taken as any SYN to that listener is, except that the new
+   connection's initial sequence number is the old SND.NXT + 65535 + 2, or one when that is zero, above every number
+   the old connection used. Should the open then refuse the SYN, for want of a route, a node or a slot, or for the
+   peer's MSS, the wait is over all the same.
+3. Any other RST is dropped in silence.
+4. Everything else, a FIN that comes again, data, an ACK out of place, a SYN that is not newer or found no listener,
+   restarts the wait when it carries an ACK or failed PAWS, and is answered with `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>`,
+   the edge restated and the timestamps as any pure ACK states them: at once when it occupies sequence space, so a FIN
+   that comes again is acknowledged every time, and through the limiter when it occupies none or carries a SYN.
+
+The acknowledgement number is never read and no challenge ACK is sent; every segment but the SYN that step 2 takes
+counts in `dropped_time_wait`. The wait ends by its timer, by step 1's RST or by step 2's SYN: a released connection's
+slot is freed, and an owned connection becomes `Closed` and leaves the flow table with no second event, its slot and
+its unread bytes the owner's until `release()`. In `TimeWait` `close()` and `abort()` do nothing, and `release()` hands
+the wait to the stack with no RST, whatever is unread. A wait holds its slot: when `connect` or a passive open finds no
+free slot, it takes the slot of the released wait that has been the stack's longest, whose wait ends, counted in
+`time_wait_taken`. The released waits are listed in the order they were handed to the stack in `TimeWait`, not by the
+time each has spent there: a connection released during its close joins the list when it enters the wait, one released
+in the wait at its release, and a restart does not move it, so one that entered the wait first and was released later
+stands behind one that entered later and was released earlier. A connection the application still owns is never taken,
+and with no released wait the open fails, `connect` with `TableFull` and a SYN to a listener dropped as
+`dropped_table_full`; `released_in_time_wait()` counts the waits a full table can take.
 
 **Hot paths are bounded.** Every operation after construction is `noexcept` and allocates nothing but packets
 from IP's pool and nodes from the stack's two fixed pools. Events go through one function; the event, ACK, retry
-and deferred-resend lists are intrusive in the connection, so raising, queueing and draining are constant time.
+and deferred-resend lists and the list of waits are intrusive in the connection, so raising, queueing and draining are
+constant time.
 
 **Compared with others.** Linux copies between socket buffers and user memory at both ends, and runs the stack in
 the kernel behind system calls; its retransmit queue keeps each sent buffer and transmits a clone of it.
@@ -1367,16 +1577,21 @@ it has and the one it had, and of the two targets. Not built and not planned: re
 window is what the configuration says from the handshake on; and Linux's timer for compressing the ACKs of out-of-order
 arrivals and its adaptive delayed ACK, since the `flush` of the tick does the first job and the delay is one fixed
 duration. Not built yet: copying small held segments into fewer packets, as Linux's `tcp_collapse` does under memory
-pressure, which waits on the question of the window at the cap above, issue #39. There is no TIME_WAIT: the slot is the
-owner's until `release`; it comes with the next part of step 6, the life cycle, beside keepalive and the FIN-WAIT-2
-timer. An empty segment between the last ACK sent and RCV.NXT, an ACK the network delivered after the data that followed
-it, is refused as out of the window and its answer limited, where Linux accepts it by testing against `rcv_wup`. The
-brick makes no deployment or latency claim yet: the [tick-to-trade benchmark](../benchmarks/tick-to-trade.md) has a
-recorded baseline; its reruns for loss recovery with SACK found the 64-byte tick 40 ns slower at p50 than before it,
-after the cleanup of the tick path too, as the note on what an in-order ACK and a send cost says, and winning that back
-is work of its own; its reruns for the first checks found the p50 unchanged, and the p99 too in the second, where the
-first's 50 ns at p99 in its headline runs did not recur; its reruns with reliable send and with the receive side alone
-are owed, as its page says.
+pressure, which waits on the question of the window at the cap above, issue #39. The life cycle leaves out, on purpose:
+a table of its own for TIME_WAIT, as Linux's `inet_timewait_sock`, since the wait lives in the connection's slot and a
+client holds few connections, so a server whose closes fill the table is after phase 2; reusing a four-tuple in
+`TimeWait` for `connect`, Linux's `tcp_tw_reuse`, which Linux allows on loopback alone by default; a FIN-WAIT-2 timer
+for a connection its owner still holds, which Linux does not have either, keepalive being what ends one whose peer
+vanished; a switch of keepalive per connection; `SO_LINGER` and Linux's `linger2`; a limit on released connections,
+Linux's `tcp_max_orphans`, since the table bounds them and each ends by a timer; and a cap on the restarts of a wait. An
+empty segment between the last ACK sent and RCV.NXT, an ACK the network delivered after the data that followed it, is
+refused as out of the window and its answer limited, where Linux accepts it by testing against `rcv_wup`. The brick
+makes no deployment or latency claim yet: the [tick-to-trade benchmark](../benchmarks/tick-to-trade.md) has a recorded
+baseline; its reruns for loss recovery with SACK found the 64-byte tick 40 ns slower at p50 than before it, after the
+cleanup of the tick path too, as the note on what an in-order ACK and a send cost says, and winning that back is work of
+its own; its reruns for the first checks found the p50 unchanged, and the p99 too in the second, where the first's 50 ns
+at p99 in its headline runs did not recur; its reruns with reliable send, with the receive side alone and with the life
+cycle are owed, as its page says.
 
 **What hardening is left.** The brick is hardened against a peer off the path: its initial sequence numbers and
 timestamp offsets cannot be predicted, a RST resets only at an exact position, a SYN never ends a synchronized
@@ -1390,10 +1605,10 @@ brick trusts of ARP is the [net page](net.md)'s.
 
 ## Where the brick departs from the RFCs and from Linux
 
-The RFCs are the specification, and where they leave a choice Aloe does what Linux does. Loss recovery and the first
-checks of a segment depart from that in the places below; the other parts' departures are in their design notes above
-(the handshake's window and RTO in the note on the retransmission timer, the user timeout's count, PAWS, zero-window
-probing, the answers above a gap), and ARP's are on the [net page](net.md).
+The RFCs are the specification, and where they leave a choice Aloe does what Linux does. Loss recovery, the first checks
+of a segment and the life cycle depart from that in the places below; the other parts' departures are in their design
+notes above (the handshake's window and RTO in the note on the retransmission timer, the user timeout's count, PAWS,
+zero-window probing, the answers above a gap), and ARP's are on the [net page](net.md).
 
 Departures decided against an RFC's text, each with who decided it (where Aloe follows Linux against the letter of an
 RFC is a group of its own below):
@@ -1427,6 +1642,13 @@ RFC is a group of its own below):
 - **`recover` starts one below the initial sequence number** (RFC 6582 3.2), a choice made while building the brick.
   RFC 6582 starts it at the initial sequence number itself, and under its own test, `ack - 1 > recover`, the loss of a
   connection's first data segment would then never be admitted to recovery; one below admits it, as Linux admits it.
+- **Keepalive is switched per stack, not per connection** (RFC 1122 4.2.3.6: "the application MUST be able to turn
+  them on or off for each TCP connection"), by the author's decision: `keepalive_idle` applies to every connection of
+  the stack, where Linux switches it per socket (`SO_KEEPALIVE`). A call on `Connection` that turned it on or off for
+  one connection would be a small addition.
+- **`keepalive_idle` has no default of two hours** (RFC 1122 4.2.3.6, Linux's `TCP_KEEPALIVE_TIME`), a choice made when
+  the life cycle was built: the field is the switch, zero is off, and a deployment that turns keepalive on names its
+  idle time.
 
 Where an RFC leaves the choice and Aloe does not do what Linux does:
 
@@ -1494,6 +1716,39 @@ Where an RFC leaves the choice and Aloe does not do what Linux does:
 - **The key of the initial sequence numbers is drawn once per stack**, so once per shard and process, a choice made
   when the brick was hardened; Linux draws its `net_secret` once per boot. A flow keeps one shard, and so one key, while
   the card's steering stays as it is.
+- **`TimeWait` is a state of the connection's own slot**, by the author's decision, which its owner reads through
+  `state()`; Linux's socket reads CLOSE at once and a separate timewait sock keeps the four-tuple (`tcp_time_wait`).
+- **`release()` without `close()` resets**, by the author's decision: Linux's `close(2)` on an established socket with
+  nothing unread sends a FIN. Aloe's two calls, `close()` then `release()`, are that, and `release()` alone on an
+  established connection aborts it, with `abort()`'s RST, and frees the slot at once.
+- **At a full table the released wait that has been the stack's longest gives way**, by the author's decision; Linux
+  instead skips TIME_WAIT altogether for a closing connection once `tcp_max_tw_buckets` are in use (`inet_twsk_alloc`).
+- **A released connection in `FinWait2` keeps the first checks of a synchronized connection**, a choice made when the
+  life cycle was built: Linux's timewait sock of substate FIN_WAIT2 ends on any RST inside the window and answers a SYN
+  with a RST (`tcp_timewait_state_process`); here a RST resets only at an exact position and a SYN is challenged, as on
+  every other connection.
+- **A released connection's cap is a count of expiries**, `released_retries`, a choice made when the life cycle was
+  built; Linux compares the time since the first transmission with a model of `tcp_orphan_retries` retries, 102.2
+  seconds from a 200 ms RTO, and gives up at once when the RTO has reached its maximum (`retransmits_timed_out`).
+- **A released connection drops what it held above a gap, and its SACK blocks**; Linux's orphan keeps its out-of-order
+  queue, since `__tcp_close` frees only `sk_receive_queue`. No SACK block is reported after the release, and a RST at
+  the end of what was held is challenged like any other inside the window.
+- **A released connection's close completes only once its last ACK has left**, a choice made when the life cycle was
+  built, as an owned connection's does: while IP or the device refuses that ACK, the flush retries it with no timer,
+  and the connection holds its slot, off the list of waits. Linux sends it once, whatever becomes of it, and moves on:
+  an orphan becomes a timewait sock, which answers the FIN the peer sends again.
+- **The FIN-WAIT-2 wait is one timer of `max(fin_wait2_timeout, 3.5 RTO)`**; Linux, with `tcp_fin_timeout` above 60
+  seconds, splits it between its keepalive timer and a timewait sock (`tcp_keepalive_timer`). At 60 seconds and below
+  the two agree.
+- **A SYN in `TimeWait` that would open a connection but finds no listener is answered through the limiter**, as the
+  wait answers every SYN; Linux's `tcp_v4_rcv` answers each one through `tcp_v4_timewait_ack`, since the `TCP_TW_SYN`
+  case returns before the limit is read.
+- **A keepalive probe the pool could not supply is not counted as unanswered** and goes again after the smaller of
+  500 ms and `keepalive_interval`, as one the device refused does; Linux does that for the device's refusal only, after
+  500 ms, its interval being whole seconds, and counts a probe it could not allocate as sent (`tcp_write_wakeup`
+  returning -1). So while every probe is refused by the pool or the device, keepalive does not end the connection. A
+  probe that finds no next hop counts as unanswered, as in Linux, which hands it to the unresolved neighbour's queue.
+  And **the count of unanswered probes stops at 255**, where Linux's `icsk_probes_out` wraps.
 
 Where an RFC is definite and Linux differs, Aloe follows the RFC:
 
@@ -1554,6 +1809,28 @@ Where Aloe follows Linux against the letter of RFC 5961 and RFC 9293, each a cho
   window and accepts nothing that occupies sequence space at a zero window): a FIN may stand one past the edge, and a
   bare FIN at RCV.NXT is taken at a zero window, for stacks that resend one forever there (`tcp_sequence`,
   `tcp_data_queue`).
+
+Where Aloe follows Linux against the letter of an RFC in `TimeWait`, each a choice made when the life cycle was built,
+`TimeWait`'s segment rules being Linux's `tcp_timewait_state_process` as it stands:
+
+- **TIME_WAIT lasts 60 seconds** by default, `time_wait` (RFC 9293 3.6, MUST-13: 2 MSL, four minutes); Linux's
+  `TCP_TIMEWAIT_LEN`, a constant.
+- **A RST exactly at RCV.NXT ends the wait** (RFC 1337 recommends ignoring every RST in TIME-WAIT); Linux's
+  `tcp_rfc1337` is off by default.
+- **A RST anywhere else in the window is dropped in silence, and no acknowledgement number is read** (RFC 9293
+  3.10.7.4 applies RFC 5961's challenge in TIME-WAIT too); Linux checks a RST's position, as here, but sends no
+  challenge and reads no acknowledgement number.
+- **A RST is held to PAWS unless TS.Recent was set at least 60 seconds ago** (RFC 7323 5.2: a RST "MUST NOT be
+  subjected to the PAWS check"), as Linux's `tcp_paws_reject` holds it, so an old RST cannot end the wait.
+- **A SYN that is not newer is answered with an ACK** (RFC 6191 drops it in silence), as Linux answers it; and **on a
+  connection that did not use timestamps the sequence number alone decides**, where RFC 6191 honours any SYN whose new
+  connection would use them.
+- **The wait is restarted by more than a FIN that comes again** (RFC 9293 restarts it for that alone): by an empty
+  segment at RCV.NXT, and by any other segment that carries an ACK or fails PAWS, as Linux restarts it.
+- **The new connection's initial sequence number is the old SND.NXT + 65535 + 2**, not the generator's (RFC 1122
+  4.2.2.13 asks only that it be larger than any the old connection used), Linux's `tw_snd_nxt + 65535 + 2`.
+- **A SYN taken in the wait does not return the connection to TIME-WAIT should it prove an old duplicate** (RFC 1122
+  4.2.2.13, rule 2); Linux does not either, and says so in its source.
 
 And where the RFCs say nothing, one rule of Linux's: **a round-trip sample from a timestamp echo of zero ticks counts
 as one tick, 1 ms** (`tcp_rtt_tsopt_us`). The clock cannot tell a round trip under a millisecond from none, and a zero

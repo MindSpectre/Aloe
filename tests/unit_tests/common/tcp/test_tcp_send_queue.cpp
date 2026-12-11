@@ -142,7 +142,8 @@ TEST_P(TcpSendQueue, ReleaseWithEntriesLentLeaksNothing) {
     advance(1ms);
     process_pending();
     EXPECT_EQ(port.loans_outstanding(0), 0U);
-    EXPECT_EQ(tcp_->table_size(), 0U);
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
 }
 
 TEST_P(TcpSendQueue, AHandshakeSegmentIsAnEntryResentFromItsPacket) {

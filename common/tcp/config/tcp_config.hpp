@@ -16,7 +16,7 @@ namespace aloe::tcp {
         friend constexpr bool operator==(const Endpoint&, const Endpoint&) noexcept = default;
     };
 
-    /// The RFC 793 states minimal TCP has; no TIME_WAIT until phase 2.
+    /// A connection's RFC 9293 states; LISTEN is a port's (`Stack::listen`), not a connection's.
     enum class State : std::uint8_t {
         Closed,
         SynSent,
@@ -27,6 +27,7 @@ namespace aloe::tcp {
         CloseWait,
         Closing,
         LastAck,
+        TimeWait,  ///< After a close this side began, for `TcpConfig::time_wait`; appended, so no value moves.
     };
 
     /// Where a connection's loss recovery stands (`Connection::recovery_state`).
@@ -63,19 +64,39 @@ namespace aloe::tcp {
         std::size_t receive_segments = 512;
         std::uint32_t receive_window =
             0;  ///< The byte window when set, capped at what the slots hold; zero is half of what they hold.
-        std::size_t receive_pool      = 2048;  ///< Shared retained-packet nodes per shard.
+        std::size_t receive_pool          = 2048;  ///< Shared retained-packet nodes per shard.
         /// Hard cap on queued data segments per connection: the send cap. The FIN may take one entry beyond it.
-        std::size_t send_segments     = 32;
-        std::size_t send_pool         = 2048;   ///< Shared retransmission-queue nodes per shard.
-        std::uint16_t ephemeral_first = 32768;  ///< `connect`'s local ports, inclusive.
-        std::uint16_t ephemeral_last  = 60999;
-        core::Duration rto_initial    = std::chrono::seconds{1};  ///< The RTO before the first round-trip sample.
-        core::Duration rto_min        = std::chrono::milliseconds{200};  ///< Linux's TCP_RTO_MIN.
-        core::Duration rto_max        = std::chrono::seconds{120};       ///< Linux's TCP_RTO_MAX.
-        std::uint8_t retries          = 5;  ///< SYN and SYN-ACK retransmits before TimedOut.
+        std::size_t send_segments         = 32;
+        std::size_t send_pool             = 2048;   ///< Shared retransmission-queue nodes per shard.
+        std::uint16_t ephemeral_first     = 32768;  ///< `connect`'s local ports, inclusive.
+        std::uint16_t ephemeral_last      = 60999;
+        core::Duration rto_initial        = std::chrono::seconds{1};  ///< The RTO before the first round-trip sample.
+        core::Duration rto_min            = std::chrono::milliseconds{200};  ///< Linux's TCP_RTO_MIN.
+        core::Duration rto_max            = std::chrono::seconds{120};       ///< Linux's TCP_RTO_MAX.
+        std::uint8_t retries              = 5;  ///< SYN and SYN-ACK retransmits before TimedOut.
         /// Data and FIN retransmits since the last ACK of new data, or unanswered zero-window probes and resends into
         /// the peer's closed window since the last acceptable ACK, before TimedOut.
-        std::uint8_t data_retries     = 15;
+        std::uint8_t data_retries         = 15;
+        /// Expiries of the retransmission timer or the probe timer before a released connection is given up; the
+        /// smaller of it and `data_retries` applies. Linux's tcp_orphan_retries, as a count.
+        std::uint8_t released_retries     = 8;
+        /// The least a released connection waits in FinWait2 for the peer's FIN; the wait is the larger of it and 3.5
+        /// times the RTO. Linux's tcp_fin_timeout.
+        core::Duration fin_wait2_timeout  = std::chrono::seconds{60};
+        /// How long a connection stays in TimeWait after a close this side began. Linux's TCP_TIMEWAIT_LEN; RFC 9293
+        /// says 2 MSL, four minutes.
+        core::Duration time_wait          = std::chrono::seconds{60};
+        /// Keepalive (RFC 1122 4.2.3.6, as Linux's `tcp_keepalive_timer` does it): the silence, since the last ACK not
+        /// below SND.UNA that passed the ACK's checks or in-order data held, before the first probe; zero, the default,
+        /// is off. Where this departs from RFC 1122 4.2.3.6: keepalive is switched for every connection of the stack,
+        /// by the author's decision, where the application "MUST be able to turn them on or off for each TCP
+        /// connection"; and it has no default of two hours, Linux's TCP_KEEPALIVE_TIME, a choice made when the life
+        /// cycle was built: this field is the switch, and a deployment that turns keepalive on names its idle time.
+        core::Duration keepalive_idle     = core::Duration::zero();
+        core::Duration keepalive_interval = std::chrono::seconds{75};  ///< Between probes. Linux's TCP_KEEPALIVE_INTVL.
+        /// Unanswered probes before the connection ends with a RST and TimedOut; with `user_timeout` set, that decides
+        /// instead, as in Linux. Linux's TCP_KEEPALIVE_PROBES.
+        std::uint8_t keepalive_probes     = 9;
         core::Duration user_timeout =
             core::Duration::zero();  ///< RFC 5482: unacknowledged this long ends the connection; zero is off.
         bool timestamps     = true;  ///< Offer and use RFC 7323 timestamps.
@@ -151,6 +172,36 @@ namespace aloe::tcp {
             }
             if (retries == 0 || data_retries == 0) {
                 throw std::invalid_argument{"TcpConfig: retries and data_retries must be positive"};
+            }
+            // Not held against data_retries: the smaller applies, so lowering data_retries alone stays valid.
+            if (released_retries == 0) {
+                throw std::invalid_argument{"TcpConfig: released_retries must be positive"};
+            }
+            if (fin_wait2_timeout <= core::Duration::zero() || fin_wait2_timeout < resolution ||
+                fin_wait2_timeout > core::Duration::max() / 4) {
+                throw std::invalid_argument{"TcpConfig: fin_wait2_timeout must be positive, at least the timer wheel's "
+                                            "resolution and fit a quarter of core::Duration"};
+            }
+            // No switch turns the wait off: zero is refused, as anything below the wheel's tick.
+            if (time_wait <= core::Duration::zero() || time_wait < resolution ||
+                time_wait > core::Duration::max() / 4) {
+                throw std::invalid_argument{"TcpConfig: time_wait must be positive, at least the timer wheel's "
+                                            "resolution and fit a quarter of core::Duration"};
+            }
+            // Zero is off; the interval and the count are checked whether keepalive is on or not.
+            if (keepalive_idle < core::Duration::zero() ||
+                (keepalive_idle > core::Duration::zero() && keepalive_idle < resolution) ||
+                keepalive_idle > core::Duration::max() / 4) {
+                throw std::invalid_argument{"TcpConfig: keepalive_idle must be zero, or at least the timer wheel's "
+                                            "resolution and fit a quarter of core::Duration"};
+            }
+            if (keepalive_interval <= core::Duration::zero() || keepalive_interval < resolution ||
+                keepalive_interval > core::Duration::max() / 4) {
+                throw std::invalid_argument{"TcpConfig: keepalive_interval must be positive, at least the timer "
+                                            "wheel's resolution and fit a quarter of core::Duration"};
+            }
+            if (keepalive_probes == 0) {
+                throw std::invalid_argument{"TcpConfig: keepalive_probes must be positive"};
             }
             if (data_retries >= 63) {
                 throw std::invalid_argument{"TcpConfig: data_retries must be below 63"};

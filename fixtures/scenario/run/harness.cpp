@@ -140,6 +140,24 @@ namespace aloe::scenario {
         if (options.data_retries) {
             tcp.data_retries = *options.data_retries;
         }
+        if (options.released_retries) {
+            tcp.released_retries = *options.released_retries;
+        }
+        if (options.fin_wait2_timeout) {
+            tcp.fin_wait2_timeout = *options.fin_wait2_timeout;
+        }
+        if (options.time_wait) {
+            tcp.time_wait = *options.time_wait;
+        }
+        if (options.keepalive_idle) {
+            tcp.keepalive_idle = *options.keepalive_idle;
+        }
+        if (options.keepalive_interval) {
+            tcp.keepalive_interval = *options.keepalive_interval;
+        }
+        if (options.keepalive_probes) {
+            tcp.keepalive_probes = *options.keepalive_probes;
+        }
         if (options.retransmit_defers) {
             tcp.retransmit_defers = *options.retransmit_defers;
         }

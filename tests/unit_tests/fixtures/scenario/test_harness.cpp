@@ -1,3 +1,4 @@
+#include <aloe/core>
 #include <aloe/frames>
 #include <aloe/scenario>
 #include <aloe/wire>
@@ -186,6 +187,71 @@ TEST(Harness, ConfiguredAppliesTheMinPeerMss) {
     const auto plain = aloe::scenario::parse_script("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
     ASSERT_TRUE(plain.has_value());
     EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.min_peer_mss, 48U) << "untouched";
+}
+
+TEST(Harness, ConfiguredAppliesTheReleasedRetries) {
+    const auto script =
+        aloe::scenario::parse_script("--tcp_released_retries=3\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *script).tcp.released_retries, 3U);
+    const auto plain = aloe::scenario::parse_script("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.released_retries, 8U) << "untouched";
+}
+
+TEST(Harness, ConfiguredAppliesTheFinWait2Timeout) {
+    const auto script =
+        aloe::scenario::parse_script("--tcp_fin_wait2_timeout_ms=1000\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *script).tcp.fin_wait2_timeout, std::chrono::seconds{1});
+    const auto plain = aloe::scenario::parse_script("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.fin_wait2_timeout, std::chrono::seconds{60})
+        << "untouched";
+}
+
+TEST(Harness, ConfiguredAppliesTheTimeWait) {
+    const auto script =
+        aloe::scenario::parse_script("--tcp_time_wait_ms=2000\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *script).tcp.time_wait, std::chrono::seconds{2});
+    const auto plain = aloe::scenario::parse_script("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.time_wait, std::chrono::seconds{60})
+        << "untouched";
+}
+
+TEST(Harness, ConfiguredAppliesTheKeepaliveIdle) {
+    const auto script =
+        aloe::scenario::parse_script("--tcp_keepalive_idle_ms=1000\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *script).tcp.keepalive_idle, std::chrono::seconds{1});
+    const auto plain = aloe::scenario::parse_script("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.keepalive_idle, aloe::core::Duration::zero())
+        << "untouched: off";
+}
+
+TEST(Harness, ConfiguredAppliesTheKeepaliveInterval) {
+    const auto script =
+        aloe::scenario::parse_script("--tcp_keepalive_interval_ms=500\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *script).tcp.keepalive_interval,
+              std::chrono::milliseconds{500});
+    const auto plain = aloe::scenario::parse_script("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.keepalive_interval, std::chrono::seconds{75})
+        << "untouched";
+}
+
+TEST(Harness, ConfiguredAppliesTheKeepaliveProbes) {
+    const auto script =
+        aloe::scenario::parse_script("--tcp_keepalive_probes=2\n0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(script.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *script).tcp.keepalive_probes, 2U);
+    const auto plain = aloe::scenario::parse_script("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n");
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(aloe::scenario::configured(HarnessConfig{}, *plain).tcp.keepalive_probes, 9U) << "untouched";
 }
 
 TEST(Harness, BothPoliciesBuild) {

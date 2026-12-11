@@ -1,0 +1,23 @@
+// Keepalive (RFC 1122 4.2.3.6, as Linux's `tcp_keepalive_timer` does it), on with an idle time of 1000 ms, an
+// interval of 500 ms and two probes. The handshake's ACK at 0 is the last segment heard, so the first probe goes
+// 1000 ms later, at +1.0: the zero-window probe's segment, a pure ACK one below SND.UNA, relative 0, stamped with the
+// clock then, TS val 1000. The peer answers it at once, which makes 1.0 the last segment heard. The timer, armed for
+// the interval, runs out 500 ms after the probe, finds 500 ms of silence, less than the idle time, and waits the other
+// 500 ms: the next probe goes the idle time after the answer, at +1.0 again, TS val 2000. Linux sends the same
+// segments; its keepalive is switched per socket (SO_KEEPALIVE), where Aloe's is set for the whole stack, and once on
+// waits two hours by default, where Aloe's idle time has no default.
+--tcp_keepalive_idle_ms=1000
+--tcp_keepalive_interval_ms=500
+--tcp_keepalive_probes=2
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>
++0 accept(3, ..., ...) = 4
+
++1.0 > . 0:0(0) ack 1 win 65535 <nop,nop,TS val 1000 ecr 100>
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 1000>
++1.0 > . 0:0(0) ack 1 win 65535 <nop,nop,TS val 2000 ecr 100>

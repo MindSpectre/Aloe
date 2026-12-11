@@ -1,0 +1,21 @@
+// close(4) with nothing unread is Linux's close(2): the brick's close(), then release(), which hands the connection to
+// the stack instead of resetting it. The stack finishes the close on its own: the peer does not acknowledge the FIN,
+// so it goes again at +0.2 (a handshake with a zero round trip leaves the RTO at rto_min, 200 ms; the TS clock counts
+// milliseconds from the SYN-ACK's 0), then the peer's ACK and its FIN, which is acknowledged at once since our close
+// waits on it; the peer offers no window scaling, so the field is the budget of 65535 less the FIN's one number. No
+// RST at any point. Linux's orphan does the same on the wire (`__tcp_close`, then `tcp_retransmit_timer`).
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>
++0 accept(3, ..., ...) = 4
+
++0 close(4) = 0
++0 > F. 1:1(0) ack 1 win 65535 <nop,nop,TS val 0 ecr 100>
++0.2 > F. 1:1(0) ack 1 win 65535 <nop,nop,TS val 200 ecr 100>
++0 < . 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 200>
++0 < F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 200>
++0 > . 2:2(0) ack 2 win 65534 <nop,nop,TS val 200 ecr 100>

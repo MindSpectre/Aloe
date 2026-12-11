@@ -177,11 +177,14 @@ namespace aloe::tcp {
         void close() noexcept {
             block_.stack.close(block_);
         }
-        /// RST now, Closed raised.
+        /// RST now, Closed raised. Nothing in Closed, and nothing in TimeWait, where nothing is left to take back.
         void abort() noexcept {
             block_.stack.abort(block_);
         }
-        /// Frees the slot, aborting first unless Closed. The owner's last call; the pointer is invalid after.
+        /// The owner's last call; the pointer is invalid after it and no event for the connection is raised again.
+        /// The stack takes the connection, sends no RST and frees the slot when the connection ends: in TimeWait,
+        /// whatever is unread, and in FinWait1, FinWait2, Closing or LastAck when nothing is unread. Anywhere else the
+        /// slot is freed now, after `abort()` unless Closed: a RST in every state but SynSent.
         void release() noexcept {
             block_.stack.release(block_);
         }
@@ -243,6 +246,11 @@ namespace aloe::tcp {
         /// The peer's window is zero with nothing in flight: the timer sends zero-window probes until it opens.
         [[nodiscard]] bool probing() const noexcept {
             return block_.probing();
+        }
+        /// For tests and monitoring: an application holds the connection, from `Accepted` or `connect`. False for a
+        /// passive open before `Accepted`, once `release()` handed the connection to the stack, and for a free slot.
+        [[nodiscard]] bool owned() const noexcept {
+            return block_.owned;
         }
 
     private:

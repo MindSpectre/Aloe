@@ -209,3 +209,44 @@ TEST(TcpTimestampsSample, AnEchoOfTheCurrentTickIsOneMillisecond) {
     EXPECT_EQ(stamps.sample(stamps.value(now) - 3U, now), 3ms);
     EXPECT_EQ(stamps.sample(stamps.value(now) + 1U, now), std::nullopt) << "an echo from the future";
 }
+
+// PAWS as TIME_WAIT applies it, Linux's `tcp_paws_reject`: a stamp older than TS.Recent is rejected, and a RST is
+// exempt only once TS.Recent is at least `TCP_PAWS_MSL`, 60 s, old, where `rejects` exempts every RST.
+TEST(TcpTimestampsTimeWait, ARstIsExemptOnlyOnceTsRecentIsSixtySecondsOld) {
+    aloe::tcp::detail::Timestamps stamps;
+    stamps.offer(true, 0);
+    const aloe::core::TimePoint set = aloe::core::TimePoint{} + 1s;
+    stamps.answer(500, set);  // TS.Recent 500, set at 1 s
+    EXPECT_TRUE(stamps.rejects_in_time_wait(400, false, set)) << "an older stamp";
+    EXPECT_FALSE(stamps.rejects_in_time_wait(500, false, set)) << "the same stamp is not older";
+    EXPECT_FALSE(stamps.rejects_in_time_wait(501, false, set));
+    EXPECT_TRUE(stamps.rejects_in_time_wait(400, true, set + 59s)) << "a RST, with TS.Recent 59 s old";
+    EXPECT_FALSE(stamps.rejects_in_time_wait(400, true, set + 60s)) << "a RST, with TS.Recent 60 s old";
+    EXPECT_FALSE(stamps.rejects(400, true, set + 59s)) << "where the synchronized states exempt every RST";
+    EXPECT_FALSE(stamps.rejects_in_time_wait(std::nullopt, false, set)) << "a segment without the option";
+
+    aloe::tcp::detail::Timestamps off;
+    off.offer(false, 0);
+    off.answer(500, set);
+    EXPECT_FALSE(off.rejects_in_time_wait(400, false, set)) << "a connection without the option rejects nothing";
+}
+
+// RFC 6191's test of a SYN in TIME_WAIT, as Linux's `tcp_timewait_state_process` makes it: a stamp strictly newer than
+// TS.Recent, in the option's signed arithmetic, on a connection that used the option.
+TEST(TcpTimestampsTimeWait, ASynStampIsNewerOnlyAboveTsRecent) {
+    aloe::tcp::detail::Timestamps stamps;
+    stamps.offer(true, 0);
+    const aloe::core::TimePoint set = aloe::core::TimePoint{} + 1s;
+    stamps.answer(500, set);  // TS.Recent 500
+    EXPECT_TRUE(stamps.newer_than_recent(501));
+    EXPECT_FALSE(stamps.newer_than_recent(500)) << "TS.Recent itself is not newer";
+    EXPECT_FALSE(stamps.newer_than_recent(499));
+    EXPECT_TRUE(stamps.newer_than_recent(500U + 0x7FFFFFFFU)) << "ahead by less than half the space";
+    EXPECT_FALSE(stamps.newer_than_recent(500U + 0x80000001U)) << "further ahead reads as behind";
+    EXPECT_FALSE(stamps.newer_than_recent(std::nullopt)) << "a SYN without the option";
+
+    aloe::tcp::detail::Timestamps off;
+    off.offer(true, 0);
+    off.answer(std::nullopt, set);  // the peer's SYN carried no option: the connection runs without it
+    EXPECT_FALSE(off.newer_than_recent(1000)) << "a connection without the option has no TS.Recent to compare with";
+}

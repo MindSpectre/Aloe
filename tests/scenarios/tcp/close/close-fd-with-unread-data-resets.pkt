@@ -1,0 +1,20 @@
+// Five bytes arrive and are not read; close(4) is then Linux's close(2) with data unread: release() alone, a RST and
+// no FIN, since what the peer sent was thrown away (RFC 2525 2.17, RFC 1122 4.2.2.13). The five bytes are
+// acknowledged at the flush; the peer offers no window scaling, so the field is the budget of 65535 less the five
+// unread. The RST is abort's, RST and ACK at SND.NXT with the window and the timestamps an ordinary segment carries.
+// Linux's carries the timestamps too: `tcp_send_active_reset` sends it through `tcp_transmit_skb`, whose
+// `tcp_established_options` adds them on a connection that uses them, whatever the function's comment "No TCP options
+// attached" says. Linux would delay the ACK of the data.
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460,nop,nop,TS val 100 ecr 0>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460,nop,nop,TS val 0 ecr 100>
++0 < . 1:1(0) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>
++0 accept(3, ..., ...) = 4
+
++0 < P. 1:6(5) ack 1 win 65535 <nop,nop,TS val 100 ecr 0>
++0 > . 1:1(0) ack 6 win 65530 <nop,nop,TS val 0 ecr 100>
++0 close(4) = 0
++0 > R. 1:1(0) ack 6 win 65530 <nop,nop,TS val 0 ecr 100>

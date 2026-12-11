@@ -716,6 +716,24 @@ namespace aloe::scenario {
                 if (name == "tcp_data_retries") {
                     return set_count(cursor, tcp.data_retries, column, name);
                 }
+                if (name == "tcp_released_retries") {
+                    return set_count(cursor, tcp.released_retries, column, name);
+                }
+                if (name == "tcp_fin_wait2_timeout_ms") {
+                    return set_duration(cursor, tcp.fin_wait2_timeout, column, name);
+                }
+                if (name == "tcp_time_wait_ms") {
+                    return set_duration(cursor, tcp.time_wait, column, name);
+                }
+                if (name == "tcp_keepalive_idle_ms") {
+                    return set_duration(cursor, tcp.keepalive_idle, column, name);
+                }
+                if (name == "tcp_keepalive_interval_ms") {
+                    return set_duration(cursor, tcp.keepalive_interval, column, name);
+                }
+                if (name == "tcp_keepalive_probes") {
+                    return set_count(cursor, tcp.keepalive_probes, column, name);
+                }
                 if (name == "tcp_retransmit_defers") {
                     return set_count(cursor, tcp.retransmit_defers, column, name);
                 }
@@ -771,6 +789,12 @@ namespace aloe::scenario {
                                               std::string_view{"tcp_user_timeout_ms"},
                                               std::string_view{"tcp_retries"},
                                               std::string_view{"tcp_data_retries"},
+                                              std::string_view{"tcp_released_retries"},
+                                              std::string_view{"tcp_fin_wait2_timeout_ms"},
+                                              std::string_view{"tcp_time_wait_ms"},
+                                              std::string_view{"tcp_keepalive_idle_ms"},
+                                              std::string_view{"tcp_keepalive_interval_ms"},
+                                              std::string_view{"tcp_keepalive_probes"},
                                               std::string_view{"tcp_retransmit_defers"},
                                               std::string_view{"tcp_send_segments"},
                                               std::string_view{"tcp_timestamps"},

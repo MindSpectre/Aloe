@@ -52,6 +52,10 @@
 // The kernel listens for the client tests, so the host firewall must accept inbound TCP on the tap: Fedora's
 // firewalld puts `aloe-tcp` in its default zone, which opens only ports 1025-65535, hence an echo port above 1024.
 //
+// A clean close is the event `Closed` without `Reset`, the connection then in `Closed` or `TimeWait`: the side that
+// closes first raises `Closed` in TimeWait, once the ACK of the peer's FIN has left, and only the side that closes
+// second raises it at `Closed`.
+//
 // The cases of `TcpTapLoss` repeat the four echoes with 50 000 bytes under loss in both directions. Their fixture runs
 //
 //     tc qdisc replace dev aloe-tcp root netem loss 5%
@@ -68,6 +72,12 @@
 // `SO_RCVBUF` sends 50 000 bytes and reads none of the echo until the brick has sent two zero-window probes, so
 // the kernel's window closes and the brick probes it, and the kernel's answer to the first probe is seen accepted;
 // the connection must stay open, and once the client reads, the echo completes and both sides close cleanly.
+//
+// `KeepaliveIsAnsweredByTheKernel` turns keepalive on, with an idle time and an interval of one second and three
+// probes, against a kernel client that connects and then sends nothing for five seconds: the kernel answers every
+// probe, so the connection is still open at the end, where three unanswered probes would have ended it at four
+// seconds. It steps the stack on the test's thread, as the cases of `TcpTapReceive` below do, and has not yet been run
+// against a kernel, so a first failure may be the test's.
 //
 // The cases of `TcpTapReceive` turn it round: the kernel sends and the brick receives, stepped on the test's thread
 // between non-blocking calls on the kernel's socket. They have not yet been run against a kernel, so a first failure
@@ -548,8 +558,10 @@ namespace {
                         c.close();
                     }
                     if (event->events.closed()) {
-                        clean_close_.store(c.state() == aloe::tcp::State::Closed && !event->events.reset(),
-                                           std::memory_order_release);
+                        clean_close_.store(
+                            (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait) &&
+                                !event->events.reset(),
+                            std::memory_order_release);
                         ended_.store(true, std::memory_order_release);
                         c.release();
                     } else if (event->events.reset() || event->events.timed_out()) {
@@ -1111,12 +1123,13 @@ namespace {
         using Tcp        = TcpT<Port>;
         using Connection = Tcp::ConnectionType;
 
-        ReceiveSide(Port& port, const bool listen)
+        /// `config` is the stack's: the defaults unless a case needs another, keepalive's for instance.
+        ReceiveSide(Port& port, const bool listen, const aloe::tcp::TcpConfig& config = aloe::tcp::TcpConfig())
             : queue_{
                   port, 0, 64, shard_counters_
         },
               ip_{queue_, {.address = stack_ip, .prefix = 24}}, wheel_{1ms, aloe::core::Clock::now()},
-              tcp_{ip_, wheel_, {}}, burst_(Port::max_burst) {
+              tcp_{ip_, wheel_, config}, burst_(Port::max_burst) {
             EXPECT_TRUE(resolve_kernel(ip_))
                 << "the stack did not resolve the kernel's address within " << patience().count() << " ms";
             if (listen) {
@@ -1149,9 +1162,9 @@ namespace {
                     connection_ = &c;
                 }
                 if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
-                    clean_close_ =
-                        event->events.closed() && !event->events.reset() && c.state() == aloe::tcp::State::Closed;
-                    ended_ = true;
+                    clean_close_ = event->events.closed() && !event->events.reset() &&
+                                   (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait);
+                    ended_       = true;
                     if (connection_ == &c) {
                         connection_ = nullptr;
                     }
@@ -1602,9 +1615,9 @@ namespace {
                     connection_ = &c;
                 }
                 if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
-                    clean_close_ =
-                        event->events.closed() && !event->events.reset() && c.state() == aloe::tcp::State::Closed;
-                    ended_ = true;
+                    clean_close_ = event->events.closed() && !event->events.reset() &&
+                                   (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait);
+                    ended_       = true;
                     if (connection_ == &c) {
                         connection_ = nullptr;
                     }
@@ -1866,6 +1879,36 @@ TEST_F(TcpTap, BrickServerProbesAKernelClientThatStopsReading) {
     EXPECT_EQ(loop.counters().connections_timed_out, 0U);
     EXPECT_GE(loop.counters().zero_window_probes, 2U);
     EXPECT_TRUE(loop.clean_close());
+}
+
+TEST_F(TcpTap, KeepaliveIsAnsweredByTheKernel) {
+    // Keepalive with an idle time and an interval of one second. The kernel connects and sends nothing for five
+    // seconds; each probe is a pure ACK one below SND.UNA, outside the kernel's window, which the kernel answers with
+    // an ACK of its own (`tcp_validate_incoming`, `tcp_send_dupack`), at most one per `tcp_invalid_ratelimit`, 500 ms
+    // by default, well below the interval. The next probe goes an idle time after the answer: about four in the five
+    // seconds. Three probes, not the default nine: unanswered, they would end the connection at four seconds, within
+    // the five, so a connection still Established at the end is the kernel's answers at work.
+    const aloe::tcp::TcpConfig config{.keepalive_idle = 1s, .keepalive_interval = 1s, .keepalive_probes = 3};
+    constexpr auto quiet = 5s;
+    ReceiveSide side{*port_, true, config};
+    const KernelSocket kernel{kernel_connect(side)};
+    ASSERT_GE(kernel.fd(), 0);
+    ASSERT_TRUE(step_until(side, [&side] { return side.connection() != nullptr; }))
+        << "the stack raised no Accepted within " << patience().count() << " ms";
+    const auto until = std::chrono::steady_clock::now() + quiet;
+    while (std::chrono::steady_clock::now() < until && !side.ended()) {
+        side.step();
+    }
+    const aloe::tcp::TcpCounters& counters = side.counters();
+    std::println("the stack sent {} keepalive probes in five seconds of the kernel's silence",
+                 counters.keepalive_probes_sent);
+    RecordProperty("stack_keepalive_probes_sent", std::to_string(counters.keepalive_probes_sent));
+    EXPECT_GE(counters.keepalive_probes_sent, 3U) << "a probe a second, from the first second of silence on";
+    EXPECT_EQ(counters.connections_keepalive_timed_out, 0U) << "the kernel answered the probes";
+    ASSERT_FALSE(side.ended()) << "the connection ended within the five seconds";
+    ASSERT_NE(side.connection(), nullptr);
+    EXPECT_EQ(side.connection()->state(), aloe::tcp::State::Established);
+    kernel_finishes(side, kernel.fd(), {});
 }
 
 TEST_F(TcpTapLoss, BrickServer) {

@@ -12,6 +12,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <list>
 #include <optional>
 #include <span>
@@ -28,8 +29,12 @@
 namespace {
 
     using namespace std::chrono_literals;
+    using aloe::tcp::State;
     using aloe::wire::TcpFlag;
+    using aloe::wire::TcpFlags;
     using aloe::wire::TcpSequence;
+    using Bytes       = std::expected<std::size_t, aloe::stream::Error>;  // an alias keeps the comma out of the macros
+    using Done        = std::expected<void, aloe::stream::Error>;
     using Stack       = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
     using Shard       = aloe::runtime::Shard<aloe::fabric::Port, Stack>;
     using TimePoint   = aloe::core::TimePoint;
@@ -156,6 +161,29 @@ namespace {
             const aloe::runtime::ShardContext::Current current{shard_.context()};
             shard_.scheduler().spawn(std::forward<Task>(task));
         }
+
+        /// A passive open from `peer` to the listen port, where a task is parked on its accept: the SYN, then the ACK
+        /// of the SYN-ACK, each in a step of its own. The accept completes, and the task runs on, in the second. Once
+        /// the harness's ARP entry is a minute old, `reachable` by default, the SYN-ACK's lookup also sends a request
+        /// to refresh it, which is not the handshake's and is set aside.
+        void handshake(aloe::frames::TcpPeer& peer) {
+            inject(peer.syn());
+            std::ignore = step();
+            auto frames = on_the_wire();
+            std::erase_if(frames, [](const aloe::frames::ParsedFrame& frame) { return frame.arp.has_value(); });
+            ASSERT_EQ(frames.size(), 1U) << "the SYN-ACK";
+            peer.see(frames[0]);
+            inject(peer.ack());
+            std::ignore = step();
+        }
+
+        /// The peer acknowledges our `fin`, then sends its own FIN, each in a step of its own.
+        void peer_closes(aloe::frames::TcpPeer& peer, const aloe::frames::ParsedFrame& fin) {
+            inject(peer.ack(fin));
+            std::ignore = step();
+            inject(peer.fin());
+            std::ignore = step();
+        }
     };
 
     /**
@@ -206,6 +234,57 @@ namespace {
         ++*completions;
         if (!stream) {
             *outcome = stream.error();
+        }
+    }
+
+    /// What a task saw of the one connection it accepted: its index, and what it awaited on it.
+    struct Seen {
+        std::optional<std::uint32_t> index{};
+        std::optional<Done> closed{};
+        std::optional<Bytes> readable{};
+        std::vector<std::byte> unread{};  ///< What was unread when `readable` completed.
+    };
+
+    /// Accepts one connection, awaits `close()`, which completes once the peer has closed too, and returns: the
+    /// handle's destructor releases the connection.
+    aloe::runtime::task<void> close_and_return(Stack::StreamsType* streams, Seen* seen) {
+        auto stream = co_await streams->accept(aloe::testing::tcp_listen_port);
+        if (!stream) {
+            co_return;
+        }
+        seen->index  = stream->index();
+        seen->closed = co_await stream->close();
+    }
+
+    /// Accepts one connection, closes it through the brick and returns at once, without waiting for the close.
+    aloe::runtime::task<void> close_through_the_brick_and_return(Stack::StreamsType* streams, Seen* seen) {
+        auto stream = co_await streams->accept(aloe::testing::tcp_listen_port);
+        if (!stream) {
+            co_return;
+        }
+        seen->index = stream->index();
+        stream->connection().close();
+    }
+
+    /// Accepts one connection and returns with it open.
+    aloe::runtime::task<void> return_open(Stack::StreamsType* streams, Seen* seen) {
+        auto stream = co_await streams->accept(aloe::testing::tcp_listen_port);
+        if (!stream) {
+            co_return;
+        }
+        seen->index = stream->index();
+    }
+
+    /// Accepts one connection, awaits one readable byte, and keeps what is unread then.
+    aloe::runtime::task<void> read_one(Stack::StreamsType* streams, Seen* seen) {
+        auto stream = co_await streams->accept(aloe::testing::tcp_listen_port);
+        if (!stream) {
+            co_return;
+        }
+        seen->index    = stream->index();
+        seen->readable = co_await stream->readable(1);
+        for (const std::span<const std::byte> chunk : stream->unread()) {
+            seen->unread.insert(seen->unread.end(), chunk.begin(), chunk.end());
         }
     }
 
@@ -293,7 +372,115 @@ TEST_F(TcpRuntime, TimerEventRunsOnNextEmptyStepAndSurvivesAReceive) {
     std::ignore = step();  // a receive pass does not erase it
     EXPECT_EQ(completions, 1);
     EXPECT_EQ(outcome, aloe::stream::Error::TimedOut);
-    EXPECT_EQ(shard_.stack().tcp().table_size(), 0U) << "the failed open released its slot";
+    // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
+    EXPECT_EQ(shard_.stack().tcp().slots_in_use(), 0U) << "the failed open released its slot";
+}
+
+// The life-cycle design, "The runtime": "a task that awaited `close()` and returned leaves a connection in
+// `TimeWait`". The handle's destructor releases it there, with no RST, and the wait frees the slot a minute later.
+TEST_F(TcpRuntime, AHandleDestroyedAfterCloseLeavesTheSlotWaiting) {
+    const auto& tcp = shard_.stack().tcp();
+    Seen seen;
+    spawn(close_and_return(&shard_.stack().streams(), &seen));
+    handshake(peer_);
+    ASSERT_TRUE(seen.index.has_value()) << "accepted";
+    auto frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 1U) << "the FIN of close()";
+    ASSERT_TRUE(frames[0].tcp->flags.has(TcpFlag::Fin));
+    EXPECT_FALSE(seen.closed.has_value()) << "close() waits for the peer's FIN";
+    peer_closes(peer_, frames[0]);
+    ASSERT_TRUE(seen.closed.has_value()) << "close() completed, and the task returned";
+    EXPECT_EQ(*seen.closed, Done{}) << "a normal close";
+    frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 1U) << "the ACK of the peer's FIN, and no RST";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+    EXPECT_EQ(tcp.counters().resets_sent, 0U);
+    EXPECT_EQ(tcp.slots_in_use(), 1U) << "the slot waits";
+    EXPECT_EQ(tcp.released_in_time_wait(), 1U);
+    EXPECT_EQ(tcp.counters().connections_released, 0U) << "released once its close was complete";
+    EXPECT_EQ(tcp.connection(*seen.index).state(), State::TimeWait);
+    EXPECT_FALSE(tcp.connection(*seen.index).owned()) << "the stack holds it";
+    std::ignore = step(59s);
+    EXPECT_EQ(tcp.slots_in_use(), 1U) << "at 59 s";
+    std::ignore = step(1s);
+    EXPECT_EQ(tcp.slots_in_use(), 0U) << "free at 60 s";
+    EXPECT_EQ(tcp.released_in_time_wait(), 0U);
+    EXPECT_TRUE(on_the_wire().empty()) << "the wait ends in silence";
+}
+
+// The life-cycle design, "The runtime": "a task that called the brick's `close()` and returned without waiting leaves
+// a released connection that the stack finishes".
+TEST_F(TcpRuntime, ATaskThatReturnsAfterTheBricksCloseLeavesAReleasedConnection) {
+    const auto& tcp = shard_.stack().tcp();
+    Seen seen;
+    spawn(close_through_the_brick_and_return(&shard_.stack().streams(), &seen));
+    handshake(peer_);
+    ASSERT_TRUE(seen.index.has_value()) << "accepted";
+    auto frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 1U) << "the FIN, and no RST";
+    ASSERT_TRUE(frames[0].tcp->flags.has(TcpFlag::Fin));
+    EXPECT_EQ(tcp.counters().connections_released, 1U) << "released in FinWait1, its close under way";
+    EXPECT_FALSE(tcp.connection(*seen.index).owned()) << "the stack holds it";
+    EXPECT_EQ(tcp.slots_in_use(), 1U);
+    peer_closes(peer_, frames[0]);
+    frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 1U) << "one ACK, for the peer's FIN";
+    EXPECT_EQ(frames[0].tcp->flags, TcpFlags{TcpFlag::Ack});
+    EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_EQ(tcp.counters().resets_sent, 0U);
+    EXPECT_EQ(tcp.counters().connections_closed, 1U) << "the stack finished the close";
+    EXPECT_EQ(tcp.released_in_time_wait(), 1U);
+    std::ignore = step(59s);
+    EXPECT_EQ(tcp.slots_in_use(), 1U) << "at 59 s";
+    std::ignore = step(1s);
+    EXPECT_EQ(tcp.slots_in_use(), 0U) << "free at 60 s";
+}
+
+// The life-cycle design, "The runtime": "A task that returns without closing resets, as today."
+TEST_F(TcpRuntime, ATaskThatReturnsWithoutClosingStillResets) {
+    const auto& tcp = shard_.stack().tcp();
+    Seen seen;
+    spawn(return_open(&shard_.stack().streams(), &seen));
+    handshake(peer_);
+    ASSERT_TRUE(seen.index.has_value()) << "accepted";
+    const auto frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 1U) << "one RST";
+    EXPECT_EQ(frames[0].tcp->flags, (TcpFlags{TcpFlag::Rst, TcpFlag::Ack}));
+    EXPECT_EQ(tcp.counters().resets_sent, 1U);
+    EXPECT_EQ(tcp.slots_in_use(), 0U) << "free at once";
+    EXPECT_EQ(tcp.counters().connections_released, 0U);
+}
+
+// The life-cycle design, "The runtime": "The runtime's slot for an index is clean after `release`; the brick hands that
+// index out again only once its own slot is free". The new task parks on `readable(1)` before the byte arrives, so the
+// wait reads the slot's terminal state: the old connection's `Closed` left there would end it with `PeerClosed`.
+TEST_F(TcpRuntime, TheRuntimesSlotIsCleanForTheNextConnectionOnTheIndex) {
+    const auto& tcp = shard_.stack().tcp();
+    Seen first;
+    spawn(close_and_return(&shard_.stack().streams(), &first));
+    handshake(peer_);
+    ASSERT_TRUE(first.index.has_value()) << "accepted";
+    const auto fin = on_the_wire();
+    ASSERT_EQ(fin.size(), 1U) << "the FIN of close()";
+    peer_closes(peer_, fin[0]);
+    ASSERT_TRUE(first.closed.has_value()) << "the first task returned";
+    std::ignore = on_the_wire();  // the ACK of the old peer's FIN
+    std::ignore = step(60s);
+    ASSERT_EQ(tcp.slots_in_use(), 0U) << "the wait is over";
+
+    Seen second;
+    spawn(read_one(&shard_.stack().streams(), &second));
+    aloe::frames::TcpPeer next{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+    handshake(next);
+    ASSERT_TRUE(second.index.has_value()) << "accepted";
+    EXPECT_EQ(*second.index, *first.index) << "the index the old connection held";
+    EXPECT_FALSE(second.readable.has_value()) << "parked: nothing to read yet";
+    const std::vector<std::byte> byte = aloe::frames::pattern(1, 0x6e);
+    inject(next.data(byte));
+    std::ignore = step();
+    ASSERT_TRUE(second.readable.has_value());
+    EXPECT_EQ(*second.readable, Bytes{1U}) << "the new peer's byte, not the old connection's end";
+    EXPECT_EQ(second.unread, byte);
 }
 
 // Derived again by the design's "Several queues", where it stored the reply on queue 0 and on every sibling: "a sibling

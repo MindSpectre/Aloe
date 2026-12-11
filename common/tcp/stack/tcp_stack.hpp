@@ -77,9 +77,10 @@ namespace aloe::tcp {
                        config.validate(ip.max_l4_size(), wheel.resolution()),
                        *this,
                        &Stack::on_timer_fired,
-                       &Stack::on_ack_timer_fired},
+                       &Stack::on_ack_timer_fired,
+                       &Stack::on_life_timer_fired},
               transmitter_{context_, wheel},
-              lifecycle_{context_, transmitter_},
+              lifecycle_{context_, transmitter_, wheel},
               acks_{context_, transmitter_},
               receiver_{context_, lifecycle_, acks_, transmitter_} {
             if (!ip.resolves_neighbours()) {
@@ -104,6 +105,7 @@ namespace aloe::tcp {
             for (ControlBlock& block : context_.blocks) {
                 transmitter_.disarm(block);
                 transmitter_.disarm_ack(block);
+                lifecycle_.disarm_life(block);
                 block.prepared.reset();
                 block.receive.release(context_.pool);
                 block.reassembly.release(context_.pool);
@@ -214,6 +216,22 @@ namespace aloe::tcp {
         [[nodiscard]] std::size_t table_size() const noexcept {
             return lifecycle_.table_size();
         }
+        /// For tests and monitoring: the slots taken, owned or not. A Closed connection holds its slot until
+        /// `release()` and is no longer in the flow table, so this can exceed `table_size()`; one in TimeWait holds
+        /// both until its wait ends, released or not.
+        [[nodiscard]] std::size_t slots_in_use() const noexcept {
+            return lifecycle_.slots_in_use();
+        }
+        /// For tests and monitoring: the connections released and waiting in TimeWait, whose slots a full table takes,
+        /// the oldest first.
+        [[nodiscard]] std::size_t released_in_time_wait() const noexcept {
+            return lifecycle_.released_in_time_wait();
+        }
+        /// For tests and monitoring: whether the slot `index` is a connection's, from the open that took it until it
+        /// is freed.
+        [[nodiscard]] bool in_use(const std::uint32_t index) const noexcept {
+            return context_.blocks[index].taken;
+        }
         /// For tests and monitoring: the entry at `position` of the connection's retransmission queue, 0 the head.
         [[nodiscard]] const detail::SentSegment<Packet>& sent_segment(const ConnectionType& conn,
                                                                       const std::size_t position) const noexcept {
@@ -254,6 +272,12 @@ namespace aloe::tcp {
             if (block.stack.transmitter_.send_delayed_ack(block)) {
                 block.stack.lifecycle_.maybe_finish(block);
             }
+        }
+
+        /// The third timer's callback: the Lifecycle's, by what the timer was armed for.
+        static void on_life_timer_fired(loop::Timer& timer) noexcept {
+            ControlBlock& block = static_cast<ControlBlock::TimerNode&>(timer).block;
+            block.stack.lifecycle_.on_life_timer(block);
         }
 
         // The handle's verbs: the Receiver's consume, the Transmitter's send side and what it holds as in flight, and
