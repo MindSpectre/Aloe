@@ -147,7 +147,7 @@ namespace aloe::runtime {
         [[nodiscard]] detail::StreamSender<Stack, detail::ConnectPolicy> connect(const tcp::Endpoint peer) noexcept {
             return {this, 0, 0, detail::ConnectPolicy{.peer = peer}};
         }
-        /// The same, cancelled at `deadline` if the connection is not established by then.
+        /// The same, stopped at `deadline` if a TCP result is still pending.
         [[nodiscard]] detail::StreamSender<Stack, detail::ConnectPolicy>
         connect(const tcp::Endpoint peer, const core::TimePoint deadline) noexcept {
             const detail::ConnectPolicy policy{.peer = peer, .deadline = deadline};
@@ -413,6 +413,9 @@ namespace aloe::runtime {
             }
             if (terminal) {
                 slot.terminal = terminal;
+                if (slot.waits[kind_index(detail::WaitKind::Connected)] != nullptr) {
+                    context_.timers().cancel(slot.deadline);  // selecting a connect result ends its deadline
+                }
                 for (std::size_t kind = 0; kind < detail::slot_wait_kinds; ++kind) {
                     if (detail::StreamWait* wait = slot.waits[kind]) {
                         queue(*wait,

@@ -1,6 +1,10 @@
 #include <aloe/runtime>
 #include <aloe/wire>
+#include <array>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <numeric>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -214,4 +218,56 @@ TEST_F(ShardContextTest, ArpSinkDeliversOnTheOwnerWithTheStamp) {
     context_.set_arp_sink({});
     context_.deliver_arp({10, 0, 0, 1}, {});
     EXPECT_EQ(learned.calls, 1) << "no sink: discarded";
+}
+
+TEST_F(ShardContextTest, ArpForwardingBoundsThePendingWorkAndReusesSlots) {
+    constexpr std::uint8_t capacity = 64;
+    const std::array<aloe::runtime::ShardContext*, 1> siblings{&context_};
+    record_.reserve(capacity + 3U);
+    context_.set_arp_sink({.object = &record_,
+                           .learn  = [](void* object,
+                                        const aloe::wire::Ipv4Address address,
+                                        const aloe::wire::MacAddress mac,
+                                        const TimePoint) noexcept {
+                               const auto host = std::to_integer<std::uint8_t>(address.bytes().back());
+                               EXPECT_EQ(mac, (aloe::wire::MacAddress{0x02, 0, 0, 0, 0, host}));
+                               static_cast<std::vector<int>*>(object)->push_back(host);
+                           }});
+    const auto forward = [&](const std::uint8_t host) {
+        return aloe::runtime::detail::forward_resolution(siblings, {192, 0, 2, host}, {0x02, 0, 0, 0, 0, host});
+    };
+
+    Recorder control{record_, 0};
+    for (std::uint8_t host = 1; host <= capacity; ++host) {
+        const auto result = forward(host);
+        EXPECT_EQ(result.dropped, 0U);
+        EXPECT_EQ(result.rejected, 0U);
+        if (host == 1) {
+            EXPECT_TRUE(context_.post_control(control));
+        }
+    }
+    const auto full = forward(capacity + 1U);
+    EXPECT_EQ(full.dropped, 1U);
+    EXPECT_EQ(full.rejected, 0U);
+    EXPECT_TRUE(record_.empty());
+
+    EXPECT_TRUE(context_.run_once(start));
+    std::vector<int> expected(capacity);
+    std::iota(expected.begin(), expected.end(), 1);
+    expected.insert(expected.begin() + 1, 0);
+    EXPECT_EQ(record_, expected);
+
+    const auto reused = forward(capacity + 2U);
+    EXPECT_EQ(reused.dropped, 0U);
+    EXPECT_EQ(reused.rejected, 0U);
+    EXPECT_TRUE(context_.run_once(start));
+    expected.push_back(capacity + 2U);
+    EXPECT_EQ(record_, expected);
+
+    context_.request_stop();
+    EXPECT_TRUE(context_.try_finish());
+    const auto closed = forward(capacity + 3U);
+    EXPECT_EQ(closed.dropped, 0U);
+    EXPECT_EQ(closed.rejected, 1U);
+    EXPECT_FALSE(context_.run_once(start));
 }

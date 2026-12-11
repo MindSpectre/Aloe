@@ -641,6 +641,32 @@ TEST_F(StreamsTest, ConnectDeadlineStopsAnUnansweredSyn) {
     EXPECT_EQ(context_.timers().pending(), 0U);
 }
 
+TEST_F(StreamsTest, ConnectRefusalWinsOnDeadlineStep) {
+    Slot<Opened> opened;
+    auto op = ex::connect(
+        streams_.connect({.address = aloe::testing::harness_ip, .port = aloe::testing::tcp_peer_port}, now_ + 5ms),
+        opened.receiver());
+    ex::start(op);
+    const auto frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 1U);
+    ASSERT_TRUE(frames.front().tcp.has_value());
+    ASSERT_TRUE(frames.front().tcp->flags.has(TcpFlag::Syn));
+    peer_.see(frames.front());
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(run_step(), 0U);
+    }
+
+    inject(peer_.rst());  // the deadline step's first wake selects the refusal before timers run
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(opened.completions, 1);
+    EXPECT_FALSE(opened.stopped);
+    EXPECT_EQ(tcp_.slots_in_use(), 0U);
+    EXPECT_EQ(context_.timers().pending(), 0U);
+    ASSERT_TRUE(opened.value.has_value());
+    ASSERT_FALSE(opened.value->has_value());
+    EXPECT_EQ(opened.value->error(), Error::Refused);
+}
+
 TEST_F(StreamsTest, ConnectDeadlineDoesNotOutliveTheHandover) {
     Slot<Opened> connected;
     auto op = ex::connect(

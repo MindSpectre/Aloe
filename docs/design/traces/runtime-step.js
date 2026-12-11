@@ -74,7 +74,7 @@ Aloe.trace({
       "from": "queue",
       "call": "TcpStack::on_receive",
       "at": "common/runtime/stack/tcp_runtime_stack.hpp",
-      "text": "The ready-made stack's receive hook is the bricks' loop body: ip.process(burst), then tcp.process(ip.received(Tcp)). Over a brick that learns its neighbours it would also forward the resolutions ARP gave to the sibling shards."
+      "text": "The ready-made stack's receive hook is the bricks' loop body: ip.process(burst), then tcp.process(ip.received(Tcp)). Over a brick that learns its neighbours it would also post ARP resolutions to each sibling's inbox, using the sibling's preallocated forwarding slots."
     },
     {
       "lane": "receiver",
