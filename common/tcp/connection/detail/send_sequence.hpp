@@ -14,16 +14,17 @@ namespace aloe::tcp::detail {
      * the peer's ACKs told it.
      */
     struct SendSequence {
-        wire::TcpSequence iss{};  ///< ISS.
-        wire::TcpSequence una{};  ///< SND.UNA: everything before it reached the peer.
-        wire::TcpSequence nxt{};  ///< SND.NXT: the sequence after the last committed byte, or the FIN.
-        std::uint32_t wnd = 0;    ///< SND.WND: the peer's window, from `una`.
-        wire::TcpSequence wl1{};  ///< SND.WL1: the sequence of the segment that last updated `wnd`.
-        wire::TcpSequence wl2{};  ///< SND.WL2: its acknowledgement.
+        wire::TcpSequence iss{};        ///< ISS.
+        wire::TcpSequence una{};        ///< SND.UNA: everything before it reached the peer.
+        wire::TcpSequence nxt{};        ///< SND.NXT: the end of sequence space submitted to the TX ring.
+        wire::TcpSequence committed{};  ///< The end of sequence space assigned to data, the SYN or the FIN.
+        std::uint32_t wnd = 0;          ///< SND.WND: the peer's window, from `una`.
+        wire::TcpSequence wl1{};        ///< SND.WL1: the sequence of the segment that last updated `wnd`.
+        wire::TcpSequence wl2{};        ///< SND.WL2: its acknowledgement.
         std::uint16_t peer_mss    = default_peer_mss;
         /// The peer's window scale, zero unless both ends offered the option; at most 14.
         std::uint8_t peer_shift   = 0;
-        bool fin_sent             = false;  ///< The FIN took its number, `nxt - 1`; its entry carries it.
+        bool fin_queued           = false;  ///< The FIN took its number, `committed - 1`; its entry carries it.
         std::uint32_t max_wnd     = 0;      ///< The largest window the peer ever offered.
         /// The sum of SND.UNA's advances since the connection became Established, the SYN's byte included for an
         /// active open, Linux's `bytes_acked`, stopping at the top of 32 bits: only its minimum with `max_wnd`, which
@@ -46,9 +47,15 @@ namespace aloe::tcp::detail {
 
         /// Numbers the SYN: `iss` is unacknowledged and the SYN takes it.
         void open(const wire::TcpSequence isn) noexcept {
-            iss = isn;
-            una = isn;
-            nxt = isn + 1;
+            iss       = isn;
+            una       = isn;
+            nxt       = isn;
+            committed = isn + 1;
+        }
+
+        /// Handshakes take only an ACK of the SYN, after the SYN was submitted.
+        [[nodiscard]] bool acknowledges_syn(const wire::TcpSequence ack) const noexcept {
+            return ack == committed && ack == nxt;
         }
 
         /// A window field of a segment on a synchronized connection, in bytes.
@@ -77,7 +84,7 @@ namespace aloe::tcp::detail {
             }
         }
 
-        /// Sequence space sent, or queued to be, and not acknowledged.
+        /// Sequence space submitted to TX and not cumulatively acknowledged.
         [[nodiscard]] std::uint32_t flight() const noexcept {
             return nxt.value - una.value;
         }

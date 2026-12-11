@@ -61,8 +61,9 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `out_of_order_segments()` and `out_of_order_bytes()` (what is held above a gap, outside `unread()`); and the send
   side: `queued_segments()` (the retransmission queue's length), `delivered()` (payload bytes the peer acknowledged,
   each once, when a SACK block first reported it or the cumulative ACK first covered it), `in_flight()` (what the
-  congestion window is held against: `unacknowledged()` less what the peer reported received and less what is marked
-  lost and not resent since), `reported_bytes()` and `lost_bytes()` (those two totals of the scoreboard), `srtt()` and
+  congestion window is held against: submitted sequence space less what the peer acknowledged or reported received
+  and less what is marked lost and not resent since), `reported_bytes()` and `lost_bytes()` (those two totals of the
+  scoreboard), `srtt()` and
   `rto()` (the estimator, the backoff included), `retransmit_count()` (expiries of the retransmission timer since the
   last ACK of new data, a deferred or refused resend included), `congestion_window()` (the policy's window, and in
   recovery the rate reduction's on its way down to the policy's target) and `congestion_state()` (the policy's state),
@@ -550,9 +551,10 @@ they are reported and the pending duplicate; `ReceiveWindow` the budget, our sca
 `AckPolicy` when the ACK of data goes, in order and above a gap: at once, at the `flush` or after the delay, with the
 count of answers above a gap; and `AnswerLimiter` the stamp of the last answer that went through the limiter.
 `Keepalive` keeps the stamp of the last ACK not below SND.UNA or in-order data held, that of the last probe and the
-count of probes unanswered. On the send side, `SendSequence` keeps SND.UNA, SND.NXT, the peer's window with its scale,
-the largest window it offered, and the sum of SND.UNA's advances since `Established`, which the bound on an old ACK
-reads; `RetransmissionQueue` the entries and the scoreboard on them, the two marks, reported and lost, with their totals
+count of probes unanswered. On the send side, `SendSequence` keeps SND.UNA, SND.NXT, the committed sequence, the
+peer's window with its scale, the largest window it offered, and the sum of SND.UNA's advances since `Established`,
+which the bound on an old ACK reads; `RetransmissionQueue` the entries and the scoreboard on them, the two marks,
+reported and lost, with their totals
 and what the ACKs delivered; `LossRecovery` the recovery state, open, recovery or loss, `recover`, the duplicate count
 for a peer without SACK, the policy's state and the undo's record; `RateReduction` the rate reduction's counts, what the
 ACKs of an episode delivered and what it sent, the flight on entry and the window in recovery; `Rack` RACK's segment and
@@ -1464,6 +1466,12 @@ the connection becomes `Closed`, and in `FinWait2` and `Closing`, where this sid
 An owned connection raises `Closed` either way, once, and `connections_closed` counts the close. A duplicate FIN is
 acknowledged again without advancing the receive sequence twice; data after the peer's FIN is dropped, counted as
 `dropped_unexpected` and acknowledged.
+
+**A queued control segment has a number before it goes.** `committed()` includes sequence space assigned to a
+SYN or FIN, and `unacknowledged()` measures from SND.UNA to that committed edge. SND.NXT advances on successful
+submission to the TX ring. The ACK ceiling, the bounds for ordinary SACK blocks, flight accounting, and the
+sequence on a pure ACK or RST use the submitted edge. A SYN waiting for ARP or a FIN waiting for the peer's
+window leaves that edge where it was.
 
 **A released connection finishes its close.** A connection `release()` handed to the stack during its close is the same
 block in the same slot, `owned()` false again, and it goes on as a full connection: its FIN and whatever data is

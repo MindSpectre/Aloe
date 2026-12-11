@@ -829,6 +829,8 @@ TEST_P(TcpHandshake, UnresolvedDoesNotSpendRetries) {
     const auto connected = tcp_->connect({.address = aloe::testing::far_ip, .port = 7}, now_);
     ASSERT_TRUE(connected.has_value());
     EXPECT_EQ((*connected)->state(), aloe::tcp::State::SynSent);
+    EXPECT_EQ((*connected)->committed(), (*connected)->acknowledged() + 1U);
+    EXPECT_EQ((*connected)->in_flight(), 0U) << "the SYN is waiting for a neighbour";
     auto frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_TRUE(frames[0].arp.has_value()) << "an ARP request for the gateway, no SYN";
@@ -852,6 +854,7 @@ TEST_P(TcpHandshake, UnresolvedDoesNotSpendRetries) {
     EXPECT_EQ(frames[0].ipv4->destination, aloe::testing::far_ip);
     EXPECT_EQ(tcp_->counters().retransmits, 0U) << "the first successful send is not a retry";
     EXPECT_EQ(tcp_->counters().control_segments_sent, 1U);
+    EXPECT_EQ((*connected)->in_flight(), 1U) << "the SYN has been submitted";
     advance(999ms);
     EXPECT_TRUE(collect().empty());
     advance(1ms);
