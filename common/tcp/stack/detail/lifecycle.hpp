@@ -223,10 +223,10 @@ namespace aloe::tcp::detail {
                 default:
                     return;
             }
-            const Sequence fin  = block.send.nxt;
-            const bool idle     = !transmitter_.in_flight(block);  // else the RTO already runs for the data
-            block.send.fin_sent = true;
-            block.send.nxt      = fin + 1;  // the FIN takes its number whether or not it left: the timer resends it
+            const Sequence fin    = block.send.committed;
+            const bool idle       = !transmitter_.in_flight(block);  // else the RTO already runs for the data
+            block.send.fin_queued = true;
+            block.send.committed  = fin + 1;
             const std::optional<std::uint32_t> entry = transmitter_.enqueue_fin(block, fin);
             if (!entry) {
                 // Unreachable by construction; a release build resets rather than hangs.

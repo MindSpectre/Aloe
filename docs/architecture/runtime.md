@@ -34,15 +34,16 @@ per packet.
   other context of the runtime, bound before any thread starts and empty for a standalone shard.
   `ShardContext::current()` names the context the calling thread is running.
 - **Control posts.** `post_control(work)` is the guarded way to hand a cold-path node to another shard:
-  callable from any thread, it takes a mutex that only this path and `try_finish` use. True means the node
+  callable from any thread, it takes a mutex shared with ARP forwarding and `try_finish`. True means the node
   was accepted and will run exactly once on the target; false means the target has closed admission and
   the node is still the caller's to free or reuse. A node is never posted to an inbox nobody will read.
   The ordinary `Inbox::push`, and so the scheduler's cross-shard `schedule()`, keeps its contract and takes
   no lock.
-- **ARP sink.** `set_arp_sink({object, learn})` registers, at setup and teardown, where a resolution another
-  shard reported goes; `deliver_arp(address, mac)` hands it over on the owning thread with the current
-  stamp. The sink names only `wire` values, no device and no `net` type. A default sink discards; a stack over a
-  static IP brick leaves it so.
+- **ARP forwards.** `post_arp(address, mac)` can run on any thread. It places a resolution in one of the
+  destination's 64 preallocated slots and posts it to the inbox under the control lock. It reports whether the
+  destination accepted the resolution, had all slots in use, or had closed admission. `set_arp_sink({object, learn})`
+  registers the callback at setup and teardown. `deliver_arp(address, mac)` calls it on the owning thread with the
+  current stamp. The sink takes `wire` values and a timestamp. A default sink discards deliveries.
 - **`aloe::runtime::TaskScope`** -- the per-shard counting scope, shaped like the standard's
   `counting_scope`: `spawn`, `request_stop`, `join`, with no atomics because one thread uses it. With
   `TcpStack`, one task per connection runs in it. A spawned task's exception is logged and counted; it does not take the
@@ -89,8 +90,9 @@ per packet.
   per listener of the stack's config, each with a backlog ring as long as the connection table. `wake(now)`
   drains the brick's `poll_event()` and, per flag, detaches the matching parked wait and pushes it onto the
   run queue. `accept(port)` and `connect(peer)` return senders that complete with a `Stream`;
-  `connect(peer, deadline)` is the same connect, cancelled at `deadline` unless established by then, and the
-  hand-over disarms it. `cancel(index)` requests the slot's stop source and aborts the connection;
+  `connect(peer, deadline)` stops at `deadline` while a TCP result is pending. Selecting success or a terminal TCP
+  error disarms the connect deadline before the sender completes. `cancel(index)` requests the slot's stop source
+  and aborts the connection;
   `deadline(index, when)` arms the slot's one timer, whose fire is `cancel`; `release(index)` is the owner's
   last call, which stops every active wait and leaves the wait slot clean at once, and releases the brick's
   connection: the brick keeps one closed first until it ends, unless bytes are unread while its close is under way,
@@ -135,8 +137,8 @@ per packet.
   **Over a learning brick** (`net::LearnedNeighbours`) it registers the ARP sink in its constructor and its destructor
   removes it before any member goes; on a device with more than one queue it copies the `net::LearnedNeighboursConfig`
   and sets `report_unsolicited_replies`, so queue 0 reports, without storing them, the replies its siblings solicited;
-  and it has two counters, `forwards_dropped()`, the forwards that could not be allocated, and `forwards_rejected()`,
-  those a finished sibling refused.
+  `forwards_dropped()` counts the forwards that arrived while the destination's slots were all in use.
+  `forwards_rejected()` counts the forwards that arrived after the destination closed admission.
   **Over a static brick** (`net::StaticNeighbours`) every shard knows its neighbours from its own table: the stack
   registers no sink, sets no reporting switch, runs no forwarding pass and has neither counter, and the TCP brick
   beneath it compiles no ARP poll.
@@ -144,15 +146,11 @@ per packet.
   forwarding pass over `ip.resolved()`. `on_tick(now)` runs an empty TCP `process`, which publishes retry hints, then
   the wake pass. `on_flush(now)` runs the wake pass again, for the events timers and tasks raised, then TCP's
   `flush`. A program that wants another composition writes its own `IsStack` over the same bricks.
-- **ARP forwarding**, over learning bricks. Each resolution in `ip.resolved()` goes to every sibling once, after the
-  `process` that reported it; an empty tick forwards nothing. The sibling applies it through its ARP sink, which calls
-  `ip.apply_resolution(address, mac, now)` on its own thread: an entry the sibling holds is filled or updated, its
-  life extended only when it answers the sibling's own request, and nothing is created, so a reply is used only by a
-  shard that asked. It reports nothing, so shards never echo each other. One forward is one `detail::ArpForwardWork`
-  node per sibling, allocated with `std::nothrow` on that cold path and posted with `post_control`. An accepted node
-  runs once on the target, delivers through `deliver_arp` and frees itself; a rejected node, whose target has already
-  finished, is freed by the sender at once and counted in `forwards_rejected()`; a node that cannot be allocated is
-  counted in `forwards_dropped()`, and the sibling resolves the address itself when it needs it.
+- **ARP forwarding**, over learning bricks. After `process` reports a resolution in `ip.resolved()`, the stack
+  attempts one forward to every sibling. The sibling's ARP sink calls `ip.apply_resolution(address, mac, now)` on its
+  own thread. This can fill or update an existing entry and extends its life only when the resolution answers the
+  sibling's own request. An accepted forward runs through the inbox in order with ordinary work and returns its slot
+  after the callback. If a forward is dropped, the sibling uses its normal ARP retry to resolve the address.
 
 ## Usage
 
@@ -247,8 +245,8 @@ beside it.
 Four rules make the data path lock-free; debug builds assert them.
 
 1. Every member of a context, its scheduler's senders, its scope and its wheel runs on the owning thread,
-   except `Inbox::push` and `post_control`, and therefore `schedule()` from another thread, `Runtime::stop`
-   and `Runtime::spawn`.
+   except `Inbox::push`, `post_control` and `post_arp`. These allow cross-thread `schedule()`, `Runtime::stop`,
+   `Runtime::spawn` and ARP forwarding.
 2. A stop token handed to an operation on a shard is requested on that shard. The scope's stop source
    satisfies this because `Runtime::stop` arrives through the inbox, posted with `post_control`.
 3. Operations complete on the shard that owns them, so the receiver runs there too.
@@ -345,21 +343,15 @@ names the concrete `Scheduler`, whose senders say they complete where they start
 directly. The switch applies to every awaited sender, which is why threading contract rule 4 exists. A test
 pins the saving: a task awaiting a timer costs one wheel entry and no run-queue push.
 
-**Admission closes once, with the drain check.** A producer on another shard must know whether its node
-was taken, or it either leaks the node or frees one a shard will still run. `post_control` and `try_finish`
-share one mutex: a post that wins the lock before the final check leaves the inbox non-empty, so the check
-fails and the node runs; a post that loses finds admission closed and keeps the node. `drained()` stays a
-query, so nothing else can close a context by looking at it. The mutex is on the cold path only; packets,
-timers, tasks and the scheduler's `schedule()` never take it.
+**Admission closes once, with the drain check.** `post_control`, `post_arp` and `try_finish` share one mutex.
+A successful post before the final check leaves work for the shard to run. Once the check closes admission,
+`post_control` leaves the node with the caller and `post_arp` returns `Closed`. `drained()` stays a query. The
+mutex is used for these control posts, ARP slot return and the final drain check.
 
-**A forward node is owned by exactly one side.** A resolution is sent to a sibling in a node allocated for
-it. Either the target accepts the node and runs it, and the run frees it, or the target has closed admission,
-`post_control` returns false, and the sender frees it on the spot. No node is posted to an inbox nobody will
-read, and stop racing a burst of forwards leaks nothing. The allocation is `std::nothrow` because it runs
-inside `on_receive`, which must not throw; a failed one costs the sibling one ARP round trip later. Nothing bounds
-the forwards: each reported frame costs one allocation and one control post per sibling, so with learning bricks over
-several queues a flood of ARP replies, to us about addresses queue 0 does not hold or about ones it does, is a flood
-of forwards and of allocations on queue 0's shard.
+**The destination owns its forwarding slots.** Each slot carries an IP address and a MAC. It stays in use until
+its sink callback returns, and the callback runs outside the control lock. Posting a forward uses the preallocated
+node directly. Ordinary control posts use caller-owned nodes, so the stop can still be posted while every forward
+slot is in use.
 
 **Logging behind an alias.** Shards log only on cold paths, through [`log`](log.md)'s quill alias: a shard
 starting and draining, a task failing, a hook or pin failing. Nothing logs inside a tick.

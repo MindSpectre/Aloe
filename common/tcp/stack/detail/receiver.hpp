@@ -298,7 +298,7 @@ namespace aloe::tcp::detail {
 
         void receive_syn_sent(ControlBlock& block, Datagram& datagram, Segment segment) noexcept {
             const wire::TcpHeader& header = segment.header;
-            if (header.flags.has(wire::TcpFlag::Ack) && header.acknowledgement != block.send.nxt) {
+            if (header.flags.has(wire::TcpFlag::Ack) && !block.send.acknowledges_syn(header.acknowledgement)) {
                 ++context_.counters.dropped_unexpected;  // not an answer to our SYN
                 return;
             }
@@ -365,7 +365,7 @@ namespace aloe::tcp::detail {
             // as the listener Linux hands it to discards every RST; one with no ACK, or the right one, goes on to step
             // 3, which ends the half-open connection when it passed the sequence check.
             if (block.state == State::SynReceived && segment.header.flags.has(wire::TcpFlag::Ack) &&
-                segment.header.acknowledgement != block.send.nxt) {
+                !block.send.acknowledges_syn(segment.header.acknowledgement)) {
                 ++context_.counters.dropped_unexpected;
                 if (!rst) {
                     transmitter_.reply_reset(datagram.source, segment.header, segment.length());
@@ -709,7 +709,7 @@ namespace aloe::tcp::detail {
          * no ACK flag is dropped. One whose ACK is above SND.NXT, of what was never sent, or before
          * `SendSequence::ack_floor`, too old to be the peer's, is dropped whole, payload and FIN included, counted and
          * challenged; the bound is read only for an ACK below SND.UNA, so an in-order ACK pays one comparison. False
-         * when the segment goes no further. In SynReceived step 0 reset every ACK but SND.NXT, which passes.
+         * when the segment goes no further. In SynReceived step 0 checked that the ACK covers the submitted SYN-ACK.
          */
         [[nodiscard]] bool accept_ack(ControlBlock& block, const Segment& segment) noexcept {
             const wire::TcpHeader& header = segment.header;
@@ -741,7 +741,7 @@ namespace aloe::tcp::detail {
             const wire::TcpHeader& header = segment.header;
             const Sequence ack            = header.acknowledgement;
             if (block.state == State::SynReceived) {
-                assert(ack == block.send.nxt && "step 0 reset every other ACK in SynReceived");
+                assert(block.send.acknowledges_syn(ack) && "step 0 checked the SYN-ACK was submitted and acknowledged");
                 // Frees the SYN-ACK's entry: a sample, and the timer stopped with the queue empty.
                 acks_.handshake_acknowledged(block, ack, segment.ts_echo);
                 lifecycle_.accepted(block);
@@ -751,7 +751,7 @@ namespace aloe::tcp::detail {
                 acks_.on_ack(block, header, segment.payload_length, segment.ts_echo, segment.sack);
             if (outcome.advanced) {
                 lifecycle_.raise(block, stream::Event::Acked);
-                if (block.send.fin_sent && ack == block.send.nxt) {
+                if (block.send.fin_queued && ack == block.send.committed) {
                     lifecycle_.fin_acknowledged(block);
                 }
             }

@@ -19,7 +19,7 @@ namespace aloe::runtime {
 
     namespace detail {
 
-        /// The forwards a learning stack counts: those that could not be allocated, and those a sibling refused.
+        /// Forwards a learning stack could not post because the sibling's slots were full or admission was closed.
         struct ForwardCounts {
             std::uint64_t dropped  = 0;
             std::uint64_t rejected = 0;
@@ -125,13 +125,13 @@ namespace aloe::runtime {
         [[nodiscard]] StreamsType& streams() noexcept {
             return streams_;
         }
-        /// Forwards that could not be allocated; read on the shard or after it stopped.
+        /// Forwards dropped because the destination's slots were full. Read on the shard or after it stopped.
         [[nodiscard]] std::uint64_t forwards_dropped() const noexcept
             requires Ip::learns_neighbours
         {
             return forwards_.dropped;
         }
-        /// Forwards a finished sibling refused, freed by this shard; read on the shard or after it stopped.
+        /// Forwards rejected by a sibling that closed admission. Read on the shard or after it stopped.
         [[nodiscard]] std::uint64_t forwards_rejected() const noexcept
             requires Ip::learns_neighbours
         {

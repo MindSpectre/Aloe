@@ -137,16 +137,16 @@ namespace aloe::tcp {
         [[nodiscard]] std::size_t send(const std::span<const std::byte> bytes) noexcept {
             return stream::send(*this, bytes);
         }
-        /// The sequence after the last committed byte.
+        /// The sequence after the last committed byte, including sequence space assigned to the SYN or FIN.
         [[nodiscard]] Sequence committed() const noexcept {
-            return block_.send.nxt;
+            return block_.send.committed;
         }
         /// Everything before it reached the peer.
         [[nodiscard]] Sequence acknowledged() const noexcept {
             return block_.send.una;
         }
         [[nodiscard]] std::size_t unacknowledged() const noexcept {
-            return block_.send.flight();
+            return block_.send.committed.value - block_.send.una.value;
         }
         /// Segments in the retransmission queue: sent, or waiting to be, and not yet acknowledged whole.
         [[nodiscard]] std::size_t queued_segments() const noexcept {

@@ -385,11 +385,11 @@ does nothing. It reports nothing, so a forwarded resolution is never forwarded b
 shard that asked. A static brick has no `resolved()` and nothing to forward: every shard knows its neighbours from its
 own table, and the ARP frames that land on queue 0 teach nothing. The runtime's `TcpStack` over a learning brick does
 all of this (see the [runtime page](runtime.md)); it sets the flag itself when its queue's device has more than one
-queue. A hand-written multi-queue program sets the flag in the `LearnedNeighboursConfig` it gives every shard and owns
-the channel: one `loop::Inbox` per loop, and a `loop::Work` node carrying the address and the MAC, pushed to every
-other loop's inbox after each `process` that reported something and run there by a call to `apply_resolution`. Each
-`resolved()` list is forwarded once, after the `process` that filled it, never again on a pass that received nothing.
-A forward costs one node per sibling per reported frame, so a flood of replies is a flood of forwards.
+queue. Each runtime destination has 64 preallocated forwarding slots and drops additional forwards while all of them
+are in use. A hand-written multi-queue program sets the flag in the `LearnedNeighboursConfig` it gives every shard and
+owns the channel. It can use one `loop::Inbox` per loop and a `loop::Work` node carrying the address and the MAC, pushed
+to every other loop's inbox after each `process` that reported something and run there by a call to `apply_resolution`.
+Each `resolved()` list is forwarded once, after the `process` that filled it.
 
 **Where ARP departs from the RFCs and from Linux**, each with who decided it:
 
@@ -417,8 +417,8 @@ static table is the protection.
 
 **Deferred.** Flow rules come with later placement work; multicast reception with UDP; ICMP errors with phase 2.
 Fragments are dropped and counted, never reassembled. IPv4 options are accepted on receive, ignored, and never sent.
-Nothing bounds the forwards between shards under a flood of replies, with learning bricks over several queues. A table
-known at compile time, from a `constexpr` array or a file through `#embed`, would be a third policy and is not built.
+A table known at compile time, from a `constexpr` array or a file through `#embed`, would be a third policy and is
+not built.
 Nothing notices that a static neighbour died or changed its MAC: nothing probes a static entry, and the conflict
 counter and the connections' own timeouts are what an operator sees. The ARP table stays Aloe's own fixed table;
 abseil does not enter the project.

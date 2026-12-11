@@ -187,6 +187,8 @@ namespace aloe::tcp::detail {
             }
             record_transmission(block, node);
             if (first) {
+                assert(node.first == block.send.nxt && "first submissions are contiguous in sequence space");
+                block.send.nxt = node.first + node.length;
                 arm_after_send(block, first_into_empty);
             }
             return {};
@@ -483,8 +485,7 @@ namespace aloe::tcp::detail {
         /**
          * What is in flight: the flight less what is reported received, or, without SACK, less one segment per
          * duplicate ACK capped so a hole of one segment stays, and less what is lost and not resent. Linux's
-         * `tcp_packets_in_flight` in bytes. The flight is SND.NXT - SND.UNA, so a FIN that waits for the peer's window
-         * counts its one byte.
+         * `tcp_packets_in_flight` in bytes. The flight is SND.NXT - SND.UNA, counting sequence space submitted to TX.
          *
          * With SACK this is RFC 9937 6.2's estimate. Without SACK it departs from it, where the RFC is definite:
          * senders "MUST subtract out: min(RecoverFS, 1 SMSS for each preceding duplicate ACK in the fast recovery
@@ -837,7 +838,7 @@ namespace aloe::tcp::detail {
                                                                std::move(packet),
                                                                payload,
                                                                wire::TcpFlags{wire::TcpFlag::Ack, wire::TcpFlag::Psh},
-                                                               block.send.nxt,
+                                                               block.send.committed,
                                                                payload,
                                                                room(block, in_flight, window));
             if (!entry) {
@@ -850,7 +851,7 @@ namespace aloe::tcp::detail {
                 mark_retry(block);                                // emit counted the refusal
                 return false;
             }
-            block.send.nxt = block.send.nxt + static_cast<std::uint32_t>(count);
+            block.send.committed = block.send.nxt;
             block.recovery.on_sent(payload);
             // Limited when the congestion window leaves less than a segment after this send: Linux's "in flight >=
             // cwnd" (`tcp_write_xmit`), which counts segments, stated in bytes. Not `!may_send`: in bytes a window can
@@ -1612,9 +1613,8 @@ namespace aloe::tcp::detail {
          * (`on_retransmit_timeout`), which the wheel would otherwise fire one advance late, as Linux's at least one
          * jiffy. Either way the RTO stays the last resort.
          *
-         * The probe's end is the end of the segment sent again, which is SND.NXT but while a FIN waits for the window:
-         * Aloe's SND.NXT counts that FIN from the close, where Linux's `snd_nxt`, which `tlp_high_seq` takes, and RFC
-         * 8985's SND.NXT count only what was sent.
+         * The probe's end is the end of the last submitted segment. SND.NXT has that value even when a queued FIN
+         * waits for the window.
          *
          * Where this departs from `tcp_send_loss_probe` and RFC 8985 7.3: a probe never carries new data, where the RFC
          * says the sender "SHOULD transmit a previously unsent data segment, if one exists": none exists, since the

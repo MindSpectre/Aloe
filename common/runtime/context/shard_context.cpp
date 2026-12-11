@@ -18,6 +18,11 @@ namespace aloe::runtime {
           now_{start},
           timers_{config.timer_resolution, start},
           scope_{logger_, config.index, counters_} {
+        for (ArpForwardWork& slot : arp_forwards_) {
+            slot.target       = this;
+            slot.next_free    = free_arp_forward_;
+            free_arp_forward_ = &slot;
+        }
     }
 
     ShardContext* ShardContext::current() noexcept {
@@ -67,6 +72,23 @@ namespace aloe::runtime {
         return true;
     }
 
+    ShardContext::ArpPostResult ShardContext::post_arp(const wire::Ipv4Address address,
+                                                       const wire::MacAddress mac) noexcept {
+        const std::lock_guard lock{control_mutex_};
+        if (control_closed_) {
+            return ArpPostResult::Closed;
+        }
+        if (free_arp_forward_ == nullptr) {
+            return ArpPostResult::Full;
+        }
+        ArpForwardWork& slot = *free_arp_forward_;
+        free_arp_forward_    = slot.next_free;
+        slot.address         = address;
+        slot.mac             = mac;
+        inbox_.push(slot);
+        return ArpPostResult::Accepted;
+    }
+
     bool ShardContext::try_finish() noexcept {
         if (!stopping_) {
             return false;
@@ -77,6 +99,19 @@ namespace aloe::runtime {
         }
         control_closed_ = true;
         return true;
+    }
+
+    ShardContext::ArpForwardWork::ArpForwardWork() noexcept
+        : Work{&ArpForwardWork::deliver} {
+    }
+
+    void ShardContext::ArpForwardWork::deliver(loop::Work& work) noexcept {
+        auto& slot            = static_cast<ArpForwardWork&>(work);
+        ShardContext& context = *slot.target;
+        context.deliver_arp(slot.address, slot.mac);
+        const std::lock_guard lock{context.control_mutex_};
+        slot.next_free            = context.free_arp_forward_;
+        context.free_arp_forward_ = &slot;
     }
 
     void ShardContext::deliver_arp(const wire::Ipv4Address address, const wire::MacAddress mac) noexcept {

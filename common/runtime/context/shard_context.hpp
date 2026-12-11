@@ -4,7 +4,9 @@
 #include <aloe/log>
 #include <aloe/loop>
 #include <aloe/wire>
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <span>
@@ -24,9 +26,9 @@ namespace aloe::runtime {
      * @brief Everything of a shard that does not touch the device.
      *
      * Owns the run queue, the inbox, the timer wheel, the task scope, the tick stamp and the
-     * counters. One thread owns a context for its whole life; every member function except
-     * `loop::Inbox::push` and `post_control` runs on that thread. A thread-local pointer, `current()`, names
-     * the context the calling thread is running, which is how the scheduler tells same-shard from cross-shard.
+     * counters. One thread owns a context for its whole life. Other threads can push to the inbox, call
+     * `post_control`, and call `post_arp`. A thread-local pointer, `current()`, names the context the calling
+     * thread is running, which is how the scheduler tells same-shard from cross-shard.
      *
      * `run_once(now)` is its one verb: record the stamp, move the inbox's contents onto the run
      * queue, advance the wheel, run the work that was queued when the step began. Work queued
@@ -89,10 +91,16 @@ namespace aloe::runtime {
          */
         [[nodiscard]] bool post_control(loop::Work& work) noexcept;
 
+        enum class ArpPostResult : std::uint8_t { Accepted, Full, Closed };
+
+        /// Any thread. Posts a resolution in one of the destination's 64 slots under the control lock.
+        /// Reports whether admission is closed or all slots are in use. A slot is returned after delivery.
+        [[nodiscard]] ArpPostResult post_arp(wire::Ipv4Address address, wire::MacAddress mac) noexcept;
+
         /**
          * Shard thread. False while no stop is requested, without taking the lock. Otherwise rechecks
          * `drained()` under the control lock and, when it holds, closes admission atomically with the
-         * check: no later `post_control` succeeds. `Shard::run` exits on true.
+         * check for both `post_control` and `post_arp`. `Shard::run` exits on true.
          */
         [[nodiscard]] bool try_finish() noexcept;
 
@@ -163,6 +171,18 @@ namespace aloe::runtime {
         }
 
     private:
+        struct ArpForwardWork : loop::Work {
+            ArpForwardWork() noexcept;
+            static void deliver(loop::Work& work) noexcept;
+
+            ShardContext* target      = nullptr;
+            ArpForwardWork* next_free = nullptr;
+            wire::Ipv4Address address{};
+            wire::MacAddress mac{};
+        };
+
+        static constexpr std::size_t arp_forward_capacity = 64;
+
         std::uint16_t index_;
         log::Logger logger_;
         ShardCounters counters_;
@@ -176,6 +196,8 @@ namespace aloe::runtime {
         std::mutex control_mutex_{};
         bool control_closed_ = false;  ///< Guarded by `control_mutex_`.
         ArpSink arp_sink_{};
+        std::array<ArpForwardWork, arp_forward_capacity> arp_forwards_{};
+        ArpForwardWork* free_arp_forward_ = nullptr;  ///< Guarded by `control_mutex_`.
     };
 
 }  // namespace aloe::runtime

@@ -273,6 +273,9 @@ TEST_P(TcpProbes, ACloseWhileProbingHoldsTheFinUntilTheWindowOpens) {
     c->close();
     EXPECT_EQ(c->state(), aloe::tcp::State::FinWait1);
     EXPECT_TRUE(c->probing()) << "the FIN waits in the queue for the window: the probes go on";
+    EXPECT_EQ(c->committed(), c->acknowledged() + 1U) << "the queued FIN has its sequence number";
+    EXPECT_EQ(c->unacknowledged(), 1U) << "the committed sequence includes the FIN";
+    EXPECT_EQ(c->in_flight(), 0U) << "the queued FIN has not been submitted";
     EXPECT_TRUE(collect().empty()) << "no FIN into a zero window";
     advance(200ms);
     const auto probe = collect();
@@ -285,6 +288,7 @@ TEST_P(TcpProbes, ACloseWhileProbingHoldsTheFinUntilTheWindowOpens) {
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     EXPECT_TRUE(fin[0].tcp->flags.has(TcpFlag::Fin)) << "the ACK that opened the window sent the FIN";
+    EXPECT_EQ(c->in_flight(), 1U) << "submission puts the FIN in flight";
     receive(peer_.ack(fin[0]));
     EXPECT_EQ(c->state(), aloe::tcp::State::FinWait2);
     EXPECT_EQ(tcp_->counters().retransmits, 0U) << "the FIN's first send is no retransmission";
@@ -303,7 +307,7 @@ TEST_P(TcpProbes, AfterATimeoutTheAckOfTheDataLeavesAHeldFinToTheWindow) {
     ASSERT_EQ(resent.size(), 1U) << "the timeout's resend of the data, which starts the loss episode";
     EXPECT_FALSE(resent[0].tcp->flags.has(TcpFlag::Fin));
     peer_.set_window(0);
-    receive(peer_.ack(resent[0]));  // short of recover, the FIN's number: the episode would resend the next head
+    receive(peer_.ack(resent[0]));  // the data is acknowledged while the FIN still waits
     EXPECT_TRUE(collect().empty()) << "the next head is the FIN that never left: no FIN into a zero window";
     EXPECT_TRUE(c->probing());
     peer_.set_window(65535);
