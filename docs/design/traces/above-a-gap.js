@@ -54,7 +54,7 @@ Aloe.trace({
       "from": "peer",
       "call": "Receiver::receive_payload",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "1000 bytes in order: held on the receive queue as the packet they came in, as in the Inbound data trace, and owed an ACK at the flush.",
+      "text": "The first 1000 bytes use the connection's reserved receive node. All 2048 shared nodes are still available. The ACK is due at the flush.",
       "wire": {
         "dir": "in",
         "segment": "P. 1:1001(1000) ack 1 win 512 <nop,nop,TS val 100 ecr 0>"
@@ -74,7 +74,7 @@ Aloe.trace({
           ]
         },
         "shard": {
-          "nodes_available": 2047
+          "nodes_available": 2048
         }
       }
     },
@@ -134,7 +134,7 @@ Aloe.trace({
           "sack blocks": "2001:3001"
         },
         "shard": {
-          "nodes_available": 2046
+          "nodes_available": 2047
         }
       }
     },
@@ -186,7 +186,7 @@ Aloe.trace({
           "sack blocks": "4001:5001, 2001:3001"
         },
         "shard": {
-          "nodes_available": 2045
+          "nodes_available": 2046
         }
       },
       "line": 19
@@ -220,7 +220,7 @@ Aloe.trace({
           ]
         },
         "shard": {
-          "nodes_available": 2044
+          "nodes_available": 2045
         }
       }
     },
@@ -326,7 +326,7 @@ Aloe.trace({
           "sack blocks": null
         },
         "shard": {
-          "nodes_available": 2043
+          "nodes_available": 2044
         }
       },
       "line": 23

@@ -191,11 +191,11 @@ TEST_P(TcpWindow, OneByteCostsOneByteOfCreditAndKeepsTheEdge) {
 TEST_P(TcpWindow, PartialConsumeFreesNoNodeAndKeepsTheEdge) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    const std::size_t nodes = tcp_->nodes_available();
+    const std::size_t nodes = tcp_->reserved_nodes_available();
     receive(peer_.data(aloe::frames::pattern(10)));
     std::ignore = collect();
     c->consume(4);
-    EXPECT_EQ(tcp_->nodes_available(), nodes - 1) << "the packet still holds six bytes";
+    EXPECT_EQ(tcp_->reserved_nodes_available(), nodes - 1) << "the packet still holds six bytes";
     EXPECT_TRUE(collect().empty()) << "four bytes read move no edge";
     receive(peer_.data(aloe::frames::pattern(1)));
     const auto frames = collect();

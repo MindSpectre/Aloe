@@ -201,7 +201,7 @@ namespace aloe::tcp::detail {
         /// with the budget counted in `mss()`. `scaling` is whether both ends offered window scaling: the window then
         /// uses our shift, and the budget is what the field states under it.
         void open_receive(ControlBlock& block, const Sequence next, const bool scaling) noexcept {
-            block.receive.open(next);
+            block.receive.open(next, static_cast<std::uint32_t>(context_.config.receive_reserved));
             const std::optional<std::uint8_t> scale = scaling ? std::optional{context_.window_shift} : std::nullopt;
             const std::uint32_t budget              = ReceiveWindow::budget_of(context_.config.receive_segments,
                                                                                block.mss(),
@@ -776,7 +776,7 @@ namespace aloe::tcp::detail {
         /**
          * In-order payload, held for the application and acknowledged by the ACK policy. Refused, with an immediate
          * ACK that reports the last byte accepted and restates the edge, past the peer's FIN, past the per-connection
-         * cap of held packets or with the shared pool empty and data unread. The FIN behind refused data is not
+         * cap of held packets or with both the reserve and shared pool exhausted. The FIN behind refused data is not
          * consumed. A connection that holds something above a gap takes `receive_below_held` instead. False when
          * refused.
          */

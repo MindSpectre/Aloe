@@ -70,20 +70,19 @@ namespace aloe::tcp::detail {
             return take();
         }
 
-        /// Sets one free node aside: `acquire` cannot take it, `acquire_reserved` can. False when none is free to set
-        /// aside.
-        [[nodiscard]] bool reserve() noexcept {
-            if (available_ == reserved_) {
+        /// Sets free nodes aside for acquire_reserved(). Fails without changing the pool if too few are free.
+        [[nodiscard]] bool reserve(const std::size_t count = 1) noexcept {
+            if (count > available()) {
                 return false;
             }
-            ++reserved_;
+            reserved_ += count;
             return true;
         }
 
-        /// A reservation given back unused: the node is any node's again.
-        void unreserve() noexcept {
-            assert(reserved_ > 0 && "an unreserve without a reservation");
-            --reserved_;
+        /// Returns unused reservations to the shared pool.
+        void unreserve(const std::size_t count = 1) noexcept {
+            assert(reserved_ >= count && "an unreserve without a reservation");
+            reserved_ -= count;
         }
 
         /// A blank node from the ones set aside, spending one reservation; nothing when none is set aside.

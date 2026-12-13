@@ -100,7 +100,7 @@ Aloe.trace({
       "lane": "receiver",
       "call": "ReceiveQueue::hold",
       "at": "common/tcp/connection/detail/receive_queue.hpp",
-      "text": "receive_payload checks that the peer has not closed, that nothing waits above a gap and that the connection holds fewer than receive_segments packets. Then hold(): a node of the shard's held-packet pool takes the packet itself, with the payload's offset in the frame, 66 bytes in, and its length. RCV.NXT and the unread count move by 1000. Nothing was copied.",
+      "text": "receive_payload checks that the peer has not closed, that nothing waits above a gap and that the connection holds fewer than receive_segments packets. The first packet uses the connection's reserved node. hold() records its payload length and offset of 66 bytes, leaving the shared pool untouched. RCV.NXT and the unread count move by 1000. Nothing was copied.",
       "set": {
         "packets": {
           "P1": "1000 bytes · receive queue, held at offset 66"
@@ -116,7 +116,7 @@ Aloe.trace({
           ]
         },
         "shard": {
-          "nodes_available": 2047
+          "nodes_available": 2048
         }
       }
     },
@@ -185,7 +185,7 @@ Aloe.trace({
       "from": "app",
       "call": "Receiver::consume",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "consume(1000) advances the queue's front; the emptied packet and its node go back to their pools. Should a window update go now? Only when the window the budget allows, here 2896, is at least twice the window on offer, 1896, and moves the edge by the threshold: Linux's doubling rule. It is not, so nothing is sent.",
+      "text": "consume(1000) returns the packet to the device and restores the connection's reservation. Should a window update go now? Only when the window the budget allows, here 2896, is at least twice the window on offer, 1896, and moves the edge by the threshold: Linux's doubling rule. It is not, so nothing is sent.",
       "set": {
         "packets": {
           "P1": null
@@ -229,7 +229,7 @@ Aloe.trace({
           "on lists": "event, ACK"
         },
         "shard": {
-          "nodes_available": 2047
+          "nodes_available": 2048
         }
       }
     },

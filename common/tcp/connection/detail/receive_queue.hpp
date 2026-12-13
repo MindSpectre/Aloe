@@ -28,8 +28,9 @@ namespace aloe::tcp::detail {
         using Pool = HeldSegmentPool<Packet>;
 
         /// The peer's ISN is in: RCV.NXT follows it.
-        void open(const wire::TcpSequence next) noexcept {
-            next_ = next;
+        void open(const wire::TcpSequence next, const std::uint32_t reserved) noexcept {
+            next_     = next;
+            reserved_ = reserved;
         }
 
         /// RCV.NXT.
@@ -58,17 +59,14 @@ namespace aloe::tcp::detail {
 
         /**
          * Holds `length` payload bytes at `offset` of `packet`, in order: RCV.NXT moves past them. False, with the
-         * packet still the caller's, when the shared pool is empty and this queue already holds unread data.
-         * Each slot has one reservation. Only an empty in-order chain can spend it, so a reserved node is always
-         * the head, even if reassembly appends a run or shared nodes become available again.
+         * packet still the caller's, when both the connection's reserve and the shared pool are exhausted.
+         * Reservations count packets, independent of their indices. The first `reserved_` in-order packets use
+         * the reserve, and only the excess draws on shared capacity.
          */
         [[nodiscard]] bool
         hold(Pool& pool, Packet& packet, const std::uint32_t offset, const std::uint16_t length) noexcept {
-            std::optional<std::uint32_t> index = pool.acquire();
-            if (!index && chain_.empty()) {
-                index          = pool.acquire_reserved();
-                reserved_head_ = index.has_value();
-            }
+            const std::optional<std::uint32_t> index =
+                chain_.count < reserved_ ? pool.acquire_reserved() : pool.acquire();
             if (!index) {
                 return false;
             }
@@ -85,6 +83,10 @@ namespace aloe::tcp::detail {
         /// A run of held nodes that now follows RCV.NXT joins the tail, in order: RCV.NXT and the unread count move
         /// past its `bytes`. The nodes stay taken; `run` is left empty.
         void append(Pool& pool, NodeChain& run, const std::uint32_t bytes) noexcept {
+            // Reassembly used shared nodes. Charge the part that now fits in our reserve to it instead.
+            if (chain_.count < reserved_) {
+                pool.unreserve(std::min(run.count, reserved_ - chain_.count));
+            }
             pool.splice_back(chain_, run);
             next_    = next_ + bytes;
             unread_ += bytes;
@@ -109,33 +111,32 @@ namespace aloe::tcp::detail {
                 unread_                   -= taken;
                 if (node.length == 0) {
                     pool.release_front(chain_);
-                    restore_reserve(pool);
+                    if (chain_.count < reserved_) {
+                        restore_reserve(pool, 1);
+                    }
                 }
             }
         }
 
         /// Every held packet back to the pool.
         void release(Pool& pool) noexcept {
+            const auto used = std::min(chain_.count, reserved_);
             pool.release_all(chain_);
-            restore_reserve(pool);
+            restore_reserve(pool, used);
             unread_ = 0;
         }
 
     private:
-        /// Called just after the head went back, so there is a free node to set aside again.
-        void restore_reserve(Pool& pool) noexcept {
-            if (reserved_head_) {
-                [[maybe_unused]] const bool restored = pool.reserve();
-                assert(restored && "the reserved receive node just came back");
-                reserved_head_ = false;
-            }
+        static void restore_reserve(Pool& pool, const std::uint32_t count) noexcept {
+            [[maybe_unused]] const bool restored = pool.reserve(count);
+            assert(restored && "the reserved receive nodes just came back");
         }
 
-        wire::TcpSequence next_{};  ///< RCV.NXT.
-        std::size_t unread_ = 0;
+        wire::TcpSequence next_{};    ///< RCV.NXT.
+        std::uint32_t reserved_ = 0;  ///< This slot's in-order allowance.
+        std::size_t unread_     = 0;
         NodeChain chain_{};
-        bool closed_        = false;
-        bool reserved_head_ = false;
+        bool closed_ = false;
     };
 
 }  // namespace aloe::tcp::detail

@@ -155,6 +155,7 @@ TEST_P(TcpReceive, ThreeSegmentsGiveThreeChunksAndConsumeCrossesBoundaries) {
     ASSERT_NE(c, nullptr);
     const std::size_t nodes = tcp_->nodes_available();
     receive(peer_.data(text("abc")));
+    EXPECT_EQ(tcp_->nodes_available(), nodes) << "the first packet uses the connection's reserve";
     auto event = poll();
     ASSERT_TRUE(event.has_value());
     EXPECT_TRUE(event->events.readable());
@@ -164,7 +165,7 @@ TEST_P(TcpReceive, ThreeSegmentsGiveThreeChunksAndConsumeCrossesBoundaries) {
     EXPECT_EQ(c->unread().size(), 10U);
     EXPECT_EQ(chunk_sizes(*c), (std::vector<std::size_t>{3, 5, 2}));
     EXPECT_EQ(unread_of(*c), text("abcdefghij"));
-    EXPECT_EQ(tcp_->nodes_available(), nodes - 3);
+    EXPECT_EQ(tcp_->nodes_available(), nodes - 2);
     EXPECT_TRUE(burst_empty()) << "the held packets were moved out of the burst";
     EXPECT_TRUE(collect_queued().empty()) << "ordinary in-order data waits for flush";
 
@@ -172,7 +173,7 @@ TEST_P(TcpReceive, ThreeSegmentsGiveThreeChunksAndConsumeCrossesBoundaries) {
     EXPECT_EQ(c->unread().size(), 6U);
     EXPECT_EQ(chunk_sizes(*c), (std::vector<std::size_t>{4, 2}));
     EXPECT_EQ(unread_of(*c), text("efghij"));
-    EXPECT_EQ(tcp_->nodes_available(), nodes - 2) << "the first packet went back";
+    EXPECT_EQ(tcp_->nodes_available(), nodes - 1) << "the two remaining packets need one shared node";
     c->consume(6);
     EXPECT_TRUE(c->unread().empty());
     EXPECT_EQ(tcp_->nodes_available(), nodes);
@@ -368,7 +369,7 @@ TEST_P(TcpReceive, SlotCapDropsWithoutAdvancingAndRecovers) {
 }
 
 TEST_P(TcpReceive, ADrainedFlowKeepsReceivingWithTheSharedPoolFull) {
-    configure_tcp({.connections = 2, .receive_segments = 2, .receive_pool = 2});
+    configure_tcp({.connections = 2, .receive_segments = 2, .receive_pool = 1});
     auto* first = open_passive(peer_);
     ASSERT_NE(first, nullptr);
     aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
@@ -395,11 +396,79 @@ TEST_P(TcpReceive, ADrainedFlowKeepsReceivingWithTheSharedPoolFull) {
     EXPECT_EQ(unread_of(*first), text("ab"));
     EXPECT_EQ(tcp_->counters().dropped_no_node, 0U);
     first->consume(2);
+    EXPECT_EQ(tcp_->nodes_available(), 1U);
+}
+
+TEST_P(TcpReceive, EachFlowUsesItsReserveBeforeSharingAndReturnsOverflowFirst) {
+    configure_tcp({.connections = 2, .receive_segments = 4, .receive_pool = 2, .receive_reserved = 2});
+    ASSERT_EQ(tcp_->reserved_nodes_available(), 4U);
+    auto* first = open_passive(peer_);
+    ASSERT_NE(first, nullptr);
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+    auto* second = open_passive(other);
+    ASSERT_NE(second, nullptr);
+    receive(peer_.data(text("ab")));
+    receive(peer_.data(text("c")));
+    EXPECT_EQ(tcp_->nodes_available(), 2U);
+    receive(peer_.data(text("d")));
+    receive(peer_.data(text("e")));
+    ASSERT_EQ(tcp_->nodes_available(), 0U);
+    EXPECT_EQ(tcp_->reserved_nodes_available(), 2U);
+    receive(other.data(text("x")));
+    receive(other.data(text("y")));
+    ASSERT_EQ(unread_of(*second), text("xy"));
+    EXPECT_EQ(tcp_->reserved_nodes_available(), 0U);
+    first->consume(1);
+    EXPECT_EQ(tcp_->nodes_available(), 0U) << "the first packet still holds b";
+    first->consume(1);
+    ASSERT_EQ(tcp_->nodes_available(), 1U);
+    receive(other.data(text("z")));
+    EXPECT_EQ(tcp_->nodes_available(), 0U);
+    EXPECT_EQ(unread_of(*second), text("xyz"));
+    EXPECT_EQ(unread_of(*first), text("cde"));
+    first->consume(3);
+    second->consume(3);
+    EXPECT_EQ(tcp_->nodes_available(), 2U);
+    EXPECT_EQ(tcp_->reserved_nodes_available(), 4U);
+    EXPECT_EQ(tcp_->counters().dropped_no_node, 0U);
+}
+
+TEST_P(TcpReceive, AJoinedRunUsesTheRemainingReserveBeforeSharedNodes) {
+    configure_tcp({.connections = 1, .receive_segments = 7, .receive_pool = 3, .receive_reserved = 4});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto base = peer_.snd_nxt();
+    receive(peer_.segment(data_flags, text("c"), base + 2U, peer_.rcv_nxt()));
+    receive(peer_.segment(data_flags, text("d"), base + 3U, peer_.rcv_nxt()));
+    receive(peer_.segment(data_flags, text("e"), base + 4U, peer_.rcv_nxt()));
+    ASSERT_EQ(tcp_->nodes_available(), 0U);
+    receive(peer_.data(text("a")));
+    receive(peer_.data(text("b")));
+    ASSERT_EQ(unread_of(*c), text("abcde"));
+    EXPECT_EQ(tcp_->nodes_available(), 2U) << "two of the three joined packets now fit in the reserve";
+    EXPECT_EQ(tcp_->reserved_nodes_available(), 0U);
+    c->consume(1);
+    EXPECT_EQ(tcp_->nodes_available(), 3U);
+    c->consume(4);
+    EXPECT_EQ(tcp_->nodes_available(), 3U);
+    EXPECT_EQ(tcp_->reserved_nodes_available(), 4U);
+}
+
+TEST_P(TcpReceive, AZeroReserveSharesEveryReceiveNode) {
+    configure_tcp({.connections = 1, .receive_segments = 2, .receive_pool = 2, .receive_reserved = 0});
+    EXPECT_EQ(tcp_->reserved_nodes_available(), 0U);
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    receive(peer_.data(text("a")));
+    EXPECT_EQ(tcp_->nodes_available(), 1U);
+    receive(peer_.data(text("b")));
+    EXPECT_EQ(tcp_->nodes_available(), 0U);
+    c->consume(2);
     EXPECT_EQ(tcp_->nodes_available(), 2U);
 }
 
 TEST_P(TcpReceive, APartialReadKeepsTheReserveAndRefusedDataDoesNotAdvanceRcvNxt) {
-    configure_tcp({.connections = 3, .receive_segments = 2, .receive_pool = 2});
+    configure_tcp({.connections = 3, .receive_segments = 2, .receive_pool = 1});
     auto* first = open_passive(peer_);
     ASSERT_NE(first, nullptr);
     aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
@@ -430,9 +499,11 @@ TEST_P(TcpReceive, APartialReadKeepsTheReserveAndRefusedDataDoesNotAdvanceRcvNxt
 }
 
 TEST_P(TcpReceive, ReleasingAnUnreadReserveRestoresItForTheNextConnection) {
-    configure_tcp({.connections = 2, .receive_segments = 1, .receive_pool = 1});
+    configure_tcp({.connections = 2, .receive_segments = 3, .receive_pool = 1, .receive_reserved = 2});
     ASSERT_NE(open_passive(peer_), nullptr);
     receive(peer_.data(text("a")));
+    receive(peer_.data(text("b")));
+    receive(peer_.data(text("c")));
     std::ignore = collect();
     std::ignore = poll();
     for (std::uint16_t peer_port = 40001; peer_port <= 40004; ++peer_port) {
@@ -440,15 +511,17 @@ TEST_P(TcpReceive, ReleasingAnUnreadReserveRestoresItForTheNextConnection) {
         auto* c = open_passive(other);
         ASSERT_NE(c, nullptr);
         receive(other.data(text("x")));
-        ASSERT_EQ(unread_of(*c), text("x"));
+        receive(other.data(text("y")));
+        ASSERT_EQ(unread_of(*c), text("xy"));
         c->release();
         std::ignore = collect();
         EXPECT_EQ(tcp_->nodes_available(), 0U);
+        EXPECT_EQ(tcp_->reserved_nodes_available(), 2U);
     }
 }
 
 TEST_P(TcpReceive, OnlyInOrderDataCanUseTheReserveAndJoinAHeldRange) {
-    configure_tcp({.connections = 2, .receive_segments = 2, .receive_pool = 2});
+    configure_tcp({.connections = 2, .receive_segments = 2, .receive_pool = 1});
     ASSERT_NE(open_passive(peer_), nullptr);
     aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
     auto* c = open_passive(other);
@@ -462,9 +535,9 @@ TEST_P(TcpReceive, OnlyInOrderDataCanUseTheReserveAndJoinAHeldRange) {
     ASSERT_EQ(unread_of(*c), text("xy"));
     EXPECT_EQ(tcp_->counters().out_of_order_released, 0U);
     c->consume(1);
-    EXPECT_EQ(tcp_->nodes_available(), 0U) << "the reserved head came back";
+    EXPECT_EQ(tcp_->nodes_available(), 1U) << "the remaining packet fits in the reserve";
     c->consume(1);
-    EXPECT_EQ(tcp_->nodes_available(), 1U) << "the shared tail came back";
+    EXPECT_EQ(tcp_->nodes_available(), 1U);
 }
 
 // Above a gap: the peer offers no SACK, so every such segment is answered with a plain duplicate ACK.
@@ -634,7 +707,7 @@ TEST_P(TcpReceive, AtTheCapACoveringNewcomerTakesTheSlotItReplaces) {
 }
 
 TEST_P(TcpReceive, AnEmptyPoolTakesTheConnectionsOwnHighestNodeWithDataUnread) {
-    configure_tcp({.receive_segments = 4, .receive_pool = 4});
+    configure_tcp({.receive_segments = 3, .receive_pool = 2});
     auto* first = open_passive(peer_);
     ASSERT_NE(first, nullptr);
     aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};

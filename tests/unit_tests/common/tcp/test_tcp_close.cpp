@@ -283,11 +283,11 @@ TEST_P(TcpClose, AnInOrderFinReleasesWhatIsHeldAbove) {
     receive(peer_.segment(
         {TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(100), peer_.snd_nxt() + 2000U, peer_.rcv_nxt()));
     EXPECT_EQ(c->out_of_order_segments(), 1U);
-    EXPECT_EQ(tcp_->nodes_available(), nodes - 2);
+    EXPECT_EQ(tcp_->nodes_available(), nodes - 1);
     receive(peer_.fin());
     EXPECT_EQ(c->state(), State::CloseWait);
     EXPECT_EQ(c->out_of_order_segments(), 0U);
-    EXPECT_EQ(tcp_->nodes_available(), nodes - 1) << "only the in-order packet is still held";
+    EXPECT_EQ(tcp_->nodes_available(), nodes) << "only the in-order packet is still held";
     EXPECT_EQ(c->unread().size(), 10U);
 }
 
@@ -304,7 +304,7 @@ TEST_P(TcpClose, AnInOrderFinWithDataDoesNotJoinWhatIsHeldAbove) {
     EXPECT_EQ(c->state(), State::CloseWait);
     EXPECT_EQ(c->unread().size(), 10U);
     EXPECT_EQ(c->out_of_order_segments(), 0U);
-    EXPECT_EQ(tcp_->nodes_available(), nodes - 1);
+    EXPECT_EQ(tcp_->nodes_available(), nodes);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->acknowledgement, base + 11U) << "ten bytes and the FIN";
@@ -453,7 +453,7 @@ TEST_P(TcpClose, AbortSendsRstAndKeepsUnreadUntilRelease) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     receive(peer_.data(text("kept")));
-    const std::size_t nodes = tcp_->nodes_available();
+    const std::size_t nodes = tcp_->reserved_nodes_available();
     c->abort();
     EXPECT_EQ(c->state(), State::Closed);
     const auto frames = collect();
@@ -462,11 +462,11 @@ TEST_P(TcpClose, AbortSendsRstAndKeepsUnreadUntilRelease) {
     EXPECT_EQ(frames[0].tcp->sequence, c->committed());
     EXPECT_EQ(poll()->events, (Events{aloe::stream::Event::Readable, aloe::stream::Event::Closed}));
     EXPECT_EQ(c->unread().size(), 4U);
-    EXPECT_EQ(tcp_->nodes_available(), nodes);
+    EXPECT_EQ(tcp_->reserved_nodes_available(), nodes);
     EXPECT_EQ(wheel_.pending(), 0U);
     EXPECT_EQ(tcp_->counters().resets_sent, 1U);
     c->release();
-    EXPECT_EQ(tcp_->nodes_available(), nodes + 1);
+    EXPECT_EQ(tcp_->reserved_nodes_available(), nodes + 1);
     EXPECT_EQ(tcp_->counters().resets_sent, 1U) << "already closed: release sends nothing";
 }
 
