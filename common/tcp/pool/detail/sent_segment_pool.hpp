@@ -115,9 +115,9 @@ namespace aloe::tcp::detail {
      * first.
      *
      * Every node may keep a packet of the device's pool, and a second one while the copy fallback has one out, so
-     * that pool covers the receive descriptors, `receive_pool` held packets, `send_pool` kept packets and the copies
-     * out, the transmit ring, what the card holds and the open preparations. A connection sets a node aside for its
-     * FIN (`reserve`), so a close finds one whatever the others hold.
+     * that pool covers the receive descriptors, `receive_pool + connections` held packets, `send_pool` kept packets and
+     * the copies out, the transmit ring, what the card holds and the open preparations. A connection sets a node aside
+     * for its FIN (`reserve`), so a close finds one whatever the others hold.
      */
     template <device::IsPacket Packet>
     using SentSegmentPool = NodePool<SentSegment<Packet>>;

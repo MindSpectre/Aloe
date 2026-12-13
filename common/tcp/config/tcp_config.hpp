@@ -64,7 +64,8 @@ namespace aloe::tcp {
         std::size_t receive_segments = 512;
         std::uint32_t receive_window =
             0;  ///< The byte window when set, capped at what the slots hold; zero is half of what they hold.
-        std::size_t receive_pool          = 2048;  ///< Shared retained-packet nodes per shard.
+        /// Shared retained-packet nodes per shard. Each connection slot has one extra node for in-order progress.
+        std::size_t receive_pool          = 2048;
         /// Hard cap on queued data segments per connection: the send cap. The FIN may take one entry beyond it.
         std::size_t send_segments         = 32;
         std::size_t send_pool             = 2048;   ///< Shared retransmission-queue nodes per shard.

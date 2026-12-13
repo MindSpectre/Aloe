@@ -58,11 +58,17 @@ namespace aloe::tcp::detail {
 
         /**
          * Holds `length` payload bytes at `offset` of `packet`, in order: RCV.NXT moves past them. False, with the
-         * packet still the caller's, when the pool has no node free.
+         * packet still the caller's, when the shared pool is empty and this queue already holds unread data.
+         * Each slot has one reservation. Only an empty in-order chain can spend it, so a reserved node is always
+         * the head, even if reassembly appends a run or shared nodes become available again.
          */
         [[nodiscard]] bool
         hold(Pool& pool, Packet& packet, const std::uint32_t offset, const std::uint16_t length) noexcept {
-            const std::optional<std::uint32_t> index = pool.acquire();
+            std::optional<std::uint32_t> index = pool.acquire();
+            if (!index && chain_.empty()) {
+                index          = pool.acquire_reserved();
+                reserved_head_ = index.has_value();
+            }
             if (!index) {
                 return false;
             }
@@ -103,6 +109,7 @@ namespace aloe::tcp::detail {
                 unread_                   -= taken;
                 if (node.length == 0) {
                     pool.release_front(chain_);
+                    restore_reserve(pool);
                 }
             }
         }
@@ -110,14 +117,25 @@ namespace aloe::tcp::detail {
         /// Every held packet back to the pool.
         void release(Pool& pool) noexcept {
             pool.release_all(chain_);
+            restore_reserve(pool);
             unread_ = 0;
         }
 
     private:
+        /// Called just after the head went back, so there is a free node to set aside again.
+        void restore_reserve(Pool& pool) noexcept {
+            if (reserved_head_) {
+                [[maybe_unused]] const bool restored = pool.reserve();
+                assert(restored && "the reserved receive node just came back");
+                reserved_head_ = false;
+            }
+        }
+
         wire::TcpSequence next_{};  ///< RCV.NXT.
         std::size_t unread_ = 0;
         NodeChain chain_{};
-        bool closed_ = false;
+        bool closed_        = false;
+        bool reserved_head_ = false;
     };
 
 }  // namespace aloe::tcp::detail

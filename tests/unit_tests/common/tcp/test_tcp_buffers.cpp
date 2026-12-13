@@ -165,6 +165,8 @@ TEST(NodePool, AReservedNodeIsLeftForAcquireReserved) {
 TEST(NodePool, RejectsZeroAndUnrepresentableCountsBeforeAllocating) {
     EXPECT_THROW((std::ignore = Pool{0}), std::invalid_argument);
     EXPECT_THROW((std::ignore = Pool{static_cast<std::size_t>(aloe::tcp::detail::no_node)}), std::invalid_argument);
+    EXPECT_THROW((std::ignore = Pool{aloe::tcp::detail::no_node - 1U, 1}), std::invalid_argument);
+    EXPECT_THROW((std::ignore = Pool{2, aloe::tcp::detail::no_node}), std::invalid_argument);
 }
 
 TEST(NodePool, InsertAfterAndUnlinkAfterKeepTheChainInStep) {
