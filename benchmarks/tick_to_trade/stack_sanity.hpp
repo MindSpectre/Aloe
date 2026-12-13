@@ -25,6 +25,7 @@ namespace aloe::benchmarks {
                 problems += std::format(" {}={}", name, value);
             }
         };
+        expect_zero(tcp.dropped_bad_slice, "tcp.dropped_bad_slice");
         expect_zero(tcp.dropped_bad_header, "tcp.dropped_bad_header");
         expect_zero(tcp.dropped_bad_checksum, "tcp.dropped_bad_checksum");
         expect_zero(tcp.dropped_no_connection, "tcp.dropped_no_connection");

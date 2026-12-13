@@ -416,7 +416,8 @@ and in the loss state; and `recoveries` counts the episodes entered by either de
 |             | `time_wait_reset`                 | Waits ended by the peer's RST exactly at RCV.NXT.                                                                                                                                                               |
 |             | `time_wait_taken`                 | Released waits whose slot a new connection took at a full table, the oldest first.                                                                                                                              |
 |             | `time_wait_reopened`              | Waits ended by a SYN that opened a new connection on the same four-tuple (RFC 6191).                                                                                                                            |
-| Drops       | `dropped_bad_header`              | Unparseable headers and malformed option lists.                                                                                                                                                                 |
+| Drops       | `dropped_bad_slice`               | The TCP segment described by the IPv4 datagram extends past the end of the packet.                                                                                                                              |
+|             | `dropped_bad_header`              | Unparseable headers and malformed option lists.                                                                                                                                                                 |
 |             | `dropped_bad_checksum`            | A `Bad` verdict, or an `Unknown` one that failed the software check.                                                                                                                                            |
 |             | `dropped_no_connection`           | No connection, a `Closed` one's four-tuple included, and no listener; answered with RST unless it was one or its source has no next hop.                                                                        |
 |             | `dropped_unexpected`              | Valid segments the state does not admit: a stray answer in `SynSent`, a bad ACK in `SynReceived`, an ACK of unsent data, no ACK flag, data after the peer's FIN or past one remembered.                         |
@@ -1253,6 +1254,12 @@ larger than the unit, each acknowledged alone, never closes the byte window. Lin
 harmless because the budget is not the memory limit, the packet cap is, and RCV.NXT moves only while a slot is free; it
 is why the shift is the smallest that states the budget. Rounding one computed edge down each time instead would move
 the reconstructed edge left by up to a unit.
+
+**A held payload stays inside its packet.** Before parsing TCP, the receiver checks that the whole segment fits in
+the packet. A mismatch counts as `dropped_bad_slice` and the receiver drops the datagram without acknowledging it.
+The payload length fits in 16 bits. Its offset from the start of the frame needs 32 bits because a 65535-byte IPv4
+datagram follows a 14-byte Ethernet header. A partial read or an overlap trim can move the first unread byte past
+offset 65535. Both operations narrow the original range without copying the payload.
 
 **A segment above a gap is held as the packet it arrived in.** A segment whose payload or FIN starts above RCV.NXT
 inside the window goes on through the first checks. A RST on it is challenged unless it stands at one of the positions

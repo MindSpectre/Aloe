@@ -115,6 +115,7 @@ namespace aloe::tcp {
         /// Waits ended by a SYN that opened a new connection on the same four-tuple.
         std::uint64_t time_wait_reopened              = 0;
 
+        std::uint64_t dropped_bad_slice     = 0;  ///< The TCP segment extends beyond its packet.
         std::uint64_t dropped_bad_header    = 0;
         std::uint64_t dropped_bad_checksum  = 0;
         /// Segments for a flow the table does not hold, a Closed connection's included, that open no connection; each

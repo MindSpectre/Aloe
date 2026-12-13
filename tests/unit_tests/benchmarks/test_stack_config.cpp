@@ -65,6 +65,7 @@ TEST(StackConfig, ALoneOrderIsProbedNoEarlierThanTheRetransmissionTimeout) {
 TEST(StackSanity, FailsOnEveryDropAndRefusal) {
     EXPECT_EQ(failure_for({}, {}, {}), "");
     const Counter<TcpCounters> tcp[] = {
+        {&TcpCounters::dropped_bad_slice,        "tcp.dropped_bad_slice"       },
         {&TcpCounters::dropped_bad_header,       "tcp.dropped_bad_header"      },
         {&TcpCounters::dropped_bad_checksum,     "tcp.dropped_bad_checksum"    },
         {&TcpCounters::dropped_no_connection,    "tcp.dropped_no_connection"   },

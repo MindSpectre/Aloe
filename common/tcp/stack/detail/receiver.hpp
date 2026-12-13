@@ -60,6 +60,12 @@ namespace aloe::tcp::detail {
         /// One datagram IP sorted out, at the context's stamp; the packet is moved out when it is held.
         void on_datagram(Datagram& datagram) noexcept {
             ++context_.counters.segments_received;
+            // Check the whole segment before l4() forms its span. Every trim below only narrows this range.
+            const std::uint32_t l4_offset = std::uint32_t{datagram.l3_offset} + datagram.l3_length;
+            if (l4_offset + datagram.l4_length > datagram.packet.size()) {
+                ++context_.counters.dropped_bad_slice;
+                return;
+            }
             const std::span<std::byte> l4               = datagram.l4();
             const std::optional<wire::TcpHeader> header = wire::TcpHeader::parse(l4);
             if (!header) {
@@ -67,7 +73,7 @@ namespace aloe::tcp::detail {
                 return;
             }
             Segment segment{.header         = *header,
-                            .payload_offset = header->data_offset,
+                            .frame_offset   = l4_offset + header->data_offset,
                             .payload_length = static_cast<std::uint16_t>(l4.size() - header->data_offset),
                             .mss            = std::nullopt,
                             .base_hash      = 0,
@@ -172,7 +178,7 @@ namespace aloe::tcp::detail {
         /// What the receive path parsed from one datagram.
         struct Segment {
             wire::TcpHeader header{};
-            std::uint16_t payload_offset = 0;  ///< From the start of `l4()`: the data offset.
+            std::uint32_t frame_offset   = 0;  ///< First payload byte in the frame, after any overlap trim.
             std::uint16_t payload_length = 0;
             std::optional<std::uint16_t> mss;  ///< From the options of a SYN.
             std::uint32_t base_hash = 0;
@@ -678,9 +684,9 @@ namespace aloe::tcp::detail {
                     --trim;
                 }
                 assert(trim <= segment.payload_length);
-                segment.payload_offset = static_cast<std::uint16_t>(segment.payload_offset + trim);
-                segment.payload_length = static_cast<std::uint16_t>(segment.payload_length - trim);
-                header.sequence        = next;
+                segment.frame_offset   += trim;
+                segment.payload_length  = static_cast<std::uint16_t>(segment.payload_length - trim);
+                header.sequence         = next;
             }
             // A bare FIN is in order at any window, as Linux's `tcp_data_queue` takes it, where RFC 9293's table
             // refuses it at a zero window.
@@ -787,9 +793,7 @@ namespace aloe::tcp::detail {
                 ack_now(block, Edge::Restate);
                 return false;
             }
-            const auto offset =
-                static_cast<std::uint16_t>(datagram.l3_offset + datagram.l3_length + segment.payload_offset);
-            if (!block.receive.hold(context_.pool, datagram.packet, offset, segment.payload_length)) {
+            if (!block.receive.hold(context_.pool, datagram.packet, segment.frame_offset, segment.payload_length)) {
                 ++context_.counters.dropped_no_node;
                 ack_now(block, Edge::Restate);
                 return false;
@@ -828,10 +832,8 @@ namespace aloe::tcp::detail {
                 ack_now(block, Edge::Restate);
                 return false;
             }
-            const auto offset =
-                static_cast<std::uint16_t>(datagram.l3_offset + datagram.l3_length + segment.payload_offset);
-            const auto hold = [this, &block, &datagram, &segment, offset] {
-                return block.receive.hold(context_.pool, datagram.packet, offset, segment.payload_length);
+            const auto hold = [this, &block, &datagram, &segment] {
+                return block.receive.hold(context_.pool, datagram.packet, segment.frame_offset, segment.payload_length);
             };
             if (!hold() && (!make_room(block, next) || !hold())) {
                 ++context_.counters.dropped_no_node;
@@ -891,12 +893,14 @@ namespace aloe::tcp::detail {
             if (segment.payload_length > 0) {
                 // At the cap or with the pool empty the queue first places what needs no new node: a duplicate, or a
                 // newcomer that takes the slot of a node it replaces. Only a newcomer that needs one asks `make_room`.
-                const bool room = context_.slot_free(block) && context_.pool.available() > 0;
-                const auto offset =
-                    static_cast<std::uint16_t>(datagram.l3_offset + datagram.l3_length + segment.payload_offset);
-                const auto insert = [this, &block, &datagram, &segment, offset, sequence](const bool fresh_node) {
-                    return block.reassembly.insert(
-                        context_.pool, datagram.packet, offset, segment.payload_length, sequence, fresh_node);
+                const bool room   = context_.slot_free(block) && context_.pool.available() > 0;
+                const auto insert = [this, &block, &datagram, &segment, sequence](const bool fresh_node) {
+                    return block.reassembly.insert(context_.pool,
+                                                   datagram.packet,
+                                                   segment.frame_offset,
+                                                   segment.payload_length,
+                                                   sequence,
+                                                   fresh_node);
                 };
                 auto inserted = insert(room);
                 if (inserted.placed == ReassemblyQueue<Packet>::Placed::NoNode && !room && make_room(block, sequence)) {
