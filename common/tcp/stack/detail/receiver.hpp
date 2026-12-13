@@ -294,12 +294,7 @@ namespace aloe::tcp::detail {
             // `mss()` is final: the window opens, and the SYN-ACK carries its first offer.
             open_receive(block, segment.header.sequence + 1, peer_shift.has_value());
             block.timestamps.sent_ack(block.receive.next());  // what the SYN-ACK acknowledges, as Linux's rcv_wup
-            // Arms the timer on a send or an ARP wait; a refused send leaves the SYN-ACK to the RTO.
-            std::ignore = transmitter_.queue_control(
-                block, wire::TcpFlags{wire::TcpFlag::Syn, wire::TcpFlag::Ack}, block.send.iss);
-            if (!block.timer.armed()) {
-                transmitter_.arm_retransmit(block);
-            }
+            transmitter_.queue_control(block, wire::TcpFlags{wire::TcpFlag::Syn, wire::TcpFlag::Ack}, block.send.iss);
         }
 
         void receive_syn_sent(ControlBlock& block, Datagram& datagram, Segment segment) noexcept {
@@ -1076,7 +1071,7 @@ namespace aloe::tcp::detail {
             if (segment.header.flags.has(wire::TcpFlag::Ack) || !at_first_syn(block, arrived)) {
                 return false;
             }
-            if (may_answer(block)) {
+            if (!block.awaiting_send() && may_answer(block)) {
                 transmitter_.mark_head_lost(block);
                 std::ignore = transmitter_.resend(block, block.queue.head());
             }

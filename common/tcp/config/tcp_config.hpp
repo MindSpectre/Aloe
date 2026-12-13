@@ -80,7 +80,7 @@ namespace aloe::tcp {
         /// Data and FIN retransmits since the last ACK of new data, or unanswered zero-window probes and resends into
         /// the peer's closed window since the last acceptable ACK, before TimedOut.
         std::uint8_t data_retries         = 15;
-        /// Expiries of the retransmission timer or the probe timer before a released connection is given up; the
+        /// Submitted RTO resends or probe timer expiries before a released connection is given up; the
         /// smaller of it and `data_retries` applies. Linux's tcp_orphan_retries, as a count.
         std::uint8_t released_retries     = 8;
         /// The least a released connection waits in FinWait2 for the peer's FIN; the wait is the larger of it and 3.5
@@ -111,8 +111,10 @@ namespace aloe::tcp {
             std::chrono::milliseconds{40};    ///< What a tail probe waits beyond two round trips when one segment is in
                                               ///< flight: the peer's delayed ACK. Linux uses its minimum RTO.
         std::uint8_t retransmit_defers  = 1;  ///< Deferred resends of one segment before the copy fallback.
-        core::Duration unresolved_retry = std::chrono::milliseconds{10};  ///< A SYN waiting for ARP; not a try.
+        core::Duration unresolved_retry = std::chrono::milliseconds{10};  ///< Interval between ARP polls.
         std::uint16_t unresolved_polls  = 300;  ///< Polls before Unresolved: 3 s by default, Linux's ARP bound.
+        core::Duration tx_retry         = std::chrono::milliseconds{1};  ///< Retry a queued send blocked locally.
+        core::Duration tx_timeout = std::chrono::seconds{1};  ///< From the first TX stall, including later ARP waits.
 
         /// The least time between two answers that go through the limiter, per connection (RFC 5961 section 7):
         /// challenge ACKs, and the ACK for a refused segment that occupies no sequence space or carries a SYN. Zero
@@ -162,8 +164,11 @@ namespace aloe::tcp {
             if (ephemeral_first == 0 || ephemeral_first > ephemeral_last) {
                 throw std::invalid_argument{"TcpConfig: the ephemeral range must be non-empty and exclude port 0"};
             }
-            if (rto_initial <= core::Duration::zero() || unresolved_retry <= core::Duration::zero()) {
-                throw std::invalid_argument{"TcpConfig: rto_initial and unresolved_retry must be positive"};
+            if (tx_retry <= core::Duration::zero() || tx_timeout <= core::Duration::zero() ||
+                unresolved_retry <= core::Duration::zero() || tx_retry > core::Duration::max() / 4 ||
+                tx_timeout > core::Duration::max() / 4 || unresolved_retry > core::Duration::max() / 4) {
+                throw std::invalid_argument{"TcpConfig: tx_retry, tx_timeout and unresolved_retry must be positive and "
+                                            "fit a quarter of core::Duration"};
             }
             if (rto_min <= core::Duration::zero() || rto_min < resolution) {
                 throw std::invalid_argument{

@@ -37,6 +37,7 @@ namespace aloe::tcp::detail {
     enum class TimerExpiry : std::uint8_t {
         Handled,       ///< Resent, probed or polled, and re-armed as it needs: nothing is left.
         TimedOut,      ///< The retry cap ran out: the connection ends `TimedOut`.
+        TxTimedOut,    ///< The local TX deadline expired.
         UserTimedOut,  ///< The user timeout ran out: the same end, counted apart.
         Unresolved,    ///< The next hop never answered ARP: the connection ends `Unresolved`.
     };
@@ -122,6 +123,11 @@ namespace aloe::tcp::detail {
             for (ControlBlock* block = deferred_.front(); block != nullptr;) {
                 ControlBlock* next       = DeferredList::next_of(*block);  // a resend that leaves may unlink block
                 const std::size_t before = writable(*block);
+                // A loan can come back before the local retry tick. Never bypass an ARP wait or an expired deadline.
+                if (block->timer_kind == TimerKind::TxRetry && head(*block).waiting &&
+                    context_.now < block->send_wait.tx_deadline && !user_timed_out(*block)) {
+                    std::ignore = submit_head(*block, false);
+                }
                 resend_lost(*block);
                 retry_probe(*block);
                 hint_if_writable_rose(*block, before);
@@ -130,16 +136,20 @@ namespace aloe::tcp::detail {
         }
 
         // The queue.
-        /// Queues a SYN or SYN-ACK at `sequence` and transmits it. The entry stays when the send fails, for the
-        /// timer; `Refused`, counted, when no node is free.
-        [[nodiscard]] std::expected<void, net::SendError>
-        queue_control(ControlBlock& block, const wire::TcpFlags flags, const Sequence sequence) noexcept {
-            const std::optional<std::uint32_t> entry = enqueue(block, Packet{}, 0, flags, sequence, 1, room(block));
-            if (!entry) {
-                ++context_.counters.send_refused;
-                return std::unexpected{net::SendError::Refused};
+        /// Admission checked the node before allocating the slot. The first send can still wait for ARP or TX.
+        void queue_control(ControlBlock& block, const wire::TcpFlags flags, const Sequence sequence) noexcept {
+            [[maybe_unused]] const auto entry = enqueue(block, Packet{}, 0, flags, sequence, 1, room(block));
+            assert(entry && *entry == block.queue.head() && "the handshake has a queue node");
+            std::ignore = submit_head(block, false);
+        }
+
+        /// A FIN behind data leaves the timer to that data. Once at the head a failed first send gets a local wait.
+        void send_fin(ControlBlock& block, const std::uint32_t index) noexcept {
+            if (index == block.queue.head()) {
+                std::ignore = submit_head(block, false);
+            } else {
+                std::ignore = transmit_entry(block, index);
             }
-            return transmit_entry(block, *entry);
         }
 
         /// The FIN's entry, on the node Established set aside for it; the stack's own, so the send cap does not hold
@@ -155,10 +165,8 @@ namespace aloe::tcp::detail {
          * or FIN entry without a packet takes one from IP first. A success stamps the entry and counts a control
          * segment for a SYN or FIN; either way the packet holds its frame from then on. The first transmission of an
          * entry that left moves the timer (`arm_after_send`): the tail probe from now when one may be scheduled, else
-         * the RTO when the segment went into an empty queue. Over a brick that learns its neighbours, the first
-         * transmission of the only entry that found no next hop, a SYN, SYN-ACK or FIN, arms the ARP poll; a brick
-         * that does not learn never answers `Unresolved`, and no poll is compiled over it. A data segment that found
-         * none is not kept: `commit` refuses it.
+         * the RTO when the segment went into an empty queue. The caller handles local failures. A data segment
+         * refused at commit is never kept.
          */
         [[nodiscard]] std::expected<void, net::SendError> transmit_entry(ControlBlock& block,
                                                                          const std::uint32_t index) noexcept {
@@ -178,11 +186,6 @@ namespace aloe::tcp::detail {
                 emit(block, node.packet, node.framed, node.first, node.flags, node.flags.has(wire::TcpFlag::Syn));
             node.framed = true;
             if (!sent) {
-                if constexpr (Ip::learns_neighbours) {
-                    if (first_into_empty && node.payload == 0 && sent.error() == net::SendError::Unresolved) {
-                        arm_poll(block);
-                    }
-                }
                 return sent;
             }
             record_transmission(block, node);
@@ -264,6 +267,9 @@ namespace aloe::tcp::detail {
          * moves (`restart_rto`). It returns nothing: what left shows on the entries, which no longer owe a resend.
          */
         void resend_lost(ControlBlock& block) noexcept {
+            if (block.awaiting_send()) {
+                return;  // one local retry owns the head, including its RTO accounting
+            }
             std::uint32_t index = block.queue.first_lost(send_pool_);
             while (index != no_node) {
                 if (!handshaking(block) && !block.recovery.may_send(in_flight_bytes(block))) {
@@ -374,6 +380,9 @@ namespace aloe::tcp::detail {
         template <std::invocable<const SentNode&> Each>
         [[nodiscard]] Freed acknowledge(ControlBlock& block, const Sequence ack, Each&& each) noexcept {
             const Freed freed = block.queue.acknowledge(send_pool_, ack, block.send.una, std::forward<Each>(each));
+            if (block.awaiting_send() && freed.length != 0) {
+                disarm(block);  // the pending head was acknowledged, even if another entry follows it
+            }
             settle_pending_probe(block);
             settle_deferred(block);
             return freed;
@@ -424,16 +433,6 @@ namespace aloe::tcp::detail {
             return block.queue.in_flight(send_pool_);
         }
 
-        /// The ARP poll holds this connection's timer: its first send found no next hop. Never, over a brick that does
-        /// not learn.
-        [[nodiscard]] bool awaiting_next_hop(const ControlBlock& block) const noexcept {
-            if constexpr (Ip::learns_neighbours) {
-                return block.timer_kind == TimerKind::ArpPoll;
-            } else {
-                return false;  // no next hop is resolved on the wire, so no poll is ever armed
-            }
-        }
-
         /// The head is marked received (`RetransmissionQueue::head_reported`): after an ACK that moved SND.UNA, the
         /// peer reneged on what it reported.
         [[nodiscard]] bool head_reported(const ControlBlock& block) const noexcept {
@@ -462,6 +461,9 @@ namespace aloe::tcp::detail {
         /// and none waits for its packet to send one, so the connection leaves the deferred list, and the flush finds
         /// no wait it could take for a tail probe's (`retry_probe`).
         void clear_all_lost(ControlBlock& block) noexcept {
+            if (block.awaiting_send()) {
+                disarm(block);  // the undo withdrew the pending resend
+            }
             block.queue.clear_all_lost(send_pool_);
             settle_deferred(block);
         }
@@ -631,6 +633,9 @@ namespace aloe::tcp::detail {
          * `tcp_rack_mark_lost` adds 2 ms (`TCP_TIMEOUT_MIN_US`) to the wait, where RFC 8985 leaves the choice.
          */
         void set_timer(ControlBlock& block, const core::Duration wait) noexcept {
+            if (block.awaiting_send()) {
+                return;
+            }
             if (wait > core::Duration::zero()) {
                 block.timer_kind = TimerKind::Reorder;
                 wheel_.arm(block.timer, std::min(context_.now + wait, block.rto_at));
@@ -669,6 +674,9 @@ namespace aloe::tcp::detail {
         }
 
         void disarm(ControlBlock& block) noexcept {
+            if (block.awaiting_send()) {
+                block.send_wait = {};
+            }
             wheel_.cancel(block.timer);
             block.timer_kind = TimerKind::None;
         }
@@ -701,8 +709,8 @@ namespace aloe::tcp::detail {
         /**
          * The connection's timer fired, unarmed by the wheel; its kind says what for. The RTO marks what it holds lost
          * and resends the head, the reordering timer runs RACK's detection again and resends what it marks, the tail
-         * probe sends the last segment sent again, the ARP poll, which only a brick that learns its neighbours arms,
-         * tries again the send that never left, the zero-window probe timer probes, and each arms what guards the
+         * probe sends the last segment sent again, the ARP and TX timers resume the pending head, the zero-window
+         * probe timer probes, and each arms what guards the
          * connection next. Says what is left for the caller: nothing, or the end of a connection that the retries, the
          * user timeout or a silent next hop gave up on, which is the Lifecycle's to carry out.
          */
@@ -716,11 +724,13 @@ namespace aloe::tcp::detail {
                     return on_reorder_timeout(block);
                 case TimerKind::ArpPoll:
                     if constexpr (Ip::learns_neighbours) {
-                        return on_arp_poll(block);
+                        return on_local_retry(block, true);
                     } else {
                         assert(false && "only a brick that learns its neighbours arms the ARP poll");
                         break;
                     }
+                case TimerKind::TxRetry:
+                    return on_local_retry(block, false);
                 case TimerKind::Probe:
                     return on_probe_timeout(block);
                 case TimerKind::TailProbe:
@@ -1180,14 +1190,12 @@ namespace aloe::tcp::detail {
         }
 
         /// A transmission of the entry left, from its packet or as a copy: stamped, on the queue too when it carries
-        /// payload (the idle restart's clock), counted as a control segment for a SYN or FIN, and the ARP poll's count
-        /// cleared.
+        /// payload (the idle restart's clock), counted as a control segment for a SYN or FIN.
         void record_transmission(ControlBlock& block, SentNode& node) noexcept {
             block.queue.sent(node, context_.now);
             if (node.control()) {
                 ++context_.counters.control_segments_sent;
             }
-            block.unresolved_polls = 0;
         }
 
         /**
@@ -1349,7 +1357,7 @@ namespace aloe::tcp::detail {
             if (into_empty) {
                 block.rto_at = rto_deadline(block, block.rtt.rto());
             }
-            if (block.timer_kind == TimerKind::Reorder) {
+            if (block.timer_kind == TimerKind::Reorder || block.awaiting_send()) {
                 return;
             }
             if (probe_schedulable(block)) {
@@ -1449,11 +1457,64 @@ namespace aloe::tcp::detail {
             }
         }
 
-        /// A SYN, SYN-ACK or FIN whose first send found no next hop: tried again every `unresolved_retry`, as no retry.
-        /// Instantiated only over a brick that learns its neighbours.
-        void arm_poll(ControlBlock& block) noexcept {
-            block.timer_kind = TimerKind::ArpPoll;
-            wheel_.arm(block.timer, context_.now + context_.config.unresolved_retry);
+        /// Keep the original TX deadline across changes of wait. Pure ARP resolution has its own poll budget.
+        void arm_local(ControlBlock& block, const TimerKind kind) noexcept {
+            const bool tx = kind == TimerKind::TxRetry;
+            if (tx && block.send_wait.tx_deadline == core::TimePoint::max()) {
+                block.send_wait.tx_deadline = context_.now + context_.config.tx_timeout;
+            }
+            const core::Duration delay = tx ? context_.config.tx_retry : context_.config.unresolved_retry;
+            block.timer_kind           = kind;
+            wheel_.arm(block.timer, std::min(rto_deadline(block, delay), block.send_wait.tx_deadline));
+        }
+
+        /**
+         * The head owns the send timer until it leaves or an ACK retires it. An unsent SYN, SYN-ACK or FIN
+         * gets its first transmission. Otherwise this is the one resend requested by the RTO, even when a
+         * loan return at the flush or a local retry completes it. Only an unsuccessful ARP poll spends a poll.
+         */
+        [[nodiscard]] TimerExpiry submit_head(ControlBlock& block, const bool arp_poll) noexcept {
+            const auto index     = block.queue.head();
+            const SentNode& node = send_pool_.node(index);
+            const bool retry     = node.transmits != 0;
+            const auto sent      = retry ? resend(block, index) : transmit_entry(block, index);
+            if (!sent || node.waiting) {
+                if constexpr (Ip::learns_neighbours) {
+                    if (!sent && sent.error() == net::SendError::Unresolved) {
+                        if (arp_poll && ++block.send_wait.arp_polls >= context_.config.unresolved_polls) {
+                            return TimerExpiry::Unresolved;
+                        }
+                        arm_local(block, TimerKind::ArpPoll);
+                        return TimerExpiry::Handled;
+                    }
+                }
+                arm_local(block, TimerKind::TxRetry);
+                return TimerExpiry::Handled;
+            }
+            if (retry) {
+                if (!block.send_wait.window_probe) {
+                    ++block.retransmit_count;
+                }
+                ++context_.counters.retransmits;
+                block.rtt.back_off(context_.config.rto_max);
+                arm_retransmit(block);
+            }
+            block.send_wait = {};
+            return TimerExpiry::Handled;
+        }
+
+        /// Local retries do not repeat the loss transition or spend another probe.
+        [[nodiscard]] TimerExpiry on_local_retry(ControlBlock& block, const bool arp_poll) noexcept {
+            if (user_timed_out(block)) {
+                return TimerExpiry::UserTimedOut;
+            }
+            if (context_.now >= block.send_wait.tx_deadline) {
+                return TimerExpiry::TxTimedOut;
+            }
+            const std::size_t before = writable(block);
+            const TimerExpiry result = submit_head(block, arp_poll);
+            hint_if_writable_rose(block, before);
+            return result;
         }
 
         /// The next probe (`ZeroWindowProbe::deadline`).
@@ -1463,30 +1524,10 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * The RTO ran out: one retry. First the user timeout, counted from the head's first transmission on a
-         * synchronized connection, and then the cap may give the connection up instead: `retries` in the handshake and
-         * `data_retry_cap` after it, `data_retries` or for a released connection the smaller of it and
-         * `released_retries`, against the expiries since the last ACK of new data (`retransmit_count`). On a
-         * synchronized connection its owner holds whose peer's window is zero the expiry counts with the zero-window
-         * probes instead, as an unanswered one (`ZeroWindowProbe::unanswered`), which every acceptable ACK clears
-         * (`AckProcessor::update_probing`): the connection stays open while the peer answers and ends after
-         * `data_retries` such expiries in a row with no acceptable ACK between them, and the retry count stands where
-         * it stood, so they bring it no nearer to the cap once the window opens. A run's first expiry, which may set
-         * the policy's target again, is one with no expiry at an open window since the last ACK of new data, as Linux's
-         * `tcp_enter_loss` reads `!icsk_retransmits`, which its closed-window branch never moves: the first at an open
-         * window, every one at a closed window until then. Unless given up, the expiry marks what it holds lost
-         * (`mark_timeout`), puts a
-         * synchronized connection in the loss state (`LossRecovery::on_timeout`), where the policy's window restarts at
-         * what is in flight after the marking plus one segment, and resends the head, one segment and no more, as
-         * Linux's `tcp_retransmit_timer` does, at a closed window too; the other entries marked leave by the resend
-         * pass as ACKs open the window. The handshake's expiry is not the policy's concern: it takes its first window
-         * at Established. Each expiry doubles the RTO up to `rto_max` and re-arms, at a closed window too. A resend
-         * deferred or refused counts as the retry all the same: a deferred one, marked lost, leaves at the flush
-         * (`flush_deferred`), and the next expiry tries again. Over a brick that learns its neighbours, a
-         * first send, of a SYN, SYN-ACK or FIN the device refused before, that finds no next hop arms the ARP poll
-         * instead (`transmit_entry`), and the expiry leaves the timer to it: nothing left, so no backoff; the poll arms
-         * the RTO once the send leaves, or gives the connection up as `Unresolved`. An expiry whose resend sends the
-         * last entry that owed one, a head that had waited or been refused since the expiry before, may leave room
+         * Check the user deadline and retry cap before marking loss. Enter loss once per RTO, even if the
+         * head then waits for ARP, a loan or TX. Only submit_head charges the retry and doubles the RTO.
+         * An owned connection at a closed window counts the expiry as an unanswered probe instead.
+         * A resend clearing the last lost mark may leave room
          * for new data: the connection gets its Writable hint (`hint_if_writable_rose`). A tail probe that was out is
          * forgotten, its flight and its verdict, and a pending one with them; one still in flight is first counted in
          * the undo's record the expiry opened, as in `begin_recovery` (Linux's `tcp_enter_loss` counts it in
@@ -1501,7 +1542,7 @@ namespace aloe::tcp::detail {
                 return TimerExpiry::UserTimedOut;
             }
             const bool handshake = handshaking(block);
-            bool first           = false;  // the run's first expiry, which may set the policy's target again
+            const bool first     = block.retransmit_count == 0;
             // A released connection is not kept at a closed window: every expiry counts towards its cap, answered or
             // not, as Linux exempts no orphan there, "we cannot allow such beasts to hang infinitely"
             // (`tcp_retransmit_timer`, tcp_timer.c:563-568).
@@ -1514,15 +1555,9 @@ namespace aloe::tcp::detail {
                 if (!block.probe.unanswered(context_.config.data_retries)) {
                     return TimerExpiry::TimedOut;
                 }
-                // Linux's `!icsk_retransmits` in `tcp_enter_loss`: this branch never moves the retry count, so every
-                // expiry here is a run's first, answered or not, unless one at an open window came since the last ACK
-                // of new data.
-                first = block.retransmit_count == 0;
-            } else {
-                if (block.retransmit_count >= (handshake ? context_.config.retries : data_retry_cap(block))) {
-                    return TimerExpiry::TimedOut;
-                }
-                first = ++block.retransmit_count == 1;
+                block.send_wait.window_probe = true;
+            } else if (block.retransmit_count >= (handshake ? context_.config.retries : data_retry_cap(block))) {
+                return TimerExpiry::TimedOut;
             }
             const std::size_t writable_before = writable(block);
             mark_timeout(block);
@@ -1539,15 +1574,9 @@ namespace aloe::tcp::detail {
                 block.recovery.count_probe();
             }
             block.probe_state.forget();  // RFC 8985 7.1; Linux's `tcp_enter_loss` clears `tlp_high_seq`
-            std::ignore = resend(block, block.queue.head());
-            ++context_.counters.retransmits;
+            const TimerExpiry result = submit_head(block, false);
             hint_if_writable_rose(block, writable_before);
-            if (awaiting_next_hop(block)) {
-                return TimerExpiry::Handled;  // a first send that found no next hop: the poll retries it
-            }
-            block.rtt.back_off(context_.config.rto_max);
-            arm_retransmit(block);
-            return TimerExpiry::Handled;
+            return result;
         }
 
         /**
@@ -1644,24 +1673,6 @@ namespace aloe::tcp::detail {
                 return on_retransmit_timeout(block);
             }
             arm_rto_at(block, block.rto_at);
-            return TimerExpiry::Handled;
-        }
-
-        /// The ARP poll: the SYN, SYN-ACK or FIN that never left is tried again, as no retry. Once it leaves, or the
-        /// device refuses it, the RTO takes over; a next hop still silent after `unresolved_polls` polls gives the
-        /// connection up as `Unresolved`, the bound Linux's ARP probes give. Instantiated only over a brick that learns
-        /// its neighbours.
-        [[nodiscard]] TimerExpiry on_arp_poll(ControlBlock& block) noexcept {
-            assert(!block.queue.empty() && "the poll retries an entry that never left");
-            if (const std::expected<void, net::SendError> sent = transmit_entry(block, block.queue.head());
-                sent || sent.error() != net::SendError::Unresolved) {
-                arm_retransmit(block);
-                return TimerExpiry::Handled;
-            }
-            if (++block.unresolved_polls >= context_.config.unresolved_polls) {
-                return TimerExpiry::Unresolved;  // the next hop is not going to answer
-            }
-            arm_poll(block);
             return TimerExpiry::Handled;
         }
 

@@ -351,7 +351,7 @@ TEST_P(TcpProbesRefusing, ARefusedProbeCountsAndTheIntervalDoublesAllTheSame) {
     EXPECT_EQ(tcp_->counters().zero_window_probes, 1U);
 }
 
-TEST_P(TcpProbesRefusing, AHeldFinRefusedWhenTheWindowOpensWaitsForTheRto) {
+TEST_P(TcpProbesRefusing, AHeldFinRefusedWhenTheWindowOpensWaitsForTx) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     peer_.set_window(0);
@@ -361,13 +361,15 @@ TEST_P(TcpProbesRefusing, AHeldFinRefusedWhenTheWindowOpensWaitsForTheRto) {
     refuse();
     peer_.set_window(65535);
     receive(peer_.ack());
-    EXPECT_FALSE(c->probing()) << "the window opened: the refused FIN is the RTO's";
+    EXPECT_FALSE(c->probing()) << "the window opened and the FIN awaits local submission";
     allow();
     std::ignore = collect();
-    advance(200ms);
+    advance(1ms);
     const auto resent = collect();
     ASSERT_EQ(resent.size(), 1U);
     EXPECT_TRUE(resent[0].tcp->flags.has(TcpFlag::Fin));
+    EXPECT_EQ(c->retransmit_count(), 0U);
+    EXPECT_EQ(c->rto(), 200ms);
     EXPECT_EQ(tcp_->counters().zero_window_probes, 0U);
 }
 

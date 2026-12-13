@@ -1113,6 +1113,10 @@ TEST_P(TcpHandshake, ConfigValidation) {
     EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, Config{.unresolved_retry = std::chrono::milliseconds{-1}}}),
                  std::invalid_argument);
     EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, Config{.unresolved_polls = 0}}), std::invalid_argument);
+    EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, Config{.tx_retry = 0ms}}), std::invalid_argument);
+    EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, Config{.tx_timeout = -1ms}}), std::invalid_argument);
+    EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, Config{.tx_timeout = aloe::core::Duration::max()}}),
+                 std::invalid_argument);
     EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, Config{.connections = std::size_t{1} << 31U}}), std::invalid_argument);
     EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, Config{.send_segments = 0}}), std::invalid_argument);
     EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, Config{.send_pool = 0}}), std::invalid_argument);

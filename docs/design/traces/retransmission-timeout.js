@@ -105,7 +105,7 @@ Aloe.trace({
       "from": "lifecycle",
       "call": "Transmitter::on_retransmit_timeout",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "Neither the user timeout nor data_retries is reached; this is the first expiry since an ACK of new data. mark_timeout marks everything outstanding lost, so nothing counts as in flight.",
+      "text": "The user timeout and data_retries allow another attempt. mark_timeout marks everything outstanding lost. The retry count stays at zero until TX accepts the resend.",
       "set": {
         "retransmission": {
           "queue": [
@@ -121,9 +121,6 @@ Aloe.trace({
         "congestion": {
           "lost_bytes": 100,
           "in_flight": 0
-        },
-        "rtt": {
-          "retransmit_count": 1
         },
         "timers": {
           "timer": null
@@ -148,9 +145,9 @@ Aloe.trace({
     },
     {
       "lane": "transmitter",
-      "call": "Transmitter::resend",
+      "call": "Transmitter::submit_head",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "The head goes again in its own packet, back from the device by now: new headers over the old, a new timestamp, lent again; the mark clears. Then RttEstimator::back_off doubles the RTO to 400 ms and the timer is armed for it.",
+      "text": "resend() reuses the packet returned by the device. TX accepts it, so the lost mark clears and submit_head charges one retry. RttEstimator::back_off doubles the RTO to 400 ms. If the send had stalled, the same timer would have handled the local wait first.",
       "wire": {
         "dir": "out",
         "segment": "P. 1:101(100) ack 1 win 65535 <nop,nop,TS val 200 ecr 100>"
@@ -172,6 +169,7 @@ Aloe.trace({
           "in_flight": 100
         },
         "rtt": {
+          "retransmit_count": 1,
           "rto": 400000
         },
         "timers": {

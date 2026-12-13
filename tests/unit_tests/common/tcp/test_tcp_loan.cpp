@@ -42,11 +42,16 @@ TEST_P(TcpLoan, AResendThatFindsThePacketLentIsDeferredAndGoesOnceReturned) {
     advance(200ms);
     EXPECT_TRUE(collect().empty()) << "deferred: the packet is still lent";
     EXPECT_EQ(tcp_->counters().retransmits_deferred, 1U);
-    EXPECT_EQ(tcp_->counters().retransmits, 1U) << "counted as a timer-driven resend";
-    EXPECT_EQ(c->rto(), 400ms) << "backoff proceeds as if it had left";
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
+    EXPECT_EQ(c->retransmit_count(), 0U);
+    EXPECT_EQ(c->rto(), 200ms);
     return_loans();
     const auto resent = collect();  // the flush retries the deferred resend
     ASSERT_EQ(resent.size(), 1U);
+    EXPECT_EQ(tcp_->counters().retransmits, 1U);
+    EXPECT_EQ(c->retransmit_count(), 1U);
+    EXPECT_EQ(c->rto(), 400ms);
+    EXPECT_TRUE(collect().empty());
     EXPECT_EQ(aloe::frames::tcp_payload(resent[0]).size(), 100U);
     EXPECT_EQ(tcp_->counters().retransmits_copied, 0U);
     return_loans();
@@ -182,8 +187,9 @@ TEST_P(TcpLoan, WritableIsRaisedWhenAnExpirysResendClearsTheLastLostMark) {
     EXPECT_EQ(c->writable(), 0U);
     EXPECT_EQ(c->send(aloe::frames::pattern(100)), 0U);
     EXPECT_FALSE(poll().has_value());
-    advance(400ms);  // the second expiry: the bound is reached and the copy goes from the timer itself
-    EXPECT_EQ(tcp_->counters().retransmits, 2U);
+    advance(1ms);  // the local retry reaches the copy bound without a flush
+    EXPECT_EQ(tcp_->counters().retransmits, 1U);
+    EXPECT_EQ(c->retransmit_count(), 1U);
     EXPECT_EQ(c->lost_bytes(), 0U);
     EXPECT_EQ(c->writable(), 1360U) << "a window of one segment, 100 bytes of it in flight";
     process_pending();
@@ -219,6 +225,10 @@ TEST_P(TcpLoan, AWaitingHeadThatLeavesAtTheFlushRestartsTheRetransmissionTimer) 
     advance(189ms);
     EXPECT_EQ(tcp_->counters().retransmits, 0U);
     advance(1ms);  // t0 + 390 ms: one RTO after the resend
+    EXPECT_EQ(tcp_->counters().retransmits_deferred, 2U);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
+    return_loans();
+    ASSERT_EQ(collect().size(), 1U);
     EXPECT_EQ(tcp_->counters().retransmits, 1U);
     return_loans();
 }
@@ -243,7 +253,7 @@ TEST_P(TcpLoan, AtTheRtoAReportedHeadWhosePacketIsLentWaitsThenLeavesAtTheFlush)
     advance(200ms);  // reneging armed the RTO at max(srtt / 2, 10 ms): it fires 10 ms on
     EXPECT_TRUE(collect().empty()) << "deferred: the head's packet is still lent";
     EXPECT_EQ(tcp_->counters().sack_reneging, 1U);
-    EXPECT_EQ(tcp_->counters().retransmits, 1U);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
     EXPECT_EQ(tcp_->counters().retransmits_deferred, 1U);
     EXPECT_FALSE(tcp_->sent_segment(*c, 0).reported);
     EXPECT_EQ(c->reported_bytes(), 0U);
@@ -264,7 +274,7 @@ TEST_P(TcpLoan, AfterATimeoutTheEntriesBehindTheHeadEachWaitForTheirPacketAndAre
     ASSERT_EQ(sent.size(), 3U);
     advance(200ms);  // the RTO marks all three; the head's resend finds its packet lent
     EXPECT_TRUE(collect().empty());
-    EXPECT_EQ(tcp_->counters().retransmits, 1U);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
     EXPECT_EQ(tcp_->counters().retransmits_deferred, 1U);
     advance(1ms);
     const auto head = collect();  // the bound reached: the head goes as a copy, and fills the window of one segment
@@ -293,6 +303,7 @@ TEST_P(TcpLoan, AfterATimeoutTheEntriesBehindTheHeadEachWaitForTheirPacketAndAre
 }
 
 TEST_P(TcpLoan, AWaitingEntryABlockThenReportsIsNotResentAndTheNextEntryIsTriedAfresh) {
+    configure_tcp({.tx_retry = 5ms});  // the flush below runs before the local retry timer
     peer_.set_sack_permitted(true);
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);

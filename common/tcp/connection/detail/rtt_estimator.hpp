@@ -10,7 +10,7 @@ namespace aloe::tcp::detail {
     /**
      * @brief RFC 6298's round-trip estimator and the retransmission timeout it gives, with Linux's floor.
      *
-     * Before the first sample the RTO is the configured initial one; each expiry of the timer doubles it up to the
+     * Before the first sample the RTO is the configured initial one; each submitted RTO resend doubles it up to the
      * ceiling, and the next sample ends that backoff.
      */
     class RttEstimator {
@@ -37,7 +37,7 @@ namespace aloe::tcp::detail {
             rto_ = std::min(*srtt_ + std::max(4 * rttvar_, floor), ceiling);
         }
 
-        /// An expiry of the timer: the RTO doubles, up to `ceiling`.
+        /// An RTO resend left. The RTO doubles, up to `ceiling`.
         void back_off(const core::Duration ceiling) noexcept {
             rto_ = std::min(rto_ * 2, ceiling);
         }

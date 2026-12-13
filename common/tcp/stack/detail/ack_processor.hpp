@@ -208,7 +208,8 @@ namespace aloe::tcp::detail {
          * The end of an acceptable ACK, after its window update: the peer answered, so the probes' count and stamp
          * clear (`ZeroWindowProbe::answered`). A window that opened ends probing; a zero window with nothing in flight
          * starts it: in Established or CloseWait whether or not the application has data, and in any state while a
-         * FIN the window did not cover waits in the queue (`close`). A head waiting for the next hop is the ARP poll's.
+         * FIN the window did not cover waits in the queue (`close`). A FIN that never left must wait for the window
+         * again if it closed during a local wait.
          */
         void update_probing(ControlBlock& block) noexcept {
             block.probe.answered();
@@ -218,8 +219,11 @@ namespace aloe::tcp::detail {
                 }
                 return;
             }
-            if (block.send.wnd == 0 && !transmitter_.in_flight(block) && !transmitter_.awaiting_next_hop(block) &&
+            if (block.send.wnd == 0 && !transmitter_.in_flight(block) &&
                 (!block.queue.empty() || block.state == State::Established || block.state == State::CloseWait)) {
+                if (block.awaiting_send()) {
+                    transmitter_.disarm(block);
+                }
                 transmitter_.start_probing(block);
             }
         }
@@ -495,20 +499,16 @@ namespace aloe::tcp::detail {
         }
 
         /// The head that never left, the FIN of a close the peer's window did not cover: sent once the window covers
-        /// it, as Linux's `tcp_push_pending_frames` on an ACK. A head waiting for the next hop is the ARP poll's. The
-        /// send arms the RTO (`transmit_entry`); a refused one leaves the RTO to try again, as `close` does.
+        /// it, as Linux's `tcp_push_pending_frames` on an ACK. A local retry already owns a stalled head.
         void send_unsent(ControlBlock& block) noexcept {
-            if (block.queue.empty() || transmitter_.in_flight(block) || transmitter_.awaiting_next_hop(block)) {
+            if (block.queue.empty() || transmitter_.in_flight(block) || block.awaiting_send()) {
                 return;
             }
             if (const typename Transmitter::SentNode& head = transmitter_.head(block);
                 !block.send.covers(head.first + head.length)) {
                 return;
             }
-            std::ignore = transmitter_.transmit_entry(block, block.queue.head());
-            if (!block.timer.armed()) {
-                transmitter_.arm_retransmit(block);
-            }
+            transmitter_.send_fin(block, block.queue.head());
         }
 
         /**

@@ -65,8 +65,8 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   congestion window is held against: submitted sequence space less what the peer acknowledged or reported received
   and less what is marked lost and not resent since), `reported_bytes()` and `lost_bytes()` (those two totals of the
   scoreboard), `srtt()` and
-  `rto()` (the estimator, the backoff included), `retransmit_count()` (expiries of the retransmission timer since the
-  last ACK of new data, a deferred or refused resend included), `congestion_window()` (the policy's window, and in
+  `rto()` (the estimator, the backoff included), `retransmit_count()` (RTO retries submitted since the last ACK of
+  new data, with the closed-window exception below), `congestion_window()` (the policy's window, and in
   recovery the rate reduction's on its way down to the policy's target) and `congestion_state()` (the policy's state),
   `recovery_state()` and `in_recovery()`, `duplicate_acks()` (since `acknowledged()` last moved; in recovery an ACK of
   new data does not clear the count, and without SACK it takes off the duplicates its advance accounts for),
@@ -87,7 +87,8 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   cycle's `released_retries`, `fin_wait2_timeout` and `time_wait`, keepalive's `keepalive_idle`, `keepalive_interval`
   and `keepalive_probes`, the `user_timeout`, the options `timestamps`, `sack` and `window_scaling`, the `delayed_ack`,
   the tail loss probe's `tail_probe_ack_delay`, `retransmit_defers`, the ARP wait's `unresolved_retry` and
-  `unresolved_polls`, the limiter's `challenge_ack_interval` and the floor under the peer's MSS, `min_peer_mss`.
+  `unresolved_polls`, the local send settings `tx_retry` and `tx_timeout`, the limiter's `challenge_ack_interval`
+  and the floor under the peer's MSS, `min_peer_mss`.
 - **`aloe::tcp::TcpCounters`** -- monotonic, one per drop reason and one per send failure: what was sent by
   kind and resent by cause, challenge ACKs and the answers the limiter held back, recoveries, duplicate ACKs and
   round-trip samples, segments held above a gap and released for room, ACKs that carried SACK blocks or a duplicate
@@ -355,10 +356,10 @@ order moves none of `sack_acks_received`, `duplicate_sacks_received`, `rack_mark
 tail probe can go with nothing lost, when the peer's ACK takes longer than the probe's wait, two round trips and, for a
 lone segment, the allowance: `tail_probes_needless` counts those it learns of.
 
-The counters changed meaning with loss recovery by SACK: `retransmits` now counts only the resends at an expiry of the
-retransmission timer, one per expiry, where it also counted one per ACK of the loss episode after it; the resends of
-entries marked lost, by RACK, by duplicate ACKs or by the timeout's marking, are all `fast_retransmits`, in recovery
-and in the loss state; and `recoveries` counts the episodes entered by either detector.
+An RTO resend counts in `retransmits` once TX accepts it, even if a local retry or a flush completes it.
+Other entries marked lost count in `fast_retransmits` at the first attempt per mark. The three budget counters
+include owned connections, half-open passive connections and connections released during close. They identify
+the cause even when the connection ends without an application event.
 
 | Group       | Counter                           | Counts                                                                                                                                                                                                          |
 |-------------|-----------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -375,7 +376,10 @@ and in the loss state; and `recoveries` counts the episodes entered by either de
 |             | `sack_acks_sent`                  | Pure ACKs that carried SACK blocks.                                                                                                                                                                             |
 |             | `duplicate_sacks_sent`            | Of them, those whose first block reported data that arrived twice.                                                                                                                                              |
 |             | `delayed_acks_sent`               | Of `pure_acks_sent`, the ACKs the delay timer sent.                                                                                                                                                             |
-| Resends     | `retransmits`                     | Resends at an expiry of the retransmission timer, of any kept segment, SYN, SYN-ACK, data or FIN: one per expiry, whether the resend left, waited or was refused.                                               |
+| Resends     | `retransmits`                     | RTO resends accepted by TX, including deferred resends. A first transmission never counts.                                                                                                                      |
+|             | `tcp_retries_exhausted`           | Connections that exhausted the TCP retry cap or the unanswered zero-window probe budget.                                                                                                                        |
+|             | `tx_stalls_timed_out`             | Connections that reached the TX stall deadline, including during a subsequent ARP wait.                                                                                                                         |
+|             | `arp_polls_exhausted`             | Connections that exhausted the ARP poll budget for a queued send.                                                                                                                                               |
 |             | `fast_retransmits`                | Resends of entries marked lost, in recovery and in the loss state: one per entry per mark, at its first try, whether it left, waited or was refused. The expiry's own resend of the head is `retransmits`'.     |
 |             | `recoveries`                      | Episodes of recovery entered, by RACK on an ACK or at the reordering timer, or by duplicate ACKs, from the loss state too; a timeout's loss state is not one.                                                   |
 |             | `retransmits_deferred`            | Resends that found their packet still lent after a reclaim and waited for the next flush: one per deferral, and one per tick while a segment's packet and its copy are both lent.                               |
@@ -401,7 +405,7 @@ and in the loss state; and `recoveries` counts the episodes entered by either de
 |             | `connections_accepted`            | Passive opens handed to the application by `Accepted`.                                                                                                                                                          |
 |             | `connections_closed`              | Normal closes, both FINs acknowledged, of a connection the application owns or one it released.                                                                                                                 |
 |             | `connections_reset`               | RSTs received on a connection the application owns; an active open refused for the peer's MSS is not one.                                                                                                       |
-|             | `connections_timed_out`           | Owned connections whose retries or probes ran out, whose user timeout passed, or that keepalive gave up.                                                                                                        |
+|             | `connections_timed_out`           | Owned connections ended by a local TX stall, TCP retries, probes, user timeout or keepalive.                                                                                                                    |
 |             | `connections_user_timed_out`      | Of `connections_timed_out`, those the user timeout ended at an expiry of the send timer; keepalive's end under a user timeout is not one.                                                                       |
 |             | `connections_keepalive_timed_out` | Of `connections_timed_out`, those keepalive gave up, each with a RST: `keepalive_probes` unanswered, or the user timeout in their place.                                                                        |
 |             | `connections_unresolved`          | Owned connections whose next hop never answered ARP within `unresolved_polls` polls; over a learning IP brick only.                                                                                             |
@@ -465,7 +469,7 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 | `rto_max`                           | 120 s        | The RTO's ceiling, where the backoff stops; Linux's `TCP_RTO_MAX`.                                                                                                   | above a quarter of `core::Duration`'s range                                                                           |
 | `retries`                           | 5            | Timer-driven resends of the SYN or SYN-ACK before `TimedOut`.                                                                                                        | zero, or 63 and more                                                                                                  |
 | `data_retries`                      | 15           | Timer-driven resends of data and the FIN, and unanswered zero-window probes and resends into a closed window, before `TimedOut`; Linux's `tcp_retries2`.             | zero, or 63 and more                                                                                                  |
-| `released_retries`                  | 8            | Timer expiries before a released connection is given up, with nothing sent; the smaller of it and `data_retries` applies. Linux's `tcp_orphan_retries`, as a count.  | zero                                                                                                                  |
+| `released_retries`                  | 8            | Submitted RTO resends and zero-window probe expiries after release. The smaller of this and `data_retries` applies.                                                  | zero                                                                                                                  |
 | `fin_wait2_timeout`                 | 60 s         | The least a released connection waits in `FinWait2` for the peer's FIN; the wait is the larger of it and 3.5 RTOs. Linux's `tcp_fin_timeout`.                        | not positive, below the wheel's resolution, or above a quarter of `core::Duration`'s range                            |
 | `time_wait`                         | 60 s         | How long a connection stays in `TimeWait` after a close this side began, from its entry or last restart; Linux's `TCP_TIMEWAIT_LEN`. Nothing turns it off.           | not positive, below the wheel's resolution, or above a quarter of `core::Duration`'s range                            |
 | `keepalive_idle`                    | 0 (off)      | The silence, since the last ACK not below SND.UNA or in-order data held, before the first keepalive probe; zero is off.                                              | negative, positive and below the wheel's resolution, or above a quarter of `core::Duration`'s range                   |
@@ -478,8 +482,10 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 | `delayed_ack`                       | 0 (off)      | How long an ACK for in-order data may wait, at most 500 ms; zero sends it at the flush of the same tick.                                                             | negative, above 500 ms, or set below the wheel's resolution                                                           |
 | `tail_probe_ack_delay`              | 40 ms        | What a tail probe waits beyond two round trips when exactly one segment is in flight, for the peer's delayed ACK; Linux's 200 ms, below.                             | negative, or above 500 ms                                                                                             |
 | `retransmit_defers`                 | 1            | Deferred resends of one segment before the copy; zero copies at once.                                                                                                | never                                                                                                                 |
-| `unresolved_retry`                  | 10 ms        | The poll interval while a SYN, SYN-ACK or FIN waits for ARP; not a try. Read over a learning IP brick only.                                                          | not positive                                                                                                          |
-| `unresolved_polls`                  | 300          | Polls before `Unresolved`: 3 s by default, the bound Linux's three ARP probes give. Read as above.                                                                   | zero                                                                                                                  |
+| `unresolved_retry`                  | 10 ms        | Interval between ARP polls for a queued control segment or RTO resend on a learning brick.                                                                           | not positive or above a quarter of `core::Duration`                                                                   |
+| `unresolved_polls`                  | 300          | Unsuccessful ARP polls per pending send before `Unresolved`. The default allows 3 s of uninterrupted polling.                                                        | zero                                                                                                                  |
+| `tx_retry`                          | 1 ms         | Retry interval for local TX refusal, allocation failure or a packet still on loan.                                                                                   | not positive or above a quarter of `core::Duration`                                                                   |
+| `tx_timeout`                        | 1 s          | Maximum wait from the first local TX stall on the pending send.                                                                                                      | not positive or above a quarter of `core::Duration`                                                                   |
 | `challenge_ack_interval`            | 500 ms       | The least time between two answers through the limiter, per connection; zero sends every one. Linux's `tcp_invalid_ratelimit`.                                       | negative                                                                                                              |
 | `min_peer_mss`                      | 48           | The least MSS a peer may have, its option's value or 536 without one: below it a handshake is refused, passive or active.                                            | below 48, or above the stack's MSS                                                                                    |
 
@@ -652,7 +658,7 @@ again. After `retransmit_defers` deferrals, one by default, the stack copies the
 read from the lent packet, into a fresh packet, sends the copy as a second lent packet and counts
 `retransmits_copied`. The entry then holds two packets until one is back, keeps whichever is back first and drops the
 other. With the default a driver without reclaim costs a resend one tick; a deployment that would rather copy at once
-sets the bound to zero. The timer backs off as if a deferred resend had left. None of the drivers CI runs on holds a
+sets the bound to zero. An RTO resend backs off only once TX accepts it. None of the drivers CI runs on holds a
 transmitted mbuf once its frame has gone (see the [device layer](device.md)), so on CI the deferral and the copy are
 reached only on a fabric port with `Held` loans, in unit tests.
 
@@ -687,24 +693,25 @@ tick, 1 ms, as Linux's `tcp_rtt_tsopt_us` counts it. A valid sample ends any bac
 The connection has one wheel timer for its sends, beside the delayed ACK's, and a kind that says what it does when it
 fires. RFC 8985 (8) expects exactly that: the reordering timer, the tail probe, the RTO and the zero-window probe are
 never needed at once, "one timer with an additional state variable", and Linux keeps one pending kind for the same
-four. So the five kinds are never armed together:
+four. Aloe uses that same timer for two local waits. Only one of the six kinds is armed at a time.
 
 | Kind              | Armed when                                                                                                                                                                            | Deadline                                                                                                                                                     | When it fires                                                                                                                  |
 |-------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|
 | Tail probe        | Data was sent, or an ACK moved `acknowledged()` and left data out, on a connection that uses SACK, open, with nothing reported received; not while a reordering timer waits           | Two smoothed round trips from now, `rto_initial` before a sample, plus `tail_probe_ack_delay` for exactly one segment in flight; never past the RTO's moment | The last segment sent goes again, when no probe is in flight and a sample was taken since the last; then the RTO from now      |
 | Reordering        | RACK left entries waiting whose time has not passed, in any state                                                                                                                     | The longest wait left, never past the RTO's moment                                                                                                           | Detection again; what it marks begins recovery or goes on under the open one, and is resent; then the RTO at the moment it had |
-| RTO               | Something is in flight and neither kind above applies: in the handshake, without SACK, after a probe, in recovery or the loss state while RACK has nothing waiting; short on reneging | RFC 6298 with Linux's floor, doubled per expiry, under the user timeout                                                                                      | The head is resent and what is out marked lost, the loss state entered, the RTO doubled and armed again                        |
+| RTO               | Something is in flight and neither kind above applies: in the handshake, without SACK, after a probe, in recovery or the loss state while RACK has nothing waiting; short on reneging | The current RTO, bounded by the user timeout                                                                                                                 | Mark loss once and try the head. A submitted retry doubles the RTO and restarts it from submission.                            |
 | Zero-window probe | The peer's window is zero with nothing in flight                                                                                                                                      | One RTO, then doubling up to `rto_max`                                                                                                                       | A probe at `acknowledged() - 1`                                                                                                |
-| ARP poll          | A SYN, SYN-ACK or FIN found no next hop on its first send; over a learning IP brick only                                                                                              | `unresolved_retry`                                                                                                                                           | The send again; `Unresolved` after `unresolved_polls`                                                                          |
+| ARP poll          | A queued first send or an RTO resend needs a next hop on a learning brick.                                                                                                            | After `unresolved_retry`, bounded by active TX and user deadlines.                                                                                           | Retry the head. After `unresolved_polls` unsuccessful polls, end as `Unresolved`.                                              |
+| TX retry          | A queued first send or an RTO resend needs a packet, its loan back or room in the TX ring.                                                                                            | After `tx_retry`, bounded by the TX and user deadlines.                                                                                                      | Retry the same head or end as `TimedOut` at the deadline.                                                                      |
 
 The connection keeps the moment its RTO would fire, set wherever the RTO is armed from now: a send into an empty queue,
 an ACK that moves `acknowledged()` while anything is still in flight, a resend of the head, a tail probe. The tail probe
 and the reordering timer never pass that moment, and when either gives way, to an ACK or after its expiry, the RTO takes
 the moment it had, not a fresh one; a probe due exactly then is still a probe. A data segment sent while others are
 unacknowledged schedules the probe again from now, so a second order sent while the first is out costs an arm of the
-wheel of its own; a lone order arms once and its ACK cancels once. An expiry of the RTO counts one retry, marks and
-resends as the loss-recovery notes below say, doubles the RTO up to `rto_max` and re-arms; the retry count resets on
-every ACK that advances. An expiry of the tail probe or of the reordering timer is no retry: neither moves the retry
+wheel of its own; a lone order arms once and its ACK cancels once. An RTO expiry starts one loss response.
+When TX accepts the resend, it spends one retry and doubles the RTO up to `rto_max`. An ACK that advances
+`acknowledged()` clears the retry count. An expiry of the tail probe or of the reordering timer is no retry: neither moves the retry
 count or the backoff, and neither counts against `data_retries`. The SYN and SYN-ACK are on the same timer and keep
 phase 1's schedule, which was an initial RTO of one second doubling: with the defaults they go again 1, 3, 7, 15 and 31
 seconds after the first send and the connection times out at 63. Data and the FIN back off from the measured RTO, from
@@ -735,19 +742,23 @@ handshake, which `retries` bounds; the runtime's `connect(peer, deadline)` gives
 the timeout set it ignores `tcp_retries2`, where Aloe ends at whichever of `data_retries` and the timeout comes first;
 and since Linux 5.4 it bounds the handshake too, once the retry count has not ended it.
 
-**A next hop that never answers.** A SYN, SYN-ACK or FIN that finds no next hop on its first send, with nothing
-else queued, keeps its entry with the packet unsent, and the timer polls every `unresolved_retry` (10 ms by
-default) instead; those polls are not tries, and the RTO does not back off over them. The first send is the
-open's or the close's as a rule, but it can also be the RTO's, when the device refused the segment before and
-the next hop has gone by the expiry; the poll takes over the same way, and arms the RTO once the send leaves.
-After `unresolved_polls` of them, 3 seconds by default, the
-connection gives up: a passive open nobody owns is freed silently, an owned connection raises `Unresolved`, a
-failure of its own, as Linux reports a host unreachable rather than a timeout when ARP goes unanswered. A data
-segment that finds no next hop is not kept: its commit is refused with a retry hint. `abort` in SynSent sends
-no RST, as RFC 9293's ABORT specifies: the peer holds nothing of ours to take back. All of this exists only over a
-learning IP brick, and the poll is compiled only there: over a static one, the default, a next hop is in the table or
-there is none, so `connect` returns `NoRoute` at once for a neighbour outside the table, nothing polls, a connection
-that opened never waits for ARP, and `unresolved_retry` and `unresolved_polls` are checked but never read.
+**One pending send, three budgets.** The queue head can be a SYN, SYN-ACK or FIN awaiting its first send, or
+a segment the RTO marked for retransmission. A FIN behind outstanding data leaves the timer to that data.
+An application data commit that fails still returns its packet and gives the caller a retry hint.
+
+- On a learning brick, an unresolved next hop starts polling every `unresolved_retry` (10 ms). Each poll that
+  still finds no mapping spends one of `unresolved_polls` (300). Exhaustion ends the connection as `Unresolved`.
+  A static brick has no ARP wait.
+- The first TX refusal, allocation failure or outstanding loan starts `tx_timeout` (1 s). The timer retries every
+  `tx_retry` (1 ms). A loan can also return at a flush. The TX deadline stays fixed across later ARP waits, and
+  switching to TX preserves the ARP poll count. At the deadline the connection ends as `TimedOut`.
+- Successful submission clears both local budgets. A first send starts the network timer without a retry.
+  A pending RTO resend spends one TCP retry on submission, subject to the zero-window rule below. An ACK
+  covering the head cancels its pending resend. An ARP reply alone never clears the TCP retry streak.
+
+The wheel rounds waits up to its resolution. The user timeout for outstanding data bounds both local waits
+and wins at a tie. A passive handshake or released connection ends silently on exhaustion. A final pure ACK
+still follows the separate close policy below.
 
 **A source with no next hop is not answered.** A SYN to a listener whose source has no next hop, one from off the
 subnet with no gateway, or, over a static IP brick, from a neighbour outside its table, is dropped before it takes a
@@ -873,9 +884,8 @@ most one every `rto_max`. The probe shares the connection's timer for its sends.
 
 With data in flight the same rule holds, since RFC 9293's MUST-37 (RFC 1122 4.2.2.17) keeps a connection open while
 the peer keeps answering with a zero window. An expiry of the retransmission timer on a synchronized connection that
-finds the peer's window zero does what every expiry does, the loss state, the resend of the head and the backoff, but
-counts with the probes: against the count of unanswered probes, which every acceptable ACK clears, and not against the
-retries `data_retries` bounds, which stand where they stood once the window opens. So such a connection ends
+finds the peer's window zero counts with the unanswered probes. Each acceptable ACK clears that count.
+The RTO backs off on submission and the TCP retry streak stays unchanged when the window opens. So such a connection ends
 `TimedOut` after `data_retries` expiries in a row with no acceptable ACK between them, or at the user timeout, checked
 first as always. Linux's `tcp_retransmit_timer` too stops counting these resends, "our retransmits become zero
 probes", and bounds them by time instead, 240 seconds since the last ACK it accepted and since the resends began; the
@@ -1071,10 +1081,10 @@ set out with what it keeps and what it needs, timestamps among them, in the
 - *Leaving recovery.* At the ACK that covers `recover`: the window becomes the policy's target, the rate reduction's
   last step, unless the episode was undone. An entry marked lost that this ACK does not cover begins the next episode
   on the same ACK.
-- *The timeout.* The RTO's expiry gives the connection up or resends the head as before: the user timeout, the retry
-  cap, the backoff, one segment at the expiry itself (`retransmits`). What it marks: the head; on a connection that uses
-  SACK every other entry not reported received and last sent at least RACK's round trip ago, later ones left to RACK;
-  on reneging everything; without SACK everything. The connection enters the loss state, records `recover` and forgets
+- *The timeout.* After checking the user timeout and retry cap, the RTO requests one resend of the head.
+  Local retries finish that request without repeating the loss response. With SACK, the timeout marks the head
+  and unreported entries last sent at least one RACK round trip ago. RACK handles later entries. On reneging
+  or without SACK, the timeout marks everything. The connection enters the loss state, records `recover` and forgets
   a probe that was out. The policy's target is set again only when this window was not reduced already: the
   connection was open, or the last episode's `recover` is covered, or this is the loss state's first expiry since an
   ACK of new data. Its window restarts at what is in flight after the marking plus one segment, which is one segment
@@ -1522,19 +1532,18 @@ receive pool. Its handle is invalid by contract, so a test or a monitor reads it
    sends but its FIN changes it, and the FIN ends it; a connection released after that FIN arrived, whose ACK of it the
    device still refuses, arms none and waits for the flush that sends the ACK. The expiry frees the slot and sends
    nothing, counted in `released_fin_wait2_timeouts`; a FIN that comes later finds no connection and is reset.
-4. *The peer stops answering.* The expiries of the retransmission and probe timers are capped by the smaller of
-   `released_retries`, 8, and `data_retries`, 15, and held against `retransmit_count`, the expiries since the last ACK
-   of new data. At the peer's closed window every expiry counts towards the cap, answered or not, where an owned
+4. *The peer stops answering.* The smaller of `released_retries`, 8, and `data_retries`, 15, bounds submitted RTO
+   resends and probe expiries since the last ACK of new data. At the peer's closed window each submitted resend
+   and each probe expiry counts towards the cap, answered or not, where an owned
    connection the peer still answers is kept, as Linux keeps no orphan there (`tcp_retransmit_timer`). The user timeout
    applies as it does to an owned connection, and so do the ARP polls of a FIN whose next hop never answers,
    `unresolved_polls` of them. The slot is freed and nothing is sent, counted in `released_timed_out`.
 5. *The peer resets it*, at one of the exact positions, counted in `released_reset`.
 
-How long it can last is Linux's bound. A peer that falls silent frees the slot within a time the configuration fixes:
-the cap, the FIN-WAIT-2 timer or `time_wait`. A peer that keeps acknowledging new data clears the count of expiries
-each time, as for an owned connection, but nothing is queued after the release, so it can stretch the close only for as
-long as at most `send_segments` segments and the FIN take. A peer at a closed window stretches nothing, since every
-expiry counts. In `TimeWait` the wait is restarted by the segments the next note lists, without limit, as in Linux,
+The retry cap, local send budgets, FIN-WAIT-2 timer and `time_wait` bound the wait for a silent peer. Each ACK
+of new data clears the retry count. Nothing is queued after release, so at most `send_segments` data segments
+and the FIN can extend the close. A closed window remains subject to the cap. In `TimeWait` the wait is
+restarted by the segments the next note lists, without limit, as in Linux,
 whose rule there reads neither the sequence nor the acknowledgement number: what bounds that is the take at a full
 table. One wait has no bound but the flush: the ACK the close completes on, in `FinWait2` after the peer's FIN and in
 `Closing` and `LastAck` after the ACK of ours, waits for `flush` while IP or the device refuses it, as the note on the
@@ -1762,8 +1771,8 @@ Where an RFC leaves the choice and Aloe does not do what Linux does:
   life cycle was built: Linux's timewait sock of substate FIN_WAIT2 ends on any RST inside the window and answers a SYN
   with a RST (`tcp_timewait_state_process`); here a RST resets only at an exact position and a SYN is challenged, as on
   every other connection.
-- **A released connection's cap is a count of expiries**, `released_retries`, a choice made when the life cycle was
-  built; Linux compares the time since the first transmission with a model of `tcp_orphan_retries` retries, 102.2
+- **A released connection's cap counts submitted RTO resends and probe expiries** (`released_retries`).
+  Linux compares the time since the first transmission with a model of `tcp_orphan_retries` retries, 102.2
   seconds from a 200 ms RTO, and gives up at once when the RTO has reached its maximum (`retransmits_timed_out`).
 - **A released connection drops what it held above a gap, and its SACK blocks**; Linux's orphan keeps its out-of-order
   queue, since `__tcp_close` frees only `sk_receive_queue`. No SACK block is reported after the release, and a RST at
