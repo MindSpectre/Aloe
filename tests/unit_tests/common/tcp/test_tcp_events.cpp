@@ -152,11 +152,11 @@ TEST_P(TcpEvents, ATerminalEventReturnsTheOutOfOrderPackets) {
             {TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(100), peer_.snd_nxt() + at, peer_.rcv_nxt()));
     }
     EXPECT_EQ(c->out_of_order_segments(), 2U);
-    EXPECT_EQ(tcp_->nodes_available(), nodes - 3);
+    EXPECT_EQ(tcp_->nodes_available(), nodes - 2) << "the in-order packet uses a reserved node";
     receive(peer_.rst());
     EXPECT_EQ(c->state(), aloe::tcp::State::Closed);
     EXPECT_EQ(c->out_of_order_segments(), 0U) << "nothing can fill the gap any more";
-    EXPECT_EQ(tcp_->nodes_available(), nodes - 1);
+    EXPECT_EQ(tcp_->nodes_available(), nodes);
     EXPECT_EQ(c->unread().size(), 100U) << "the in-order bytes stay readable until release";
     c->release();
     EXPECT_EQ(tcp_->nodes_available(), nodes);
@@ -173,7 +173,7 @@ TEST_P(TcpEvents, ReleaseReturnsBothChains) {
         receive(peer_.segment(
             {TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(100), peer_.snd_nxt() + at, peer_.rcv_nxt()));
     }
-    EXPECT_EQ(tcp_->nodes_available(), nodes - 3);
+    EXPECT_EQ(tcp_->nodes_available(), nodes - 2) << "the in-order packet uses a reserved node";
     c->release();
     EXPECT_EQ(tcp_->nodes_available(), nodes);
     std::ignore = collect();  // the duplicate ACKs and the RST the release sent

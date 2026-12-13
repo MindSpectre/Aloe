@@ -287,7 +287,7 @@ cmake --build --preset debug --target Aloe.Tests.Unit.ScenarioCapture
 It runs NewReno when the script's `--congestion` line allows it, over the static brick, with no checksum offloads; a
 script that fails prints the runner's `path:line: message` on standard error, nothing on standard output, and exits 1.
 The document names the script and the two policies, then holds one entry per script line, in order: `line`, the
-script's source line; `stack`, the shard's free held-packet nodes and retransmission-queue nodes (`nodes_available`,
+script's source line; `stack`, the shard's free shared receive nodes and retransmission-queue nodes (`nodes_available`,
 `send_nodes_available`); and `connections`, one object per connection the script holds a descriptor for, in
 descriptor order. A passive open's connection appears from its `accept`, and one `close(n)` handed to the stack keeps
 its place under `n` for as long as its slot is taken, so the lines after the `close` show it in `FinWait1`, in

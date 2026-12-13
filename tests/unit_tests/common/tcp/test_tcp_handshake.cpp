@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -1131,8 +1132,19 @@ TEST_P(TcpHandshake, ConfigValidation) {
         (std::ignore = Tcp{
              ip_, wheel_, Config{.rto_min = std::chrono::milliseconds{1}, .user_timeout = std::chrono::seconds{2}}
     }));
-    EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, {.receive_segments = 2049}}), std::invalid_argument)
-        << "above the pool";
+    EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, {.receive_segments = 2050}}), std::invalid_argument)
+        << "above the shared pool plus the slot's reserve";
+    EXPECT_THROW((std::ignore =
+                      Tcp{
+                          ip_, wheel_, {.receive_segments = 2, .receive_reserved = 3}
+    }),
+                 std::invalid_argument)
+        << "the reserve cannot exceed the packet cap";
+    constexpr auto largest = std::numeric_limits<std::size_t>::max();
+    const Config overflow{.connections = 2, .receive_segments = largest, .receive_reserved = largest};
+    EXPECT_THROW(std::ignore = overflow.validate(1480, 1ms), std::invalid_argument);
+    const Config too_many{.connections = 1U << 30U, .receive_reserved = 4};
+    EXPECT_THROW(std::ignore = too_many.validate(1480, 1ms), std::invalid_argument);
     EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, {.receive_window = (65535U << 14U) + 1}}), std::invalid_argument);
     EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, {.delayed_ack = -1ms}}), std::invalid_argument);
     EXPECT_THROW((std::ignore = Tcp{ip_, wheel_, {.delayed_ack = 501ms}}), std::invalid_argument);
@@ -1141,7 +1153,7 @@ TEST_P(TcpHandshake, ConfigValidation) {
     EXPECT_NO_THROW((std::ignore = Tcp{
                          ip_, wheel_, {.receive_window = 65535U << 14U, .delayed_ack = 500ms}
     }));
-    EXPECT_NO_THROW((std::ignore = Tcp{ip_, wheel_, {.receive_segments = 2048}})) << "a cap equal to the pool";
+    EXPECT_NO_THROW((std::ignore = Tcp{ip_, wheel_, {.receive_segments = 2049}})) << "shared plus one reserved";
     EXPECT_NO_THROW((std::ignore = Tcp{ip_, wheel_, {.delayed_ack = 1ms}}))
         << "a delay equal to the wheel's resolution";
     const Tcp capped{

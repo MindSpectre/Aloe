@@ -772,17 +772,17 @@ TEST_P(TcpTimeWait, TheWaitEndsAfterTimeWait) {
 }
 
 TEST_P(TcpTimeWait, AReleasedWaitFreesItsSlot) {
-    const std::size_t nodes = tcp_->nodes_available();
+    const std::size_t nodes = tcp_->reserved_nodes_available();
     auto* c                 = wait(peer_, 4);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(tcp_->nodes_available(), nodes - 1) << "the four bytes' packet";
+    ASSERT_EQ(tcp_->reserved_nodes_available(), nodes - 1) << "the four bytes' packet";
     const std::uint32_t index = c->index();
     c->release();
     EXPECT_TRUE(collect().empty()) << "no RST, with bytes unread";
     EXPECT_EQ(counters().resets_sent, 0U);
     EXPECT_EQ(counters().release_resets_unread, 0U);
     EXPECT_EQ(counters().connections_released, 0U) << "the close was complete";
-    EXPECT_EQ(tcp_->nodes_available(), nodes) << "back at once";
+    EXPECT_EQ(tcp_->reserved_nodes_available(), nodes) << "back at once";
     EXPECT_EQ(tcp_->released_in_time_wait(), 1U);
     EXPECT_EQ(tcp_->pending_events(), 0U) << "PeerClosed and Closed went with the release";
     EXPECT_EQ(wheel_.pending(), 1U) << "the wait runs on";

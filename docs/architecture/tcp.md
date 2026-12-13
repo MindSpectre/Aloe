@@ -35,7 +35,8 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `connection(index)` is the handle of any slot. `counters()`, `pending_events()`, `table_size()` (the flows in the
   table), `slots_in_use()` (the slots taken, owned or not: a `Closed` connection holds its slot until `release()`, and
   no flow), `in_use(index)` (whether one slot is taken), `released_in_time_wait()` (the released connections waiting in
-  `TimeWait`), `nodes_available()`, `send_nodes_available()`, `byte_budget()`, the largest receive budget the
+  `TimeWait`), `nodes_available()` (free shared receive nodes), `reserved_nodes_available()` (unused in-order
+  reservations across all slots), `send_nodes_available()`, `byte_budget()`, the largest receive budget the
   configuration allows, counted in the stack's own MSS without timestamps (373760 bytes with the defaults, where a
   timestamped connection's is 370688), and `sent_segment(connection, position)`, one entry of a connection's
   retransmission queue with its scoreboard marks, `reported` and `lost`, are for tests and monitoring;
@@ -79,8 +80,9 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `consume` and by the next `process`.
 - **`aloe::tcp::TcpConfig`** -- slots per shard (`connections`), `listeners`, the per-connection packet cap
   `receive_segments`, in order and above a gap together, which also sizes the default byte window, the byte
-  window `receive_window` when one is set, the shard's shared `receive_pool` of held-packet nodes, the send cap
-  `send_segments` and the shard's `send_pool` of retransmission-queue nodes, the ephemeral port range, the
+  window `receive_window` when one is set, the in-order allowance `receive_reserved` per slot and the shard's
+  shared `receive_pool` of held-packet nodes, the send cap `send_segments` and the shard's `send_pool` of
+  retransmission-queue nodes, the ephemeral port range, the
   retransmission timer's `rto_initial`, `rto_min` and `rto_max`, the caps `retries` and `data_retries`, the life
   cycle's `released_retries`, `fin_wait2_timeout` and `time_wait`, keepalive's `keepalive_idle`, `keepalive_interval`
   and `keepalive_probes`, the `user_timeout`, the options `timestamps`, `sack` and `window_scaling`, the `delayed_ack`,
@@ -425,7 +427,7 @@ and in the loss state; and `recoveries` counts the episodes entered by either de
 |             | `dropped_out_of_order`            | Data above a gap with no room for it: at the cap or with the pool empty, and above every segment held out of order.                                                                                             |
 |             | `dropped_out_of_window`           | Segments outside the window, and data at `rcv_nxt` at a zero window, whose ACK was read first.                                                                                                                  |
 |             | `dropped_no_slot`                 | Data for a connection already holding `receive_segments` packets.                                                                                                                                               |
-|             | `dropped_no_node`                 | Data when the shard's `receive_pool` is empty, and SYNs to a listener when `send_pool` has no node for the SYN-ACK.                                                                                             |
+|             | `dropped_no_node`                 | In-order data when both the reserve and shared pool are exhausted and no held packet can give way. Also SYNs to a listener when the SYN-ACK has no send node.                                                   |
 |             | `dropped_table_full`              | SYNs to a listener with no free connection slot.                                                                                                                                                                |
 |             | `dropped_no_route`                | SYNs to a listener whose source has no next hop: off the subnet with no gateway, or, over a static IP brick, outside its table. No slot is taken and nothing is sent.                                           |
 |             | `dropped_paws`                    | Segments whose timestamp is older than `TS.Recent`, never kept: answered at once, through the limiter when empty or a SYN; a SYN past `SynReceived` counts as challenged instead.                               |
@@ -451,9 +453,10 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 |-------------------------------------|--------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
 | `connections`                       | 1024         | Connection slots per shard; the flow table has at least twice as many buckets.                                                                                       | zero, or more than 2^30                                                                                               |
 | `listeners`                         | 8            | Listening ports per shard.                                                                                                                                           | zero                                                                                                                  |
-| `receive_segments`                  | 512          | Packets one connection may hold, in order and out of order together; half of what they hold at `mss()` is the default window.                                        | zero, or above `receive_pool`                                                                                         |
+| `receive_segments`                  | 512          | Packets one connection may hold, in order and out of order together; half of what they hold at `mss()` is the default window.                                        | zero, or above `receive_reserved + receive_pool`                                                                      |
 | `receive_window`                    | 0            | The byte window when set, capped at what the slots hold; zero is half of what they hold.                                                                             | above 65535 shifted by 14                                                                                             |
-| `receive_pool`                      | 2048         | Held-packet nodes shared by every connection of the shard.                                                                                                           | zero                                                                                                                  |
+| `receive_pool`                      | 2048         | Shared nodes for in-order overflow and packets held above gaps.                                                                                                      | zero, or `receive_pool + connections * receive_reserved` above 2^32 - 2                                               |
+| `receive_reserved`                  | 1            | Nodes per connection slot for in-order data, used first. Zero shares all receive nodes.                                                                              | above `receive_segments`                                                                                              |
 | `send_segments`                     | 32           | Data segments one connection may keep in its retransmission queue: the send cap. The FIN's entry, set aside at Established, is beyond it.                            | zero                                                                                                                  |
 | `send_pool`                         | 2048         | Retransmission-queue nodes shared by every connection of the shard; each synchronized connection has one set aside for its FIN.                                      | zero                                                                                                                  |
 | `ephemeral_first`, `ephemeral_last` | 32768, 60999 | `connect`'s local ports, inclusive.                                                                                                                                  | empty, or containing port 0                                                                                           |
@@ -487,13 +490,15 @@ computed so that it does not overflow and armed from a stamp of `core::Clock` fa
 arithmetic on the timer path can overflow, and `rto_min` below the wheel's resolution would ask for a timer finer than
 the wheel fires; `delayed_ack`, `fin_wait2_timeout`, `time_wait`, `keepalive_idle` and `keepalive_interval` have the
 same floor. `released_retries` is not held against `data_retries`, since the smaller applies, so a configuration
-that lowers `data_retries` alone stays valid. Size the device's packet pool for the receive descriptors, `receive_pool`
-held packets, `send_pool` kept packets and the copies out beside them, the transmit ring and what the card holds, and
-the open preparations: neither node pool is carved out of it. With the defaults a connection offers 370688 bytes over
-512 slots, half of 512 segments of 1448 bytes, to a peer that scales its window and sends timestamps (373760 without
-timestamps, 65535 to a peer that does not scale). `receive_pool` at 2048 is what four connections stalled at the default
-cap hold between them, and the cap is per connection, so one stalled connection cannot take another's nodes. A window
-the configuration derives beyond what the largest shift, 14, can state is capped there.
+that lowers `data_retries` alone stays valid.
+
+Size the device's packet pool for the receive descriptors, up to `receive_pool + connections * receive_reserved`
+held packets, `send_pool` kept packets and the copies out beside them, the transmit ring, what the card holds
+and the open preparations. TCP allocates its node storage separately at construction. With the defaults a
+connection offers 370688 bytes over 512 slots, half of 512 segments of 1448 bytes, to a peer that scales
+its window and sends timestamps (373760 without
+timestamps, 65535 to a peer that does not scale). A window the configuration derives beyond what the largest shift,
+14, can state is capped there.
 
 `tail_probe_ack_delay` departs from Linux by default. RFC 8985 lets a sender wait longer before it probes a lone
 segment, for the peer's delayed ACK, and leaves the amount open; Linux, Onload and VPP add their minimum RTO, 200 ms, so
@@ -1296,13 +1301,11 @@ step releases what is held, so no hole is reported filled, and its ACK goes as a
 
 **Two limits on what is held, independent of each other.** The byte window is the limit the peer obeys: when
 unread bytes fill it the peer stops and nothing is lost. Separately, a connection holds at most
-`receive_segments` packets, in order and above a gap together, and the shard's held packets come from one pool of
-`receive_pool` nodes. The cap is the limit a stream of short segments the application leaves unread can reach
-first: a window of W bytes over S slots cannot overflow the cap while the segments average W / S bytes or more,
-half a full segment with the default window. Below that, a segment that arrives at either limit takes the node of
-the highest segment held above a gap when that one starts above it, as the next note says; otherwise it is
-dropped, counted (`dropped_no_slot` or `dropped_no_node`, or `dropped_out_of_order` above a gap) and answered at
-once with the edge restated, the peer's retransmission recovers it, and the offered window is never taken back.
+`receive_segments` packets, in order and above a gap together. A stream of short unread segments can reach this cap
+first. A window of W bytes over S slots fits while the segments average W / S bytes or more, half a full segment
+with the default window. When the receiver cannot make room, it counts the drop (`dropped_no_slot` or
+`dropped_no_node`, or `dropped_out_of_order` above a gap) and immediately restates the offered edge. The peer's
+retransmission recovers the data.
 `receive_window` and `receive_segments` are the controls for a feed of small segments: more slots under the same
 window. Where a backlog sits depends on who has stopped. When one thread runs the loop and the application is
 busy, the loop does not run, so the backlog waits in the device's receive ring and the peer can send no more than
@@ -1313,9 +1316,26 @@ fewer under memory pressure, as TCPDirect and Onload copy theirs; whether Aloe c
 copies there, is open as issue #39, and the rule lives in one function of the `Receiver` so the answer changes
 one place.
 
-**At the cap the lower sequence wins.** Both chains count against one cap and take nodes from one pool. A segment
-that needs a node when the connection is at its cap, or the pool is empty, takes the node of the highest segment
-held above a gap when that one starts above it, as Linux's `tcp_prune_ofo_queue` prunes from the highest sequence
+**Progress when other readers stall.** Each connection slot has `receive_reserved` nodes for in-order data.
+The first packets in the readable queue use that allowance. Further packets borrow from `receive_pool`.
+Packets held above a gap always use shared nodes, leaving the reserve available to fill the gap. Both chains
+count toward `receive_segments`. A connection that drains its queue can keep receiving up to its allowance
+even when other connections hold every shared node. Setting the allowance to zero gives up that guarantee.
+
+The shard uses one fixed array and a free list. Reservations are counts. Joining a run of packets charges as
+many as fit to the connection's unused allowance and frees the same amount of shared capacity. Consuming a
+whole packet returns shared capacity first. A partial read keeps the node until the last byte is consumed.
+Releasing a connection returns all its nodes. These changes move no payload and leave the advertised window
+policy unchanged.
+
+For example, `TcpConfig{.receive_reserved = 32}` protects 32 in-order packets per slot, with 2048 shared
+nodes and the same 512-packet cap per connection. With 1024 slots the shard allocates 34816 nodes. At 24 bytes
+per ethdev node on x86-64 that is 816 KiB of metadata. The default allowance of one costs 72 KiB in total.
+The device must still supply the packet buffers.
+
+**At the cap the lower sequence wins.** When the connection reaches its cap or has no eligible node left, an
+incoming segment can take the node of the highest segment held above a gap if it starts below that segment.
+Linux's `tcp_prune_ofo_queue` likewise prunes from the highest sequence
 down and never below the incoming segment. One node goes for one segment, where Linux frees an eighth of its
 buffer: Aloe's unit is the packet, and a second release would give up data nothing asked for. A newcomer that
 needs no fresh node costs nothing: a duplicate of held data is dropped, and one that replaces a node it covers

@@ -47,7 +47,7 @@ namespace aloe::tcp::detail {
                   ReceiveWindow::budget_of(config.receive_segments, mss, config.receive_window, window_shift)},
               syn_window{static_cast<std::uint16_t>(std::min(largest_budget, ReceiveWindow::unscaled_max))},
               delay_acks{config.delayed_ack > core::Duration::zero()},
-              pool{config.receive_pool} {
+              pool{config.receive_pool, config.connections * config.receive_reserved} {
             for (std::size_t index = 0; index < config.connections; ++index) {
                 blocks.emplace_back(owner, fire, fire_ack, fire_life, static_cast<std::uint32_t>(index), mss);
             }

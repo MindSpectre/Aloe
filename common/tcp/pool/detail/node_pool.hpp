@@ -32,8 +32,7 @@ namespace aloe::tcp::detail {
         }
     };
 
-    // TODO: move to core when a second module needs a fixed pool, and decide then whether the reservation, which
-    // exists for TCP's FIN node, moves with it
+    // TODO: move to core when a second module needs a fixed pool, and decide then whether reservations move with it
     /**
      * @brief A fixed array of nodes with an intrusive free list: the storage behind the per-shard pools.
      *
@@ -47,11 +46,14 @@ namespace aloe::tcp::detail {
     public:
         using Node = N;
 
-        /// Throws std::invalid_argument for zero nodes or more than the index can name, before it allocates.
-        explicit NodePool(const std::size_t count) {
-            if (count == 0 || count >= no_node) {
+        /// Starts with `shared` nodes for acquire() and `reserved` more for acquire_reserved().
+        /// Check the combined count before adding it or allocating.
+        explicit NodePool(const std::size_t shared, const std::size_t reserved = 0)
+            : reserved_{reserved} {
+            if (shared == 0 || shared >= no_node || reserved >= no_node - shared) {
                 throw std::invalid_argument{"NodePool needs between one node and 2^32 - 2"};
             }
+            const std::size_t count = shared + reserved;
             nodes_.resize(count);
             for (std::size_t index = 0; index + 1 < count; ++index) {
                 nodes_[index].next = static_cast<std::uint32_t>(index + 1);
@@ -68,20 +70,19 @@ namespace aloe::tcp::detail {
             return take();
         }
 
-        /// Sets one free node aside: `acquire` cannot take it, `acquire_reserved` can. False when none is free to set
-        /// aside.
-        [[nodiscard]] bool reserve() noexcept {
-            if (available_ == reserved_) {
+        /// Sets free nodes aside for acquire_reserved(). Fails without changing the pool if too few are free.
+        [[nodiscard]] bool reserve(const std::size_t count = 1) noexcept {
+            if (count > available()) {
                 return false;
             }
-            ++reserved_;
+            reserved_ += count;
             return true;
         }
 
-        /// A reservation given back unused: the node is any node's again.
-        void unreserve() noexcept {
-            assert(reserved_ > 0 && "an unreserve without a reservation");
-            --reserved_;
+        /// Returns unused reservations to the shared pool.
+        void unreserve(const std::size_t count = 1) noexcept {
+            assert(reserved_ >= count && "an unreserve without a reservation");
+            reserved_ -= count;
         }
 
         /// A blank node from the ones set aside, spending one reservation; nothing when none is set aside.

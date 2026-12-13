@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 
 namespace aloe::tcp {
@@ -64,7 +65,9 @@ namespace aloe::tcp {
         std::size_t receive_segments = 512;
         std::uint32_t receive_window =
             0;  ///< The byte window when set, capped at what the slots hold; zero is half of what they hold.
-        std::size_t receive_pool          = 2048;  ///< Shared retained-packet nodes per shard.
+        std::size_t receive_pool          = 2048;  ///< Shared nodes for in-order overflow and out-of-order packets.
+        /// In-order nodes per connection slot, used before the shared pool. Zero shares all nodes.
+        std::size_t receive_reserved      = 1;
         /// Hard cap on queued data segments per connection: the send cap. The FIN may take one entry beyond it.
         std::size_t send_segments         = 32;
         std::size_t send_pool             = 2048;   ///< Shared retransmission-queue nodes per shard.
@@ -129,8 +132,14 @@ namespace aloe::tcp {
                 throw std::invalid_argument{
                     "TcpConfig: connections, listeners, receive_segments and receive_pool must be positive"};
             }
-            if (receive_segments > receive_pool) {
-                throw std::invalid_argument{"TcpConfig: receive_segments must not exceed receive_pool"};
+            if (receive_reserved > receive_segments || receive_segments - receive_reserved > receive_pool) {
+                throw std::invalid_argument{
+                    "TcpConfig: receive_segments must be between receive_reserved and receive_reserved + receive_pool"};
+            }
+            // NodePool uses 32-bit indices. Check the total before multiplying by the number of slots.
+            constexpr std::size_t max_nodes = std::numeric_limits<std::uint32_t>::max() - 1U;
+            if (receive_pool > max_nodes || receive_reserved > (max_nodes - receive_pool) / connections) {
+                throw std::invalid_argument{"TcpConfig: too many shared and reserved receive nodes"};
             }
             if (receive_window > (65535U << 14U)) {
                 throw std::invalid_argument{"TcpConfig: receive_window must not exceed 65535 << 14"};

@@ -389,7 +389,7 @@ Aloe.trace({
       "from": "peer",
       "call": "Receiver::receive_payload",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "1000 bytes arrive at RCV.NXT. The packet itself is held: receive.hold() links it on the connection's receive queue with a node from the shard's held-packet pool, and unread() will be a view over its payload. Readable is raised, and the ACK policy says when to answer: one segment short of a full one, at the flush. The Inbound data trace follows this in detail.",
+      "text": "1000 bytes arrive at RCV.NXT. The packet itself is held: receive.hold() links it on the connection's receive queue using the connection's reserved node, and unread() will be a view over its payload. Readable is raised, and the ACK policy says when to answer: one segment short of a full one, at the flush. The Inbound data trace follows this in detail.",
       "wire": {
         "dir": "in",
         "segment": "P. 1:1001(1000) ack 1 win 512 <nop,nop,TS val 100 ecr 0>"
@@ -412,7 +412,7 @@ Aloe.trace({
           "on lists": "event, ACK"
         },
         "shard": {
-          "nodes_available": 2047
+          "nodes_available": 2048
         }
       }
     },

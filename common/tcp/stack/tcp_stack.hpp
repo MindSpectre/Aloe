@@ -210,8 +210,13 @@ namespace aloe::tcp {
         [[nodiscard]] core::TimePoint now() const noexcept {
             return context_.now;
         }
+        /// Free shared receive nodes, excluding the in-order reserve for each connection.
         [[nodiscard]] std::size_t nodes_available() const noexcept {
             return context_.pool.available();
+        }
+        /// Unused in-order reservations across all slots, including slots without an open connection.
+        [[nodiscard]] std::size_t reserved_nodes_available() const noexcept {
+            return context_.pool.reserved();
         }
         [[nodiscard]] std::size_t table_size() const noexcept {
             return lifecycle_.table_size();
