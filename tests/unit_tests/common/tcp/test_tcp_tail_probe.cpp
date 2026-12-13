@@ -544,6 +544,10 @@ TEST_P(TcpTailProbeHeld, AProbeWhosePacketIsLentWaitsThenCopies) {
     advance(204ms);
     EXPECT_EQ(counters().retransmits, 0U);
     advance(1ms);
+    EXPECT_EQ(counters().retransmits_deferred, 2U) << "both packets are still lent";
+    EXPECT_EQ(counters().retransmits, 0U);
+    return_loans();
+    ASSERT_EQ(collect().size(), 1U);
     EXPECT_EQ(counters().retransmits, 1U);
     return_loans();
 }
@@ -653,11 +657,12 @@ TEST_P(TcpTailProbeHeld, AProbeATimeoutFindsPendingIsNotCountedForTheUndo) {
     EXPECT_TRUE(collect().empty());
     ASSERT_EQ(counters().retransmits_deferred, 1U);
     advance(230ms);  // the RTO's expiry, at 300 ms on this advance
-    ASSERT_EQ(counters().retransmits, 1U);
+    ASSERT_EQ(counters().retransmits, 0U);
     ASSERT_EQ(c->recovery_state(), RecoveryState::Loss);
     return_loans();
     const auto resent = collect();  // the timeout's resend, its packet back
     ASSERT_EQ(resent.size(), 1U);
+    EXPECT_EQ(counters().retransmits, 1U);
     EXPECT_EQ(resent[0].tcp->sequence, at(0));
     // The original had arrived: the peer reports the resend as a duplicate, on the ACK of the data, echoing the resend.
     peer_.see(resent[0]);

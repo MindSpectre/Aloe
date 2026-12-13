@@ -17,9 +17,12 @@ namespace aloe::tcp {
         /// Answers the limiter held back: challenge ACKs, ACKs for a refused segment that occupies no sequence space or
         /// carries a SYN, and the SYN-ACK sent again for the peer's SYN again in SynReceived.
         std::uint64_t acks_rate_limited     = 0;
-        /// Resends at an expiry of the retransmission timer, of any kept segment, SYN, SYN-ACK, data and FIN: one per
-        /// expiry, whether the resend left, waited or was refused.
+        /// RTO resends accepted by TX, including a deferred send once it leaves.
         std::uint64_t retransmits           = 0;
+        /// Budget expiries across owned, half-open and released connections. User timeouts count separately.
+        std::uint64_t arp_polls_exhausted   = 0;
+        std::uint64_t tx_stalls_timed_out   = 0;
+        std::uint64_t tcp_retries_exhausted = 0;
         /// Resends of entries marked lost, in recovery and in the loss state after a timeout: one per entry per mark,
         /// at its first try, whether it left, waited or was refused. The expiry's own resend is `retransmits`'.
         std::uint64_t fast_retransmits      = 0;

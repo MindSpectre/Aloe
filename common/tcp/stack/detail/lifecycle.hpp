@@ -125,11 +125,7 @@ namespace aloe::tcp::detail {
             block.state = State::SynSent;
             block.owned = true;
             open(block);
-            // Arms the timer on a send or an ARP wait; a refused send leaves the SYN to the RTO.
-            std::ignore = transmitter_.queue_control(block, wire::TcpFlags{wire::TcpFlag::Syn}, block.send.iss);
-            if (!block.timer.armed()) {
-                transmitter_.arm_retransmit(block);
-            }
+            transmitter_.queue_control(block, wire::TcpFlags{wire::TcpFlag::Syn}, block.send.iss);
             return &block;
         }
 
@@ -241,10 +237,7 @@ namespace aloe::tcp::detail {
                 }
                 return;
             }
-            std::ignore = transmitter_.transmit_entry(block, *entry);
-            if (idle && (!block.timer.armed() || block.probing())) {
-                transmitter_.arm_retransmit(block);  // refused: the RTO tries again, and takes the timer from a probe
-            }
+            transmitter_.send_fin(block, *entry);
         }
 
         /**
@@ -400,12 +393,18 @@ namespace aloe::tcp::detail {
                 case TimerExpiry::Handled:
                     return;
                 case TimerExpiry::TimedOut:
+                    ++context_.counters.tcp_retries_exhausted;
+                    time_out(block, /*by_user_timeout=*/false);
+                    return;
+                case TimerExpiry::TxTimedOut:
+                    ++context_.counters.tx_stalls_timed_out;
                     time_out(block, /*by_user_timeout=*/false);
                     return;
                 case TimerExpiry::UserTimedOut:
                     time_out(block, /*by_user_timeout=*/true);
                     return;
                 case TimerExpiry::Unresolved:
+                    ++context_.counters.arp_polls_exhausted;
                     fail_unresolved(block);
                     return;
             }
@@ -567,7 +566,7 @@ namespace aloe::tcp::detail {
         void end_protocol(ControlBlock& block) noexcept {
             transmitter_.disarm(block);
             transmitter_.disarm_ack(block);  // no ACK is owed to the peer any more
-            block.unresolved_polls = 0;
+            block.send_wait = {};
             transmitter_.forget(block);
             block.finish_pending = false;
             transmitter_.drop_queue(block);  // and off the deferred list

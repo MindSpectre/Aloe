@@ -41,9 +41,7 @@ namespace {
                                                aloe::fabric::EmulatedOffloads::Checksums),
                              aloe::testing::offloads_name);
 
-    /// The refusing device over an ARP cache whose entries are gone after 100 ms: a FIN the device refused at close
-    /// finds no next hop when the RTO sends it again, a first send from the RTO path, the ARP poll's case. Three
-    /// polls bound the wait.
+    /// The refusing device over an ARP cache whose entries are gone after 100 ms. Three polls bound the wait.
     class TcpRefusingNextHopGone : public aloe::testing::TcpRefusingFixture {
     protected:
         TcpRefusingNextHopGone()
@@ -311,11 +309,11 @@ TEST_P(TcpSendPoolExhausted, CloseWithThePoolEmptySendsTheFinFromItsReservation)
     EXPECT_EQ(tcp_->send_nodes_available(), 3U) << "the reservation was spent on the FIN: every node is free";
 }
 
-TEST_P(TcpRefusingNextHopGone, AFinTheDeviceRefusedFindsNoNextHopAtTheRtoAndPollsToUnresolved) {
+TEST_P(TcpRefusingNextHopGone, AFinTheDeviceRefusedFindsNoNextHopOnRetryAndPollsToUnresolved) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     refuse();
-    c->close();  // the FIN's first send, refused by the device: the RTO retries it
+    c->close();  // the FIN's first send was refused by the device
     EXPECT_EQ(c->queued_segments(), 1U);
     allow();
     std::ignore         = collect();
@@ -332,6 +330,8 @@ TEST_P(TcpRefusingNextHopGone, AFinTheDeviceRefusedFindsNoNextHopAtTheRtoAndPoll
     advance(10ms);
     EXPECT_EQ(c->state(), aloe::tcp::State::Closed) << "the third poll is the bound: Unresolved, not the data retries";
     EXPECT_EQ(tcp_->counters().connections_unresolved, 1U);
+    EXPECT_EQ(tcp_->counters().arp_polls_exhausted, 1U);
+    EXPECT_EQ(tcp_->counters().tcp_retries_exhausted, 0U);
     EXPECT_EQ(tcp_->counters().connections_timed_out, 0U);
 }
 
@@ -352,11 +352,93 @@ TEST_P(TcpRefusingNextHopGone, AFinTheDeviceRefusedLeavesAtTheNextPollOnceTheNex
     ASSERT_EQ(fin.size(), 1U) << "the poll sent the FIN, not the next RTO";
     EXPECT_TRUE(aloe::testing::is_flags(fin[0], {aloe::wire::TcpFlag::Fin, aloe::wire::TcpFlag::Ack}));
     EXPECT_EQ(c->rto(), 200ms) << "a send that never left lost nothing: no backoff";
-    // The FIN's one transmission was the poll's: the expiry's resend found no next hop and never left, so nothing of
-    // the loss episode was resent, and the ACK of the FIN answers an original and undoes the expiry's reduction.
+    EXPECT_EQ(c->recovery_state(), aloe::tcp::RecoveryState::Open);
     receive(peer_.ack(fin[0]));
     EXPECT_EQ(c->state(), aloe::tcp::State::FinWait2);
-    EXPECT_EQ(tcp_->counters().undos_original_ack, 1U);
+    EXPECT_EQ(tcp_->counters().undos_original_ack, 0U) << "the first send caused no loss episode";
+}
+
+TEST_P(TcpRefusingNextHopGone, AFinResendUsesTheArpPollAndKeepsTheTcpRetryStreak) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    for (const auto wait : {200ms, 400ms}) {
+        const auto before = c->retransmit_count();
+        advance(wait);
+        const auto request = collect();
+        ASSERT_EQ(request.size(), 1U);
+        ASSERT_TRUE(request.front().arp);
+        EXPECT_EQ(c->retransmit_count(), before);
+        EXPECT_EQ(c->rto(), wait);
+        std::ignore = ip_.learn(aloe::testing::harness_ip, aloe::testing::harness_mac, now_);
+        advance(9ms);
+        EXPECT_TRUE(collect().empty());
+        EXPECT_EQ(c->retransmit_count(), before);
+        advance(1ms);
+        const auto retry = collect();
+        ASSERT_EQ(retry.size(), 1U);
+        ASSERT_TRUE(retry.front().tcp);
+        EXPECT_EQ(retry.front().tcp->sequence, fin.front().tcp->sequence);
+        EXPECT_EQ(c->retransmit_count(), before + 1U);
+        EXPECT_EQ(c->rto(), wait * 2);
+    }
+    receive(peer_.ack(fin.front()));
+    EXPECT_EQ(c->retransmit_count(), 0U);
+    EXPECT_EQ(tcp_->counters().retransmits, 2U);
+}
+
+TEST_P(TcpRefusingNextHopGone, ArpThenTxThenArpKeepsTheTxDeadline) {
+    configure_tcp({.tx_retry = 100ms, .tx_timeout = 105ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(collect().size(), 1U);
+    advance(200ms);
+    ASSERT_EQ(tcp_->counters().send_unresolved, 1U);
+    std::ignore = collect();
+    std::ignore = ip_.learn(aloe::testing::harness_ip, aloe::testing::harness_mac, now_);
+    refuse();
+    advance(10ms);  // the poll reached TX, starting the TX deadline at 315 ms
+    ASSERT_EQ(tcp_->counters().send_refused, 1U);
+    allow();
+    std::ignore = collect();
+    advance(100ms);  // no route resolved now, but the next poll is clamped to the TX deadline
+    EXPECT_EQ(tcp_->counters().send_unresolved, 2U);
+    advance(4ms);
+    EXPECT_EQ(c->state(), aloe::tcp::State::Established);
+    advance(1ms);
+    EXPECT_EQ(c->state(), aloe::tcp::State::Closed);
+    EXPECT_EQ(tcp_->counters().tx_stalls_timed_out, 1U);
+    EXPECT_EQ(tcp_->counters().arp_polls_exhausted, 0U);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
+}
+
+TEST_P(TcpRefusingNextHopGone, ArpPollBudgetSurvivesATxRefusal) {
+    configure_tcp({.unresolved_polls = 2, .tx_retry = 110ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(collect().size(), 1U);
+    advance(200ms);
+    std::ignore = collect();
+    advance(10ms);  // first unsuccessful ARP poll
+    std::ignore = ip_.learn(aloe::testing::harness_ip, aloe::testing::harness_mac, now_);
+    refuse();
+    advance(10ms);
+    ASSERT_EQ(tcp_->counters().send_refused, 1U);
+    allow();
+    std::ignore = collect();
+    advance(110ms);
+    ASSERT_EQ(c->state(), aloe::tcp::State::Established);
+    advance(10ms);  // second unsuccessful ARP poll
+    EXPECT_EQ(c->state(), aloe::tcp::State::Closed);
+    EXPECT_EQ(tcp_->counters().arp_polls_exhausted, 1U);
+    EXPECT_EQ(tcp_->counters().tx_stalls_timed_out, 0U);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
+    const auto event = poll();
+    ASSERT_TRUE(event && event->events.unresolved());
 }
 
 TEST_P(TcpSendQueue, EstablishedSetsANodeAsideForTheFin) {

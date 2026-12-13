@@ -17,8 +17,9 @@
 namespace {
 
     using namespace std::chrono_literals;
-    using TcpRto     = aloe::testing::TcpFixture;
-    using TcpRtoHeld = aloe::testing::TcpHeldFixture;
+    using TcpRto         = aloe::testing::TcpFixture;
+    using TcpRtoHeld     = aloe::testing::TcpHeldFixture;
+    using TcpRtoRefusing = aloe::testing::TcpRefusingFixture;
 
     /**
      * A connection whose peer closed its window on 100 bytes in flight: the ACK that closes it acknowledges nothing new
@@ -73,6 +74,11 @@ namespace {
 
     INSTANTIATE_TEST_SUITE_P(Offloads,
                              TcpRto,
+                             ::testing::Values(aloe::fabric::EmulatedOffloads::None,
+                                               aloe::fabric::EmulatedOffloads::Checksums),
+                             aloe::testing::offloads_name);
+    INSTANTIATE_TEST_SUITE_P(Offloads,
+                             TcpRtoRefusing,
                              ::testing::Values(aloe::fabric::EmulatedOffloads::None,
                                                aloe::fabric::EmulatedOffloads::Checksums),
                              aloe::testing::offloads_name);
@@ -168,6 +174,7 @@ TEST_P(TcpRto, AnAckOfNewDataResetsTheRetryCountAndKarnKeepsTheBackoff) {
     EXPECT_EQ(c->retransmit_count(), 0U);
     EXPECT_EQ(c->rto(), 400ms) << "backed off until a valid sample";
     EXPECT_EQ(tcp_->counters().rtt_samples, 1U) << "only the handshake's";
+    ASSERT_EQ(collect().size(), 1U) << "the ACK let the other marked segment out";
     advance(400ms);
     EXPECT_EQ(collect().size(), 1U) << "the second segment, at the backed-off RTO from the ACK";
     advance(50ms);
@@ -228,9 +235,13 @@ TEST_P(TcpRto, DataRetriesEndInTimedOut) {
     ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(200ms);
+    ASSERT_EQ(collect().size(), 1U);
     advance(400ms);
+    ASSERT_EQ(collect().size(), 1U);
     EXPECT_EQ(tcp_->counters().retransmits, 2U);
     advance(800ms);
+    EXPECT_EQ(tcp_->counters().tcp_retries_exhausted, 1U);
+    EXPECT_EQ(tcp_->counters().tx_stalls_timed_out, 0U);
     const auto event = poll();
     ASSERT_TRUE(event.has_value());
     EXPECT_TRUE(event->events.timed_out());
@@ -334,13 +345,203 @@ TEST_P(TcpRto, TheFirstExpiryTellsTheCongestionControl) {
     EXPECT_EQ(c->congestion_state().ssthresh, 2920U) << "and on_congestion's target: two segments at the least";
 }
 
-TEST_P(TcpRtoHeld, AResendThatFindsNoNextHopWaitsForTheNextExpiryNotTheNextFlush) {
+TEST_P(TcpRtoRefusing, ARefusedResendIsChargedOnceOnSubmission) {
+    configure_tcp({.data_retries = 1});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    const auto original = collect();
+    ASSERT_EQ(original.size(), 1U);
+    refuse();
+    advance(200ms);
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(c->recovery_state(), aloe::tcp::RecoveryState::Loss);
+    EXPECT_EQ(c->retransmit_count(), 0U);
+    EXPECT_EQ(c->rto(), 200ms);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
+    allow();
+    advance(1ms);
+    const auto retry = collect();
+    ASSERT_EQ(retry.size(), 1U);
+    EXPECT_EQ(retry.front().tcp->sequence, original.front().tcp->sequence);
+    EXPECT_EQ(c->retransmit_count(), 1U);
+    EXPECT_EQ(c->rto(), 400ms);
+    EXPECT_EQ(tcp_->counters().retransmits, 1U);
+    advance(399ms);
+    EXPECT_EQ(c->state(), aloe::tcp::State::Established);
+    receive(peer_.ack(retry.front()));
+    EXPECT_EQ(c->retransmit_count(), 0U);
+    EXPECT_EQ(wheel_.pending(), 0U);
+}
+
+TEST_P(TcpRtoRefusing, AnAckCancelsThePendingResend) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    const auto original = collect();
+    ASSERT_EQ(original.size(), 1U);
+    refuse();
+    advance(200ms);
+    receive(peer_.ack(original.front()));
+    EXPECT_EQ(wheel_.pending(), 0U);
+    allow();
+    advance(2s);
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(c->state(), aloe::tcp::State::Established);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
+}
+
+TEST_P(TcpRtoRefusing, RepeatedRefusalsKeepTheOriginalTxDeadline) {
+    configure_tcp({.tx_retry = 3ms, .tx_timeout = 7ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(collect().size(), 1U);
+    refuse();
+    advance(200ms);
+    ASSERT_EQ(tcp_->counters().send_refused, 1U);
+    advance(2ms);
+    receive(peer_.ack());
+    EXPECT_EQ(tcp_->counters().send_refused, 1U) << "a duplicate ACK does not bypass tx_retry";
+    advance(1ms);
+    advance(3ms);
+    EXPECT_EQ(tcp_->counters().send_refused, 3U);
+    EXPECT_EQ(c->retransmit_count(), 0U);
+    EXPECT_EQ(c->rto(), 200ms);
+    ASSERT_EQ(c->state(), aloe::tcp::State::Established);
+    advance(1ms);
+    EXPECT_EQ(c->state(), aloe::tcp::State::Closed);
+    EXPECT_EQ(tcp_->counters().tx_stalls_timed_out, 1U);
+    EXPECT_EQ(tcp_->counters().tcp_retries_exhausted, 0U);
+    EXPECT_EQ(tcp_->counters().send_refused, 3U) << "nothing is tried at the deadline";
+    EXPECT_EQ(wheel_.pending(), 0U);
+    const auto event = poll();
+    ASSERT_TRUE(event && event->events.timed_out());
+}
+
+TEST_P(TcpRtoRefusing, TheUserDeadlineClampsALocalRetry) {
+    configure_tcp({.user_timeout = 205ms, .tx_retry = 10ms, .tx_timeout = 50ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(collect().size(), 1U);
+    refuse();
+    advance(200ms);
+    advance(4ms);
+    EXPECT_EQ(c->state(), aloe::tcp::State::Established);
+    advance(1ms);
+    EXPECT_EQ(c->state(), aloe::tcp::State::Closed);
+    EXPECT_EQ(tcp_->counters().connections_user_timed_out, 1U);
+    EXPECT_EQ(tcp_->counters().tx_stalls_timed_out, 0U);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
+}
+
+TEST_P(TcpRtoRefusing, EachSubmittedRetryClearsItsTxDeadline) {
+    configure_tcp({.tx_timeout = 3ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(collect().size(), 1U);
+    for (const auto wait : {200ms, 400ms}) {
+        refuse();
+        advance(wait);
+        advance(1ms);
+        allow();
+        advance(1ms);
+        ASSERT_EQ(collect().size(), 1U);
+        EXPECT_EQ(c->rto(), wait * 2);
+    }
+    EXPECT_EQ(c->retransmit_count(), 2U);
+    EXPECT_EQ(tcp_->counters().tx_stalls_timed_out, 0U);
+}
+
+TEST_P(TcpRtoRefusing, AClosedWindowResendStaysAProbeAcrossLocalRetries) {
+    configure_tcp({.data_retries = 1});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(collect().size(), 1U);
+    peer_.set_window(0);
+    receive(peer_.ack());
+    refuse();
+    advance(200ms);
+    advance(1ms);
+    EXPECT_EQ(c->rto(), 200ms);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
+    allow();
+    advance(1ms);
+    ASSERT_EQ(collect().size(), 1U);
+    EXPECT_EQ(c->retransmit_count(), 0U);
+    EXPECT_EQ(c->rto(), 400ms);
+    receive(peer_.ack());
+    advance(400ms);
+    EXPECT_EQ(c->state(), aloe::tcp::State::Established);
+    EXPECT_EQ(tcp_->counters().retransmits, 2U);
+    EXPECT_EQ(c->retransmit_count(), 0U);
+}
+
+TEST_P(TcpRtoHeld, AnExpiredLoanWaitCannotSubmitFromFlush) {
+    configure_tcp({.tx_timeout = 5ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(collect().size(), 1U);
+    advance(200ms);
+    return_loans();
+    now_ += 5ms;  // flush before advancing the wheel at the deadline
+    EXPECT_TRUE(collect().empty());
+    advance(0ms);
+    EXPECT_EQ(c->state(), aloe::tcp::State::Closed);
+    EXPECT_EQ(tcp_->counters().tx_stalls_timed_out, 1U);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
+    EXPECT_EQ(wheel_.pending(), 0U);
+}
+
+TEST_P(TcpRtoRefusing, TheFirstSynWaitsForAnAllocationWithoutEnteringLoss) {
+    device.fail_allocations = 2;
+    const auto connected    = tcp_->connect({.address = aloe::testing::harness_ip, .port = 7}, now_);
+    ASSERT_TRUE(connected.has_value());
+    ASSERT_TRUE(collect().empty());
+    advance(1ms);
+    ASSERT_TRUE(collect().empty());
+    advance(1ms);
+    const auto syn = collect();
+    ASSERT_EQ(syn.size(), 1U);
+    EXPECT_TRUE(aloe::testing::is_flags(syn.front(), {aloe::wire::TcpFlag::Syn}));
+    EXPECT_EQ((*connected)->retransmit_count(), 0U);
+    EXPECT_EQ((*connected)->rto(), 1s);
+    advance(1s);
+    ASSERT_EQ(collect().size(), 1U);
+    EXPECT_EQ((*connected)->retransmit_count(), 1U);
+    EXPECT_EQ((*connected)->rto(), 2s);
+}
+
+TEST_P(TcpRtoRefusing, TxStallFreesAReleasedFinWithoutUsingItsRetryCap) {
+    configure_tcp({.released_retries = 1, .tx_timeout = 5ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    ASSERT_EQ(collect().size(), 1U);
+    c->release();
+    refuse();
+    advance(200ms);
+    advance(4ms);
+    EXPECT_EQ(tcp_->slots_in_use(), 1U);
+    advance(1ms);
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+    EXPECT_EQ(tcp_->counters().released_timed_out, 1U);
+    EXPECT_EQ(tcp_->counters().tx_stalls_timed_out, 1U);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
+    EXPECT_FALSE(poll());
+}
+
+TEST_P(TcpRtoHeld, ADeferredResendThatLosesItsNextHopResumesOnTheArpPoll) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
     ASSERT_EQ(collect().size(), 1U);
     advance(121s);  // the RTO finds the packet still lent and defers the resend; the ARP entry expires meanwhile
-    EXPECT_EQ(tcp_->counters().retransmits, 1U);
+    EXPECT_EQ(tcp_->counters().retransmits, 0U);
     EXPECT_EQ(tcp_->counters().retransmits_deferred, 1U);
     return_loans();
     // The flush retries the deferred resend: the packet is back, but the rebuild finds no next hop.
@@ -351,6 +552,14 @@ TEST_P(TcpRtoHeld, AResendThatFindsNoNextHopWaitsForTheNextExpiryNotTheNextFlush
     EXPECT_EQ(tcp_->counters().send_unresolved, unresolved) << "off the deferred list: the timer tries again";
     EXPECT_EQ(c->queued_segments(), 1U);
     EXPECT_EQ(wheel_.pending(), 1U);
+    std::ignore = ip_.learn(aloe::testing::harness_ip, aloe::testing::harness_mac, now_);
+    advance(9ms);
+    EXPECT_TRUE(collect().empty());
+    advance(1ms);
+    ASSERT_EQ(collect().size(), 1U);
+    EXPECT_EQ(c->retransmit_count(), 1U);
+    EXPECT_EQ(tcp_->counters().retransmits, 1U);
+    return_loans();
 }
 
 TEST_P(TcpRtoClosedWindow, AnsweredResendsIntoAZeroWindowKeepTheConnection) {

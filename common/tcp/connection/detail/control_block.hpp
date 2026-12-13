@@ -38,8 +38,8 @@ namespace aloe::tcp::detail {
     enum class TimerKind : std::uint8_t {
         None,        ///< Not armed.
         Retransmit,  ///< The RTO: what is out is marked lost and the head of the retransmission queue goes again.
-        ArpPoll,     ///< A SYN, SYN-ACK or FIN whose first send found no next hop: the send is tried again; armed
-                     ///< only over an IP brick that learns its neighbours.
+        ArpPoll,     ///< The queue head awaits a next hop on a brick that learns neighbours.
+        TxRetry,     ///< The queue head awaits a packet, loan return or TX ring space.
         Probe,       ///< The peer's window is zero and nothing is in flight: a zero-window probe goes.
         Reorder,     ///< RACK left entries waiting: detection runs again, and what it marks is resent (RFC 8985).
         TailProbe,   ///< The tail of what is out may be lost: the last segment sent goes again (RFC 8985 7.3).
@@ -126,6 +126,10 @@ namespace aloe::tcp::detail {
         [[nodiscard]] bool probing() const noexcept {
             return timer_kind == TimerKind::Probe;
         }
+        /// A first control send or one RTO resend of the current head is pending.
+        [[nodiscard]] bool awaiting_send() const noexcept {
+            return timer_kind == TimerKind::TxRetry || timer_kind == TimerKind::ArpPoll;
+        }
         /// RACK's reordering window as the connection stands (`Rack::window`): in recovery or the loss state or not,
         /// the segments reported received, and the smoothed round trip.
         [[nodiscard]] core::Duration reordering_window() const noexcept {
@@ -172,7 +176,7 @@ namespace aloe::tcp::detail {
             timer_kind       = TimerKind::None;
             rto_at           = {};
             retransmit_count = 0;
-            unresolved_polls = 0;
+            send_wait        = {};
             life_kind        = LifeTimerKind::None;
         }
 
@@ -224,16 +228,19 @@ namespace aloe::tcp::detail {
         SackBlocks sack{};
         AnswerLimiter answers{};  ///< Read and written only by the answers to an unacceptable segment.
 
-        // The connection's wheel timer: the RTO, the reordering timer, the tail probe, the ARP poll or the zero-window
-        // probe.
+        // One wheel timer for the network and local waits.
         TimerNode timer;
         TimerKind timer_kind = TimerKind::None;  ///< What `timer` does when it fires.
         core::TimePoint rto_at{};                ///< The moment the RTO would fire, set wherever it is armed.
-        /// Expiries since the last ACK of new data, deferred and refused too, but those at the peer's closed window on
-        /// a synchronized connection its owner holds, which `probe` counts; a released connection counts those and
-        /// the probe timer's expiries here too.
-        std::uint8_t retransmit_count  = 0;
-        std::uint16_t unresolved_polls = 0;  ///< Polls since the last send that left; the config bounds them.
+        /// Submitted RTO retries since the last ACK of new data. A released connection counts probe expiries too.
+        std::uint8_t retransmit_count = 0;
+        /// Local budgets follow the same head across ARP and TX waits. Only a TX stall starts the deadline.
+        struct SendWait {
+            core::TimePoint tx_deadline = core::TimePoint::max();
+            std::uint16_t arp_polls     = 0;
+            bool window_probe           = false;  ///< This RTO expired at an owned connection's closed window.
+        };
+        SendWait send_wait{};
         /// The delayed ACK's wheel timer: armed only while an ACK of in-order data waits for `delayed_ack`.
         TimerNode ack_timer;
         /// The third wheel timer, the Lifecycle's: armed for one use at a time, which `life_kind` names.

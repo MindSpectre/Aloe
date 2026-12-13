@@ -517,7 +517,8 @@ TEST_P(TcpRecovery, ATimeoutInRecoveryKeepsTheTarget) {
     ASSERT_EQ(c->writable(), 365U);
     ASSERT_EQ(c->send(aloe::frames::pattern(365)), 365U);
     ASSERT_EQ(c->unacknowledged(), 17885U);
-    advance(200ms);  // the RTO, restarted by the fast retransmit, before any ACK of new data
+    std::ignore = collect();  // let the device return the fast retransmit on the next step
+    advance(200ms);           // the RTO, restarted by the fast retransmit, before any ACK of new data
     EXPECT_EQ(c->recovery_state(), RecoveryState::Loss);
     EXPECT_EQ(c->congestion_state().ssthresh, 7300U) << "this window was reduced already: not 17885 / 2";
     EXPECT_EQ(c->congestion_window(), 1460U) << "everything was marked, so one segment";
@@ -933,10 +934,15 @@ TEST_P(TcpRecorded, ATimeoutSetsTheTargetOnceAndRestartsTheWindowAtEachExpiry) {
     EXPECT_EQ(s.calls, 2U) << "on_congestion, then on_timeout";
     EXPECT_EQ(s.last_flight, 1460U) << "on_congestion heard the flight";
     EXPECT_EQ(s.last_in_flight, 0U) << "on_timeout what is in flight after the marking";
-    advance(400ms);
-    EXPECT_EQ(c->retransmit_count(), 2U) << "two expiries";
+    advance(400ms);  // the first resend is still lent to the unflushed ring
+    EXPECT_EQ(c->retransmit_count(), 1U) << "the second resend is pending";
     EXPECT_EQ(s.last_hook, "on_timeout");
     EXPECT_EQ(s.calls, 3U) << "one episode, one target: on_timeout alone";
+    ASSERT_EQ(collect().size(), 1U);
+    advance(1ms);
+    ASSERT_EQ(collect().size(), 1U);
+    EXPECT_EQ(c->retransmit_count(), 2U);
+    EXPECT_EQ(s.calls, 3U) << "local submission does not repeat the loss response";
 }
 
 TEST_P(TcpRecorded, InTheLossStateEveryAckOfNewDataReachesOnAckTheOneThatEndsItToo) {

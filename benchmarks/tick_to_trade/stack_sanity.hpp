@@ -46,6 +46,9 @@ namespace aloe::benchmarks {
         expect_zero(tcp.commits_refused, "tcp.commits_refused");
         expect_zero(tcp.allocation_failures, "tcp.allocation_failures");
         expect_zero(tcp.retransmits, "tcp.retransmits");
+        expect_zero(tcp.arp_polls_exhausted, "tcp.arp_polls_exhausted");
+        expect_zero(tcp.tx_stalls_timed_out, "tcp.tx_stalls_timed_out");
+        expect_zero(tcp.tcp_retries_exhausted, "tcp.tcp_retries_exhausted");
         expect_zero(tcp.fast_retransmits, "tcp.fast_retransmits");
         expect_zero(tcp.retransmits_deferred, "tcp.retransmits_deferred");
         expect_zero(tcp.retransmits_copied, "tcp.retransmits_copied");
