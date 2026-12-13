@@ -13,7 +13,7 @@ namespace aloe::tcp::detail {
     template <device::IsPacket Packet>
     struct HeldSegment {
         Packet packet{};
-        std::uint16_t offset = 0;  ///< Of the unconsumed payload inside the packet's data.
+        std::uint32_t offset = 0;  ///< Frame-relative. Ethernet puts the tail of a full IPv4 datagram past 65535.
         std::uint16_t length = 0;  ///< Unconsumed payload bytes.
         /// Of the first held byte; the reassembly queue writes and reads it, the in-order chain neither.
         wire::TcpSequence first{};

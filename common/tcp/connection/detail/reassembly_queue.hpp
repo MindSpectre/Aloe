@@ -77,7 +77,7 @@ namespace aloe::tcp::detail {
          */
         [[nodiscard]] Inserted insert(Pool& pool,
                                       Packet& packet,
-                                      const std::uint16_t offset,
+                                      const std::uint32_t offset,
                                       const std::uint16_t length,
                                       const wire::TcpSequence first,
                                       const bool fresh_node = true) noexcept {
@@ -164,7 +164,7 @@ namespace aloe::tcp::detail {
                 if (held.first.before(at)) {
                     const auto passed = static_cast<std::uint16_t>(at - held.first);
                     report(run.duplicate, wire::TcpSackBlock{held.first, at});
-                    head.offset  = static_cast<std::uint16_t>(head.offset + passed);
+                    head.offset += passed;
                     head.length  = static_cast<std::uint16_t>(head.length - passed);
                     head.first   = at;
                     bytes_      -= passed;
@@ -234,7 +234,7 @@ namespace aloe::tcp::detail {
         /// links it after `previous`.
         [[nodiscard]] Inserted place(Pool& pool,
                                      Packet& packet,
-                                     const std::uint16_t offset,
+                                     const std::uint32_t offset,
                                      const wire::TcpSequence first,
                                      const wire::TcpSequence start,
                                      const wire::TcpSequence end,
@@ -246,7 +246,7 @@ namespace aloe::tcp::detail {
             }
             HeldSegment<Packet>& node = pool.node(*index);
             node.packet               = std::move(packet);
-            node.offset               = static_cast<std::uint16_t>(offset + (start - first));
+            node.offset               = offset + static_cast<std::uint32_t>(start - first);
             node.length               = static_cast<std::uint16_t>(end - start);
             node.first                = start;
             pool.insert_after(chain_, previous, *index);

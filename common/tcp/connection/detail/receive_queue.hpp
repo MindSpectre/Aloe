@@ -61,7 +61,7 @@ namespace aloe::tcp::detail {
          * packet still the caller's, when the pool has no node free.
          */
         [[nodiscard]] bool
-        hold(Pool& pool, Packet& packet, const std::uint16_t offset, const std::uint16_t length) noexcept {
+        hold(Pool& pool, Packet& packet, const std::uint32_t offset, const std::uint16_t length) noexcept {
             const std::optional<std::uint32_t> index = pool.acquire();
             if (!index) {
                 return false;
@@ -97,7 +97,7 @@ namespace aloe::tcp::detail {
             while (remaining > 0) {
                 HeldSegment<Packet>& node  = pool.node(chain_.head);
                 const std::size_t taken    = std::min<std::size_t>(remaining, node.length);
-                node.offset                = static_cast<std::uint16_t>(node.offset + taken);
+                node.offset               += static_cast<std::uint32_t>(taken);
                 node.length                = static_cast<std::uint16_t>(node.length - taken);
                 remaining                 -= taken;
                 unread_                   -= taken;

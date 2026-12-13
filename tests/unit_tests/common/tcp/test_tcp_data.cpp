@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <aloe/fabric>
 #include <aloe/frames>
 #include <aloe/stream>
 #include <aloe/tcp>
@@ -25,6 +26,40 @@ namespace {
 
     INSTANTIATE_TEST_SUITE_P(Offloads,
                              TcpReceive,
+                             ::testing::Values(aloe::fabric::EmulatedOffloads::None,
+                                               aloe::fabric::EmulatedOffloads::Checksums),
+                             aloe::testing::offloads_name);
+
+    // A maximum IPv4 datagram fills 65535 bytes behind the Ethernet header. Only the frame offset needs more
+    // than 16 bits, and only after a read or a trim.
+    struct MaximumMtuPorts {
+        aloe::fabric::Fabric fabric;
+        aloe::fabric::Port& harness;
+        aloe::fabric::Port& port;
+
+        explicit MaximumMtuPorts(const aloe::fabric::EmulatedOffloads offloads)
+            : harness{add_port(aloe::testing::harness_mac, offloads)},
+              port{add_port(aloe::testing::stack_mac, offloads)} {
+        }
+
+        aloe::fabric::Port& add_port(const aloe::wire::MacAddress mac, const aloe::fabric::EmulatedOffloads offloads) {
+            return fabric.add_port(
+                {.mac = mac, .mtu = 65535, .data_capacity = 65549, .pool_size = 16, .offloads = offloads});
+        }
+    };
+
+    class TcpMaximumMtu : public ::testing::TestWithParam<aloe::fabric::EmulatedOffloads>,
+                          protected MaximumMtuPorts,
+                          protected aloe::testing::TcpHarness<aloe::fabric::Port> {
+    protected:
+        TcpMaximumMtu()
+            : MaximumMtuPorts{GetParam()},
+              TcpHarness{fabric, harness, port} {
+        }
+    };
+
+    INSTANTIATE_TEST_SUITE_P(Offloads,
+                             TcpMaximumMtu,
                              ::testing::Values(aloe::fabric::EmulatedOffloads::None,
                                                aloe::fabric::EmulatedOffloads::Checksums),
                              aloe::testing::offloads_name);
@@ -208,12 +243,82 @@ TEST_P(TcpReceive, ChecksumVerdicts) {
     EXPECT_EQ(tcp_->counters().dropped_bad_checksum, 1U);
 }
 
+TEST_P(TcpMaximumMtu, PartialReadsCrossTheLastSixteenBitOffset) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto payload = aloe::frames::pattern(tcp_->mss());
+    ASSERT_EQ(payload.size(), 65495U);
+    receive(peer_.data(payload));
+    ASSERT_EQ(c->unread().size(), payload.size());
+    c->consume(payload.size() - 14);  // the next byte is at frame offset 65535
+    ASSERT_TRUE(std::ranges::equal(c->unread().front(), std::span{payload}.last(14)));
+    c->consume(1);
+    ASSERT_EQ(c->unread().size(), 13U);
+    EXPECT_TRUE(std::ranges::equal(c->unread().front(), std::span{payload}.last(13)));
+}
+
+TEST_P(TcpMaximumMtu, JoiningAnOverlapKeepsTheTailOfTheHeldPacket) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto bytes = aloe::frames::pattern(tcp_->mss() + 1U);
+    receive(peer_.segment(data_flags, std::span{bytes}.subspan(1), peer_.snd_nxt() + 1U, peer_.rcv_nxt()));
+    ASSERT_EQ(c->out_of_order_bytes(), tcp_->mss());
+    // Filling the one-byte gap trims the held packet to its last 13 bytes, starting at frame offset 65536.
+    receive(peer_.data(std::span{bytes}.first(bytes.size() - 13)));
+    EXPECT_EQ(c->out_of_order_bytes(), 0U);
+    EXPECT_EQ(unread_of(*c), bytes);
+}
+
+TEST_P(TcpMaximumMtu, TrimmingAnIncomingOverlapKeepsTheTailOfTheNewPacket) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto bytes = aloe::frames::pattern(tcp_->mss());
+    const auto start = peer_.snd_nxt();
+    receive(peer_.data(std::span{bytes}.first(bytes.size() - 13)));
+    receive(peer_.segment(data_flags, bytes, start, peer_.rcv_nxt()));
+    EXPECT_EQ(unread_of(*c), bytes);
+}
+
+TEST_P(TcpMaximumMtu, AnOverlapAboveAGapTrimsTheNewPacketBeforeInsertion) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto bytes = aloe::frames::pattern(tcp_->mss() + 2U);
+    const auto first = std::span{bytes}.subspan(1, bytes.size() - 14);
+    receive(peer_.segment(data_flags, first, peer_.snd_nxt() + 1U, peer_.rcv_nxt()));
+    receive(peer_.segment(data_flags, std::span{bytes}.subspan(2), peer_.snd_nxt() + 2U, peer_.rcv_nxt()));
+    ASSERT_EQ(c->out_of_order_bytes(), bytes.size() - 1);
+    receive(peer_.data(std::span{bytes}.first(1)));
+    EXPECT_EQ(unread_of(*c), bytes);
+}
+
 TEST_P(TcpReceive, Ipv4OptionsShiftThePayload) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     receive(aloe::frames::with_ipv4_options(peer_.data(text("options")), 2));
     EXPECT_EQ(c->unread().size(), 7U);
     EXPECT_EQ(unread_of(*c), text("options"));
+}
+
+TEST_P(TcpReceive, ATruncatedDatagramIsDroppedBeforeRetainingOrAcknowledgingData) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto nodes = tcp_->nodes_available();
+    const auto frame = peer_.data(text("abc"));
+    auto packet      = port.allocate(0);
+    ASSERT_TRUE(packet.has_value());
+    ASSERT_TRUE(aloe::frames::fill(*packet, frame));
+    ip_.process(std::span{&*packet, 1}, now_);
+    auto datagrams = ip_.received(aloe::wire::Ipv4Protocol::Tcp);
+    ASSERT_EQ(datagrams.size(), 1U);
+    // Simulate inconsistent metadata at the IP/TCP boundary, after IPv4 checked the original packet.
+    datagrams.front().packet.trim_back(1);
+    tcp_->process(datagrams, now_);
+    EXPECT_EQ(tcp_->counters().dropped_bad_slice, 1U);
+    EXPECT_EQ(tcp_->nodes_available(), nodes);
+    EXPECT_TRUE(c->unread().empty());
+    EXPECT_TRUE(collect().empty());
+    receive(frame);
+    EXPECT_EQ(unread_of(*c), text("abc"));
 }
 
 TEST_P(TcpReceive, BadHeadersAndMalformedOptionsAreDroppedSilently) {
