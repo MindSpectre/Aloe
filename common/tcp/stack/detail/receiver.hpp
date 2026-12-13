@@ -1135,11 +1135,10 @@ namespace aloe::tcp::detail {
         /// refusal leaves an ordinary ACK pending for flush. When the close only waited for this ACK, Closed follows
         /// it, whichever segment prompted it.
         void ack_now(ControlBlock& block, const Edge edge = Edge::Offer) noexcept {
-            if (transmitter_.send_pure_ack(block, edge)) {
-                lifecycle_.maybe_finish(block);
-            } else {
+            if (!transmitter_.send_pure_ack(block, edge)) {
                 transmitter_.queue_ack(block);
             }
+            lifecycle_.maybe_finish(block);
         }
 
         Context& context_;

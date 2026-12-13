@@ -50,6 +50,7 @@ namespace aloe::tcp::detail {
         None,       ///< Not armed.
         Keepalive,  ///< An owned connection past the handshake, with keepalive on.
         FinWait2,   ///< A released connection waits for the peer's FIN.
+        FinalAck,   ///< A released connection waits only for TX to accept its final ACK.
         TimeWait,   ///< The wait after a close this side began.
     };
 
@@ -202,7 +203,7 @@ namespace aloe::tcp::detail {
         Link<ControlBlock> ack_link{};
         Link<ControlBlock> retry_link{};
         Link<ControlBlock> deferred_link{};  ///< A resend of one of its entries waits for its packet, for the flush.
-        bool finish_pending = false;         ///< The protocol is done; Closed is raised once the last ACK is queued.
+        bool finish_pending = false;  ///< Both FINs are in and ours is acknowledged. Only the final ACK can remain.
 
         // The protocol's state, one part per concern.
         ReceiveQueue<Packet> receive{};

@@ -213,7 +213,7 @@ Aloe.trace({
       "from": "receiver",
       "call": "Lifecycle::peer_closed",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
-      "text": "PeerClosed raises nothing, since nobody owns the connection. In FinWait2 the FIN ends the FIN-WAIT-2 wait, so its timer is cancelled; the close now waits only on the ACK of this FIN, which goes at once, and the connection is marked to finish once it has left.",
+      "text": "The released connection raises no event. The peer's FIN cancels the FIN-WAIT-2 timer. Only our ACK remains, so the receiver tries to send it immediately.",
       "set": {
         "timers": {
           "life_timer": null
@@ -244,7 +244,7 @@ Aloe.trace({
       "from": "receiver",
       "call": "Lifecycle::maybe_finish",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
-      "text": "The last ACK left, so the close is complete: finish counts connections_closed and, the state being FinWait2 and not LastAck, takes the connection into TimeWait, the side that closed first."
+      "text": "TX accepted the ACK. maybe_finish counts connections_closed and finish takes this active close into TimeWait. A refusal would have started a one-shot tx_timeout grace period on the life-cycle timer while flush retried the ACK."
     },
     {
       "lane": "lifecycle",

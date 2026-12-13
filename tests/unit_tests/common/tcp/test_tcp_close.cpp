@@ -673,6 +673,10 @@ TEST_P(TcpCloseRefusing, FinalAckSurvivesRefusalAndClosedWaitsForIt) {
     EXPECT_EQ(c->state(), State::FinWait2) << "the final transition waits until its ACK can be queued";
     EXPECT_EQ(poll()->events, Events{aloe::stream::Event::PeerClosed}) << "PeerClosed now; Closed only with the ACK";
     EXPECT_EQ(tcp_->counters().send_refused, 1U);
+    advance(2s);  // past tx_timeout, but the application still owns this close
+    EXPECT_EQ(c->state(), State::FinWait2);
+    EXPECT_FALSE(poll());
+    EXPECT_EQ(tcp_->counters().released_final_ack_timeouts, 0U);
     allow();
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "flush retried the terminal ACK";

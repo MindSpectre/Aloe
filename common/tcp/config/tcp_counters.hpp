@@ -92,7 +92,7 @@ namespace aloe::tcp {
         std::uint64_t syn_payload_discarded           = 0;
         /// Connections `release()` handed to the stack before their close was complete: released after `close()` in
         /// FinWait1, FinWait2, Closing or LastAck with nothing unread. Each ends in `connections_closed` or in one of
-        /// the four `released_*` counters below.
+        /// the five `released_*` counters below.
         std::uint64_t connections_released            = 0;
         /// RSTs `release()` sent, or tried to send, because bytes were unread on a connection whose close was under
         /// way (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's TCPAbortOnClose). Not counted in `connections_released`.
@@ -103,13 +103,14 @@ namespace aloe::tcp {
         /// Released connections the FIN-WAIT-2 timer ended: in FinWait2 the peer's FIN did not come within
         /// `max(fin_wait2_timeout, 3.5 RTO)`. Nothing was sent.
         std::uint64_t released_fin_wait2_timeouts     = 0;
+        /// Final ACK still blocked at the grace deadline. The slot enters TimeWait or is freed in LastAck.
+        std::uint64_t released_final_ack_timeouts     = 0;
         /// Released connections given up, with nothing sent: by `released_retries`, or `data_retries` when smaller, by
         /// the user timeout, or by a next hop that never answered ARP. Not counted in `connections_timed_out`.
         std::uint64_t released_timed_out              = 0;
         /// Released connections ended by the peer's RST. Not counted in `connections_reset`.
         std::uint64_t released_reset                  = 0;
-        /// Connections that entered TimeWait: a close this side began, completed. Each is also one of
-        /// `connections_closed`.
+        /// Connections that entered TimeWait, including a released close whose final ACK grace expired.
         std::uint64_t time_waits                      = 0;
         /// Waits ended by the peer's RST exactly at RCV.NXT (Linux's TIME_WAIT assassination, `tcp_rfc1337` off).
         std::uint64_t time_wait_reset                 = 0;
