@@ -42,8 +42,8 @@ them on top of it.
   checksum offloads it verifies on receive or fills on transmit, and `tx_reclaim`, whether `reclaim` does
   anything. Anything absent gets its software fallback in the stack above, never inside the device.
 - **`aloe::device::RssDescription`**, **`aloe::device::FlowTuple`**, **`aloe::device::queue_for`** -- the steering rule.
-  `queue_for(description, flow)` is a pure function of what the device reports, so the runtime can
-  predict which queue any flow lands on. `aloe::device::toeplitz_hash` is the hash cards compute.
+  When `description.predictable(flow.protocol)` holds, `queue_for(description, flow)` predicts the queue
+  the flow lands on. Otherwise its zero result is a fallback. `aloe::device::toeplitz_hash` is the hash cards compute.
 - The addresses, protocol numbers and checksums a device speaks in -- `wire::MacAddress`,
   `wire::Ipv4Address`, `wire::Ipv4Protocol`, `wire::ipv4_pseudo_header_sum` -- come from the
   [wire](wire.md) module, which the device layer links. A `FlowTuple` carries the protocol as
@@ -164,10 +164,12 @@ transmit and on receive, so a packet pool is only ever touched by its queue's th
 wins over speed. Scripted impairment, loss, duplication, reordering and delay, sits on a port's egress;
 see the [fixtures page](fixtures.md).
 
-**Ethdev reports what is in effect.** A driver that cannot set the MTU keeps its own, one that
-cannot update or read the indirection table is assumed to hold DPDK's default round-robin table,
-and one that cannot report its key is assumed to hold Aloe's key truncated to its size. A table
-whose size is not a power of two is not used: `queue_for` masks the hash, as cards do. Of the two
+**Ethdev reports what is in effect.** A driver that cannot set the MTU keeps its own. With RSS
+enabled, `steering()` starts with the configured hash types and replaces them with the types the
+driver reports on readback. Only readback establishes the key and indirection table. An unknown key
+has length zero and an unknown or incomplete table is empty. Either makes outbound placement
+unavailable, including on queue 0. With RSS off, every flow reaches queue 0. Ethdev uses only
+power-of-two table sizes because `queue_for` masks the hash, as cards do. Of the two
 drivers the CI tests use, the ring driver has no RSS and sets no MTU, and the null driver implements
 every RSS call. A port's MTU is at most what one mbuf of its pools carries.
 

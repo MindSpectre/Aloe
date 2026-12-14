@@ -14,8 +14,20 @@
 
 struct rte_mempool;
 struct rte_eth_dev_info;
+struct rte_eth_rss_conf;
+struct rte_eth_rss_reta_entry64;
 
 namespace aloe::ethdev {
+
+    namespace detail {
+
+        /// Only successful readbacks supply a hash configuration or table groups.
+        [[nodiscard]] device::RssDescription describe_rss(const device::Capabilities& configured,
+                                                          std::uint16_t queues,
+                                                          const rte_eth_rss_conf* hash,
+                                                          std::span<const rte_eth_rss_reta_entry64> groups);
+
+    }  // namespace detail
 
     struct PortConfig {
         std::string name;  ///< As DPDK names it: `net_ring0`, `net_tap0`, `0000:03:00.0`.
