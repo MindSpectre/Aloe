@@ -663,6 +663,10 @@ sets the bound to zero. An RTO resend backs off only once TX accepts it. None of
 transmitted mbuf once its frame has gone (see the [device layer](device.md)), so on CI the deferral and the copy are
 reached only on a fabric port with `Held` loans, in unit tests.
 
+The ordinary resend pass leaves a marked segment pending until the peer's advertised window covers its end.
+The RTO can still send the head as a zero-window probe. An ACK that keeps the window closed releases no
+ordinary resends. A later update can let them go immediately.
+
 The resend pass, Linux's `tcp_xmit_retransmit_queue`, sends the entries marked lost, lowest sequence first, each through
 that resend, and stops when the congestion window allows no more (RFC 8985 9.3 holds a resend to the window as it holds
 new data), or at the first that cannot leave; with nothing marked it returns without a walk. It runs on every ACK but
@@ -950,15 +954,15 @@ runs these steps in order, the order of Linux's `tcp_ack` and `tcp_fastretrans_a
    its window left alone, since one below the bound on old ACKs never gets this far (see the first checks above);
 2. the cumulative part: the entries it covers freed from the head, `acknowledged()` moved, the round-trip sample;
 3. RACK's state, from the entries the blocks and the cumulative part newly report, and whether reordering showed;
-4. what the ACK says of a tail probe whose verdict is open;
+4. what the ACK says of a tail probe whose verdict is open, then the accepted peer window update before any resend;
 5. reneging: an ACK that leaves at the head an entry the peer had reported received arms the RTO short, at
    `max(srtt / 2, 10 ms)` (Linux's `tcp_check_sack_reneging`), and does nothing more until step 10;
 6. the undo's checks, which may end the episode the ACK found, before anything more is marked;
 7. the end of an episode the ACK covers;
 8. detection: RACK's on a connection that uses SACK, the duplicate count's on one that does not;
 9. the recovery state, which begins, goes on or ends, with the window in recovery; then the resend pass, as far as
-   that window allows, unless the undo held back a partial ACK;
-10. the peer's window, the zero-window probes and the FIN that waited for the window;
+   both windows allow, unless the undo held back a partial ACK;
+10. the zero-window probes and the FIN that waited for the window;
 11. after an ACK that ran detection or moved `acknowledged()`, the send timer: the reordering timer, the tail probe or
     the RTO, at the moment the cumulative part recorded. The wheel is armed here, and before only for a resend of the
     head or for a FIN that waited for the window and that step 10 sends, armed as every first send is. Any other ACK

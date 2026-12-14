@@ -272,10 +272,11 @@ namespace aloe::tcp::detail {
             }
             std::uint32_t index = block.queue.first_lost(send_pool_);
             while (index != no_node) {
-                if (!handshaking(block) && !block.recovery.may_send(in_flight_bytes(block))) {
-                    break;  // the window allows no more: the next ACK runs the pass again
-                }
                 const SentNode& node = send_pool_.node(index);
+                if (!handshaking(block) && (!block.send.covers(node.first + node.length) ||
+                                            !block.recovery.may_send(in_flight_bytes(block)))) {
+                    break;  // leave the mark until both windows cover it; the RTO probes a closed window separately
+                }
                 if (!node.tried) {
                     ++context_.counters.fast_retransmits;
                 }
