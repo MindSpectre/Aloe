@@ -156,8 +156,9 @@ namespace aloe::tcp {
                 tail_probe_ack_delay > std::chrono::milliseconds{500}) {
                 throw std::invalid_argument{"TcpConfig: tail_probe_ack_delay must be between zero and 500 ms"};
             }
-            if (send_segments == 0 || send_pool == 0) {
-                throw std::invalid_argument{"TcpConfig: send_segments and send_pool must be positive"};
+            if (send_segments == 0 || send_pool <= connections) {
+                throw std::invalid_argument{
+                    "TcpConfig: send_segments must be positive and send_pool must exceed connections"};
             }
             if (connections > (std::size_t{1} << 30U)) {
                 throw std::invalid_argument{"TcpConfig: too many connections for a 32-bit index"};
