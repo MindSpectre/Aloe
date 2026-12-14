@@ -136,16 +136,14 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    request confirms it, no confirmed address takes another's place, and every entry expires. On the
    tick-to-trade benchmark the 64-byte tick at level 0, cross-core, kept its p50 against `main` at the step's base,
    490 ns both, and in a second rerun its p99 too, 720 against 740 ns: the 50 ns at p99 the first rerun's headline runs
-   gave did not recur, as its page records. The net and TCP tap suites both changed, and
-   their runs wait for a machine with root. The second pull request, the life cycle, is built. The side that closes
+   gave did not recur, as its page records. The net and TCP tap suites ran in private network namespaces. The second pull request, the life cycle, is built. The side that closes
    first waits in TIME_WAIT, a state of the connection's own slot, for 60 seconds, acknowledges a FIN that comes again,
    and lets a new connection take the same four-tuple only by RFC 6191's rule; a `release()` after `close()` hands the
    connection to the stack, which finishes the close with no RST and frees the slot within a time the configuration
    fixes once the peer falls silent, the FIN-WAIT-2 timer among those bounds; a close that throws received data away
    says so with a RST, at `release()` and when data arrives after it; and keepalive (RFC 1122 4.2.3.6) is set per stack
    and off by default. No event comes for a connection that leaves the fast path: the code that serves it sees a loss
-   only as lateness and waits, so the counters stay the signal. Its benchmark rerun waits for hugepages and its tap
-   cases for a machine with root. The third part handles [ICMP errors](architecture/tcp.md#icmp-errors).
+   only as lateness and waits, so the counters stay the signal. Linux answered the keepalive probes in the tap suite. The third part handles [ICMP errors](architecture/tcp.md#icmp-errors).
    Matching errors end the connection and report the cause. Fragmentation needed exposes the reported MTU.
    Live MSS changes, resegmentation and path MTU caching are outside this design. The phase close still needs
    the performance and soak checks below and owner review of the [proposed v1 contract](architecture/v1-contract.md).

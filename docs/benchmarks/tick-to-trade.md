@@ -31,7 +31,7 @@ Each round runs at three levels:
   write the order into a fresh packet from a pre-built frame, transmit. The floor computes no checksum and the
   venue checks none there.
 - **Level 0.** The loop a program writes over the bricks, the loop of `examples/tcp_echo`: `Clock::now()`,
-  `queue.receive`, `ip.process`, `tcp.process`, `wheel.advance`, the event drain where the application runs,
+  `queue.receive`, `ip.process`, `tcp.process`, `tcp.process_errors`, `wheel.advance`, the event drain where the application runs,
   `tcp.flush`, `queue.flush`. This is the headline.
 - **Level 1.** The same work as a runtime task: a `runtime::Runtime` over `runtime::TcpStack` with one shard,
   pinned to the stack's core and spinning when idle. The tick task loops on `co_await stream.readable(payload)`,

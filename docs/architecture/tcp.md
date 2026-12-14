@@ -558,8 +558,8 @@ backoff.
 
 ## Design notes
 
-**One class per concern.** `tcp::Stack` is the brick's façade and owner: the four verbs, the accessors, and the mapping
-from a connection's state to its public handle. What it does is four procedure classes in `tcp::detail`, each in its own
+**One class per concern.** `tcp::Stack` is the brick's façade. It maps connection state to public handles and
+delegates the work to five procedure classes in `tcp::detail`, each in its own
 header in a `detail/` folder, over one `detail::ControlBlock` per connection, RFC 9293's transmission control block as a
 struct with one part per concern, and one `detail::StackContext` per shard, what every part reads: the IP brick, the
 config, the held-segment pool, the counters and the stamp. The `Receiver` is what a datagram does to a connection: the
@@ -569,7 +569,9 @@ the packet cap, and `consume`; it owns nothing. The `AckProcessor` is what an ac
 the order of Linux's `tcp_ack` and `tcp_fastretrans_alert`: the peer's SACK blocks into the scoreboard, the entries the
 cumulative part frees, the round-trip sample, RACK's state, the tail probe's verdict, the undo, detection, the recovery
 state and the resends it allows, the peer's window and the zero-window probes, and the send timer; it owns nothing
-either, and tells the `Receiver` what moved. The `Lifecycle` owns the connection table, the ISN generator, the event
+either, and tells the `Receiver` what moved. The `ErrorProcessor` routes ICMP reports, checks the quoted segment
+against the `Transmitter`'s record of successful sends and passes a match to the `Lifecycle`.
+The `Lifecycle` owns the connection table, the ISN generator, the event
 list and the list of released connections in `TimeWait`: slots in and out, every change of a connection's state from
 the open to `Closed`, through `TimeWait` after a close this side began, `close`, `abort` and `release`, the connection
 `release` hands to the stack and every way it ends, and each connection's third timer, armed for keepalive, the
@@ -583,7 +585,7 @@ keepalive's among them, and resets, the scaled window every segment states and t
 `prepare`, `commit`, and the send timer and the delayed ACK's, the choice and arming of the send timer's kind and what
 each expiry marks and sends, the tail probe among them, and the cap a released connection's expiries are held to; an
 expiry that gives the connection up is returned as a verdict for the `Lifecycle` to carry out. The dependency runs one
-way, read off the includes: the `Receiver` calls the other three, the `Lifecycle` and the `AckProcessor` call the
+way, read off the includes: the `Receiver` calls the `AckProcessor`, `Lifecycle` and `Transmitter`. The `Lifecycle` and the `AckProcessor` call the
 `Transmitter` and not each other, and the `Transmitter` calls none, as Linux's `tcp_input.c` and `tcp_timer.c` call into
 `tcp_output.c` and not back; the triggers from the receive side (an immediate ACK, a resend, the SYN-ACK) are direct
 calls, and state defers work only where it must wait anyway: the ordinary ACK until `flush` or its delay, the retry hint
@@ -615,7 +617,7 @@ in it. The parts an in-order segment and an in-order ACK touch sit together at t
 beside the timestamps, which the same step writes, the window's use, the blocks, the limiter's stamp and the delayed
 ACK's timer behind them, and the third timer and the link of the list of waits at the cold end. The folders:
 `connection/` the handle and its read view, with the control block and the connection's parts in `connection/detail/`;
-`stack/` the façade and the forward header, with the four procedure classes, the context, the connection table, the ISN
+`stack/` the façade and the forward header, with the five procedure classes, the context, the connection table, the ISN
 generator and the segment writer in `stack/detail/`; `pool/detail/` the node pools; `config/` the configuration and
 counters; `congestion/` the policies; `table/` the flow table. A header whose names are all in `tcp::detail` sits in the
 `detail/` folder of the folder it belongs to and is included as `<detail/name.hpp>`.
