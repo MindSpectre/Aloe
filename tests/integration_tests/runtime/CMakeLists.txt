@@ -15,3 +15,24 @@ target_link_libraries(${INTEGRATION_TESTING_TARGET}.Runtime.Ring
         ${TEST_LIBS}
 )
 ##############################################################################
+
+##############################################################################
+# ICMP routed between TCP shards on the multi-queue fabric
+##############################################################################
+add_integration_test(${INTEGRATION_TESTING_TARGET}.Runtime.Icmp
+        test_runtime_icmp.cpp
+)
+target_link_libraries(${INTEGRATION_TESTING_TARGET}.Runtime.Icmp
+        PRIVATE
+        Aloe::Common::Runtime
+        Aloe::Common::Tcp
+        Aloe::Common::Net
+        Aloe::Fixtures::Fabric
+        Aloe::Fixtures::Frames
+        ${SHARED_TESTING_TARGET}.Net
+        ${SHARED_TESTING_TARGET}.Tcp
+        ${SHARED_TESTING_TARGET}.Log
+        Threads::Threads
+        ${TEST_LIBS}
+)
+##############################################################################

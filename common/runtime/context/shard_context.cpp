@@ -1,5 +1,6 @@
 #include "shard_context.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <mutex>
 #include <span>
@@ -45,6 +46,10 @@ namespace aloe::runtime {
         for (loop::Work* work = inbox_.pop(); work != nullptr; work = inbox_.pop()) {
             ready_.push(*work);
             ++counters_.inbox_received;
+            busy = true;
+        }
+        if (icmp_pending_.load(std::memory_order_acquire)) {
+            icmp_sink_.drain(icmp_sink_.object, now);
             busy = true;
         }
         const std::size_t fired  = timers_.advance(now);

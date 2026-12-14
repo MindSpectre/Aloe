@@ -22,6 +22,7 @@
 #include <ipv4_config.hpp>
 #include <ipv4_counters.hpp>
 #include <ipv4_datagram.hpp>
+#include <ipv4_error.hpp>
 #include <ipv4_neighbours.hpp>
 #include <ipv4_prebuilt.hpp>
 
@@ -98,6 +99,11 @@ namespace aloe::net {
         /// The datagrams of `protocol`, TCP or UDP, from the last `process`, until the next one.
         [[nodiscard]] std::span<Ipv4Datagram<Packet>> received(const wire::Ipv4Protocol protocol) noexcept {
             return input_.received(protocol);
+        }
+
+        /// Errors quoting our TCP or UDP datagrams, valid until the next process().
+        [[nodiscard]] std::span<const Ipv4Error> errors() const noexcept {
+            return input_.errors();
         }
 
         /// The mappings ARP frames gave entries the table holds in the last `process`, until the next one, and with

@@ -66,6 +66,7 @@ namespace aloe::benchmarks {
                 ip_.process(std::span<Packet>{burst_}.first(received), now);
                 const std::uint64_t t_ip = receive_phases && received > 0 ? core::TscClock::get_ticks() : 0;
                 tcp_.process(ip_.received(wire::Ipv4Protocol::Tcp), now);
+                tcp_.process_errors(ip_.errors(), now);
                 const std::uint64_t t_tcp = receive_phases && received > 0 ? core::TscClock::get_ticks() : 0;
                 std::ignore               = wheel_.advance(now);
                 std::optional<std::uint64_t> stamped;
@@ -82,7 +83,8 @@ namespace aloe::benchmarks {
                     if (events.readable() && state_.config.round == Round::Tick) {
                         stamped = answer_tick(c);
                     }
-                    if (events.closed() || events.reset() || events.timed_out() || events.unresolved()) {
+                    if (events.closed() || events.reset() || events.timed_out() || events.unresolved() ||
+                        events.unreachable()) {
                         state_.fail(std::format("level 0: the connection ended, events {:#x}", events.raw()));
                         return;
                     }

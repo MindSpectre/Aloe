@@ -17,6 +17,7 @@
 #include <congestion_control.hpp>
 #include <detail/ack_processor.hpp>
 #include <detail/control_block.hpp>
+#include <detail/error_processor.hpp>
 #include <detail/lifecycle.hpp>
 #include <detail/receiver.hpp>
 #include <detail/sent_segment_pool.hpp>
@@ -128,6 +129,26 @@ namespace aloe::tcp {
                 receiver_.on_datagram(datagram);
                 if (!datagram.packet.empty()) {
                     datagram.packet = Packet{};  // not held: back to the pool now, not at IP's next process
+                }
+            }
+        }
+
+        /// Which queue owns the flow quoted by a validated IPv4 error.
+        [[nodiscard]] std::uint16_t error_queue(const net::Ipv4Error& error) const noexcept {
+            return errors_.queue(error);
+        }
+        /// Apply one report on the owning shard after its local receive pass.
+        void apply_error(const net::Ipv4Error& error, const core::TimePoint now) noexcept {
+            context_.now = now;
+            errors_.apply(error);
+        }
+        /// A single-queue loop can hand the complete error list to TCP.
+        void process_errors(const std::span<const net::Ipv4Error> errors, const core::TimePoint now) noexcept {
+            for (const auto& error : errors) {
+                if (error_queue(error) == context_.ip.queue().index()) {
+                    apply_error(error, now);
+                } else {
+                    ++context_.counters.icmp_wrong_queue;
                 }
             }
         }
@@ -321,6 +342,7 @@ namespace aloe::tcp {
         detail::Lifecycle<Ip, CongestionControl> lifecycle_;
         detail::AckProcessor<Ip, CongestionControl> acks_;
         detail::Receiver<Ip, CongestionControl> receiver_;
+        detail::ErrorProcessor<Ip, CongestionControl> errors_{context_, lifecycle_, transmitter_};
         std::deque<ConnectionType> connections_ = {};
     };
 

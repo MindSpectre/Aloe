@@ -1,0 +1,17 @@
+// A router reports a 1200-byte path. The outstanding segment ends the connection with EMSGSIZE.
+// The stack sends a reset and never retries the data in smaller pieces.
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460>
++0 < . 1:1(0) ack 1 win 65535
++0 accept(3, ..., ...) = 4
+
++0 write(4, ..., 1448) = 1448
++0 > P. 1:1449(1448) ack 1 win 65535
++0.01 < icmp unreachable frag_needed mtu 1200 [1:1449(1448)]
++0 > R. 1449:1449(0) ack 1 win 65535
++0 read(4, ..., 1) = -1 EMSGSIZE
++1 close(4) = 0

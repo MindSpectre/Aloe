@@ -1,0 +1,6 @@
+// The port code has the same errno as a reset in response to our SYN.
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 connect(3, ..., ...) = -1 EINPROGRESS
++0 > S 0:0(0) win 65535 <...>
++0.01 < icmp unreachable port_unreachable
++0 recv(3, ..., 1, 0) = -1 ECONNREFUSED

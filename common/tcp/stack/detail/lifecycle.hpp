@@ -294,6 +294,24 @@ namespace aloe::tcp::detail {
             }
         }
 
+        /// A matching ICMP error ends a live connection. A reset towards a synchronized peer is best effort.
+        void unreachable(ControlBlock& block, const net::Ipv4Error& error) noexcept {
+            ++context_.counters.icmp_ends;
+            if (error.type == wire::IcmpType::DestinationUnreachable &&
+                error.code == std::to_underlying(wire::UnreachableCode::FragmentationNeeded)) {
+                ++context_.counters.icmp_fragmentation_needed;
+            }
+            if (block.state != State::SynSent && block.state != State::SynReceived) {
+                std::ignore = transmitter_.send_reset(block);
+            }
+            if (end_unowned(block, &TcpCounters::released_unreachable)) {
+                return;
+            }
+            block.icmp_error = error;
+            set_closed(block);
+            raise(block, stream::Event::Unreachable);
+        }
+
         /// The peer's RST was accepted: a passive open nobody took, or a released connection, is freed silently; any
         /// other connection is Closed with `Reset` raised.
         void peer_reset(ControlBlock& block) noexcept {

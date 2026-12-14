@@ -14,6 +14,7 @@
 #include <detail/connection_list.hpp>
 #include <detail/connection_table.hpp>
 #include <detail/control_block.hpp>
+#include <detail/error_processor.hpp>
 #include <detail/frame_template.hpp>
 #include <detail/held_segment_pool.hpp>
 #include <detail/isn_generator.hpp>

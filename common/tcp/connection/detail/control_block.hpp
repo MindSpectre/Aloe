@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <aloe/core>
 #include <aloe/loop>
+#include <aloe/net>
 #include <aloe/stream>
 #include <aloe/wire>
 #include <cassert>
@@ -146,17 +147,18 @@ namespace aloe::tcp::detail {
                    !wait_link.linked);
             assert(receive.segments() == 0 && !reassembly.holds() && queue.empty() &&
                    "the stack returns the packets first");
-            state            = State::Closed;
-            taken            = false;
-            owned            = false;
-            indexed          = false;
-            local            = {};
-            remote           = {};
-            key              = {};
-            base_hash        = 0;
-            frame            = {};
-            events           = {};
-            finish_pending   = false;
+            state          = State::Closed;
+            taken          = false;
+            owned          = false;
+            indexed        = false;
+            local          = {};
+            remote         = {};
+            key            = {};
+            base_hash      = 0;
+            frame          = {};
+            events         = {};
+            finish_pending = false;
+            icmp_error.reset();
             receive          = {};
             window           = {};
             reassembly       = {};
@@ -250,6 +252,7 @@ namespace aloe::tcp::detail {
         /// On the Lifecycle's list of released connections in TimeWait, in the order they joined; at the cold end, with
         /// the third timer, since no segment of a live connection reads it.
         Link<ControlBlock> wait_link{};
+        std::optional<net::Ipv4Error> icmp_error{};
     };
 
 }  // namespace aloe::tcp::detail

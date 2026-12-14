@@ -86,6 +86,7 @@ namespace aloe::scenario {
         const std::size_t count = queue_.receive(burst_);
         ip_.process(std::span<Packet>{burst_}.first(count), now);
         tcp_.process(ip_.received(wire::Ipv4Protocol::Tcp), now);
+        tcp_.process_errors(ip_.errors(), now);
     }
 
     template <typename CongestionControl, net::IsNeighbours NeighboursT>

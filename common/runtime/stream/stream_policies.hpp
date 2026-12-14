@@ -157,6 +157,9 @@ namespace aloe::runtime::detail {
                 if (pending.unresolved()) {
                     return WaitOutcome{.error = stream::Error::Unresolved};
                 }
+                if (pending.unreachable()) {
+                    return WaitOutcome{.error = stream::Error::Unreachable};
+                }
                 if (pending.reset()) {
                     return WaitOutcome{.error = stream::Error::Reset};  // a handed-over stream is past Connected
                 }

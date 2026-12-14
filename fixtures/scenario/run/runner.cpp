@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <aloe/core>
 #include <aloe/frames>
+#include <aloe/net>
 #include <aloe/stream>
 #include <aloe/tcp>
 #include <aloe/wire>
@@ -92,13 +93,49 @@ namespace aloe::scenario {
                     return "TimedOut";
                 case stream::Event::Unresolved:
                     return "Unresolved";
+                case stream::Event::Unreachable:
+                    return "Unreachable";
             }
             std::unreachable();
         }
 
         /// The events that end a connection; the stack raises one of them, once.
-        constexpr std::array terminal_events{
-            stream::Event::Closed, stream::Event::Reset, stream::Event::TimedOut, stream::Event::Unresolved};
+        constexpr std::array terminal_events{stream::Event::Closed,
+                                             stream::Event::Reset,
+                                             stream::Event::TimedOut,
+                                             stream::Event::Unresolved,
+                                             stream::Event::Unreachable};
+
+        /// Linux's icmp_err_convert, in destination unreachable code order.
+        constexpr std::array<std::string_view, 16> unreachable_words{"ENETUNREACH",
+                                                                     "EHOSTUNREACH",
+                                                                     "ENOPROTOOPT",
+                                                                     "ECONNREFUSED",
+                                                                     "EMSGSIZE",
+                                                                     "EOPNOTSUPP",
+                                                                     "ENETUNREACH",
+                                                                     "EHOSTDOWN",
+                                                                     "ENONET",
+                                                                     "ENETUNREACH",
+                                                                     "EHOSTUNREACH",
+                                                                     "ENETUNREACH",
+                                                                     "EHOSTUNREACH",
+                                                                     "EHOSTUNREACH",
+                                                                     "EHOSTUNREACH",
+                                                                     "EHOSTUNREACH"};
+
+        [[nodiscard]] std::string_view error_word(const net::Ipv4Error& error) {
+            switch (error.type) {
+                case wire::IcmpType::DestinationUnreachable:
+                    return unreachable_words.at(error.code);
+                case wire::IcmpType::TimeExceeded:
+                    return "EHOSTUNREACH";
+                case wire::IcmpType::ParameterProblem:
+                    return "EPROTO";
+                default:
+                    std::unreachable();  // only the three error types reach TCP
+            }
+        }
 
         [[nodiscard]] std::optional<stream::Event> terminal_of(const stream::Events events) noexcept {
             for (const stream::Event event : terminal_events) {
@@ -137,6 +174,18 @@ namespace aloe::scenario {
 
     template <typename HarnessT>
     void BasicRunner<HarnessT>::observe(Observer observer) {
+        if (!observer) {
+            observer_ = {};
+            return;
+        }
+        observer_ = [callback = std::move(observer)](const Event& event,
+                                                     std::span<const Live> live,
+                                                     const Peer& peer,
+                                                     std::span<const Unreachable>) { callback(event, live, peer); };
+    }
+
+    template <typename HarnessT>
+    void BasicRunner<HarnessT>::observe(ObserverWithErrors observer) {
         observer_ = std::move(observer);
     }
 
@@ -150,7 +199,8 @@ namespace aloe::scenario {
         }
         live.insert(live.end(), closed_.begin(), closed_.end());
         std::ranges::stable_sort(live, {}, &Live::descriptor);  // a closed number taken again lists both
-        observer_(event, live, peer_);
+        observer_(event, live, peer_, unreachable_);
+        unreachable_.clear();
     }
 
     template <typename HarnessT>
@@ -158,8 +208,37 @@ namespace aloe::scenario {
         if (const auto* call = std::get_if<CallLine>(&event.action)) {
             return run_call(event, *call);
         }
+        if (const auto* icmp = std::get_if<IcmpLine>(&event.action)) {
+            return run_icmp(event, *icmp);
+        }
         const auto& line = std::get<PacketLine>(event.action);
         return line.direction == Direction::Inbound ? run_inbound(event, line) : run_outbound(event, line);
+    }
+
+    template <typename HarnessT>
+    typename BasicRunner<HarnessT>::Outcome BasicRunner<HarnessT>::run_icmp(const Event& event, const IcmpLine& line) {
+        if (auto reached = reach(event); !reached) {
+            return reached;
+        }
+        const HarnessConfig& config = harness_.config();
+        const auto quoted           = frames::tcp_frame({.destination_mac  = config.peer_mac,
+                                                         .source_mac       = config.stack_mac,
+                                                         .source           = config.stack_address,
+                                                         .destination      = config.peer_address,
+                                                         .source_port      = peer_.stack_port(),
+                                                         .destination_port = peer_.peer_port(),
+                                                         .sequence         = peer_.acknowledgement(line.first)},
+                                                        frames::pattern(line.length));
+        const auto frame            = frames::icmp_error_frame({.destination_mac = config.stack_mac,
+                                                                .source_mac      = config.peer_mac,
+                                                                .source          = config.peer_address,
+                                                                .destination     = config.stack_address,
+                                                                .type            = line.type,
+                                                                .code            = line.code,
+                                                                .mtu             = line.mtu},
+                                                               quoted);
+        harness_.inject(frame, now_);
+        return settle(event);
     }
 
     template <typename HarnessT>
@@ -348,6 +427,12 @@ namespace aloe::scenario {
             Binding& binding    = bound->second;
             binding.established = binding.established || events.connected() || events.accepted();
             if (terminal) {
+                if (events.unreachable()) {
+                    binding.icmp_error = connection->icmp_error();
+                    if (observer_ && binding.icmp_error) {
+                        unreachable_.push_back(Unreachable{.descriptor = bound->first, .error = *binding.icmp_error});
+                    }
+                }
                 binding.terminal   = terminal;  // the first: with the pointer gone, no later event finds the binding
                 binding.connection = nullptr;
                 connection->release();
@@ -681,11 +766,14 @@ namespace aloe::scenario {
         if (word == "ECONNRESET") {
             return binding.terminal == stream::Event::Reset && binding.established;
         }
-        if (word == "ECONNREFUSED") {
-            return binding.terminal == stream::Event::Reset && !binding.established;
+        if (word == "ECONNREFUSED" && binding.terminal == stream::Event::Reset) {
+            return !binding.established;
         }
-        if (word == "EHOSTUNREACH") {
-            return binding.terminal == stream::Event::Unresolved;
+        if (word == "EHOSTUNREACH" && binding.terminal == stream::Event::Unresolved) {
+            return true;
+        }
+        if (word == "EPROTO" || std::ranges::contains(unreachable_words, word)) {
+            return binding.icmp_error && error_word(*binding.icmp_error) == word;
         }
         return fail(event, std::format("unbound errno {}", word));
     }
@@ -701,6 +789,9 @@ namespace aloe::scenario {
             return "no accepted connection is pending";
         }
         if (binding.connection == nullptr) {
+            if (binding.icmp_error) {
+                return std::format("the connection is Unreachable ({})", error_word(*binding.icmp_error));
+            }
             return std::format("the connection is {}{}",
                                name_of(binding.terminal.value_or(stream::Event::Closed)),
                                binding.established ? "" : ", never established");

@@ -92,7 +92,7 @@ namespace aloe::tcp {
         std::uint64_t syn_payload_discarded           = 0;
         /// Connections `release()` handed to the stack before their close was complete: released after `close()` in
         /// FinWait1, FinWait2, Closing or LastAck with nothing unread. Each ends in `connections_closed` or in one of
-        /// the five `released_*` counters below.
+        /// the `released_*` counters below.
         std::uint64_t connections_released            = 0;
         /// RSTs `release()` sent, or tried to send, because bytes were unread on a connection whose close was under
         /// way (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's TCPAbortOnClose). Not counted in `connections_released`.
@@ -161,6 +161,15 @@ namespace aloe::tcp {
         /// A packet the pool could not supply for a prepare, or a queue node for a commit, both with a retry hint that
         /// says when to try again; and a copy fallback whose packet the pool could not supply.
         std::uint64_t allocation_failures = 0;
+
+        std::uint64_t icmp_errors               = 0;
+        std::uint64_t icmp_wrong_queue          = 0;
+        std::uint64_t icmp_no_connection        = 0;
+        std::uint64_t icmp_time_wait            = 0;
+        std::uint64_t icmp_not_outstanding      = 0;
+        std::uint64_t icmp_ends                 = 0;
+        std::uint64_t icmp_fragmentation_needed = 0;
+        std::uint64_t released_unreachable      = 0;
 
         friend constexpr bool operator==(const TcpCounters&, const TcpCounters&) noexcept = default;
     };

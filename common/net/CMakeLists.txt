@@ -32,6 +32,7 @@ add_library(${NET}.Stack INTERFACE
         ipv4/stack/ipv4_config.hpp
         ipv4/stack/ipv4_counters.hpp
         ipv4/stack/ipv4_datagram.hpp
+        ipv4/stack/ipv4_error.hpp
         ipv4/stack/ipv4_neighbours.hpp
         ipv4/stack/ipv4_prebuilt.hpp
 )

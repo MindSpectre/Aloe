@@ -8,17 +8,18 @@ namespace aloe::stream {
 
     /// What a stream reports; each is an edge, raised when the condition becomes true.
     enum class Event : std::uint16_t {
-        Connected  = 1U << 0U,  ///< An active open reached ESTABLISHED.
-        Accepted   = 1U << 1U,  ///< A passive open reached ESTABLISHED; the application owns it from here.
-        Readable   = 1U << 2U,  ///< Bytes were added to `unread()`.
-        Writable   = 1U << 3U,  ///< `writable()` increased, or a refused operation may be retried.
-        Acked      = 1U << 4U,  ///< The peer acknowledged more of what was committed.
-        PeerClosed = 1U << 5U,  ///< The peer's FIN arrived; `unread()` still holds what came before it.
-        Closed     = 1U << 6U,  ///< Both directions are done, or `abort()` was called.
-        Reset      = 1U << 7U,  ///< The peer sent RST, or an open was refused.
+        Connected   = 1U << 0U,  ///< An active open reached ESTABLISHED.
+        Accepted    = 1U << 1U,  ///< A passive open reached ESTABLISHED; the application owns it from here.
+        Readable    = 1U << 2U,  ///< Bytes were added to `unread()`.
+        Writable    = 1U << 3U,  ///< `writable()` increased, or a refused operation may be retried.
+        Acked       = 1U << 4U,  ///< The peer acknowledged more of what was committed.
+        PeerClosed  = 1U << 5U,  ///< The peer's FIN arrived; `unread()` still holds what came before it.
+        Closed      = 1U << 6U,  ///< Both directions are done, or `abort()` was called.
+        Reset       = 1U << 7U,  ///< The peer sent RST, or an open was refused.
         /// A retransmission, a probe or keepalive ran out of tries, or the user timeout passed.
-        TimedOut   = 1U << 8U,
-        Unresolved = 1U << 9U,  ///< The next hop never answered ARP: a control segment ran out of polls.
+        TimedOut    = 1U << 8U,
+        Unreachable = 1U << 10U,  ///< ICMP reported an error for an outstanding segment.
+        Unresolved  = 1U << 9U,   ///< The next hop never answered ARP: a control segment ran out of polls.
     };
 
     /// A set of Event with one query per member.
@@ -73,6 +74,10 @@ namespace aloe::stream {
             return has(Event::Unresolved);
         }
 
+        [[nodiscard]] constexpr bool unreachable() const noexcept {
+            return has(Event::Unreachable);
+        }
+
         [[nodiscard]] constexpr bool any() const noexcept {
             return raw_ != 0;
         }
@@ -108,6 +113,7 @@ namespace aloe::stream {
         NoPort,       ///< Every ephemeral port is taken or unplaceable.
         NoRoute,      ///< No next hop: off the subnet with no gateway, or outside a static IP brick's table.
         Closed,       ///< The connection is closed; the operation cannot complete.
+        Unreachable,  ///< ICMP reported an error for an outstanding segment.
     };
 
 }  // namespace aloe::stream

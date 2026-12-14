@@ -6,12 +6,14 @@
 #include <aloe/net>
 #include <aloe/tcp>
 #include <aloe/wire>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <type_traits>
 
 #include <arp_forward.hpp>
+#include <icmp_forward.hpp>
 #include <shard_context.hpp>
 #include <streams.hpp>
 
@@ -25,7 +27,7 @@ namespace aloe::runtime {
             std::uint64_t rejected = 0;
         };
 
-        /// What a static stack counts instead: nothing, since it forwards nothing.
+        /// A static stack has no ARP forwards.
         struct NoForwardCounts {};
 
     }  // namespace detail
@@ -40,9 +42,9 @@ namespace aloe::runtime {
      * every sibling once: on a device with more than one queue the IP brick reports unsolicited ARP replies, so queue
      * 0 passes on the answers to what its siblings asked for, and a sibling applies a forwarded resolution with
      * `net::Ipv4::apply_resolution`, which only an entry it holds takes. Over a static brick (`net::StaticNeighbours`)
-     * every shard knows its neighbours from its own table: the stack registers no ARP sink, reports and forwards
-     * nothing, and has no forwarding counters. A program that wants another composition writes its own IsStack over
-     * the same bricks.
+     * every shard knows its neighbours from its own table and has no ARP forwarding. Both stacks route ICMP errors
+     * to the queue that owns the quoted TCP flow. The destination applies a batch before its timers advance.
+     * A program that wants another composition writes its own IsStack over the same bricks.
      */
     template <device::IsDevice Device,
               typename CongestionControl    = tcp::NewReno,
@@ -70,10 +72,13 @@ namespace aloe::runtime {
                  const net::Ipv4Config& ip_config,
                  const tcp::TcpConfig& tcp_config,
                  const NeighboursT::Config& neighbours)
-            : context_{context},
+            : context_{
+                  context
+        },
               ip_{queue, ip_config, shard_neighbours(queue, neighbours)},
               tcp_{ip_, context.timers(), tcp_config},
-              streams_{tcp_, context} {
+              streams_{tcp_, context},
+              icmp_inbox_{context, {.object = this, .drain = &TcpStack::apply_forwarded_errors}} {
             if constexpr (Ip::learns_neighbours) {
                 context.set_arp_sink({.object = this, .learn = &TcpStack::apply_resolution});
             }
@@ -96,6 +101,14 @@ namespace aloe::runtime {
             const core::TimePoint now = context_.now();
             ip_.process(burst, now);
             tcp_.process(ip_.received(wire::Ipv4Protocol::Tcp), now);
+            for (const net::Ipv4Error& error : ip_.errors()) {
+                const std::uint16_t destination = tcp_.error_queue(error);
+                if (destination == context_.index()) {
+                    tcp_.apply_error(error, now);
+                } else {
+                    icmp_forwarder_.forward(context_.siblings(), destination, error, now);
+                }
+            }
             if constexpr (Ip::learns_neighbours) {
                 for (const net::ArpResolution& resolution : ip_.resolved()) {
                     const auto [dropped, rejected] =
@@ -125,7 +138,11 @@ namespace aloe::runtime {
         [[nodiscard]] StreamsType& streams() noexcept {
             return streams_;
         }
-        /// Forwards dropped because the destination's slots were full. Read on the shard or after it stopped.
+        [[nodiscard]] const IcmpForwardCounts& icmp_forwards() const noexcept {
+            return icmp_forwarder_.counts();
+        }
+
+        /// ARP forwards dropped because the destination's slots were full. Read on the shard or after it stopped.
         [[nodiscard]] std::uint64_t forwards_dropped() const noexcept
             requires Ip::learns_neighbours
         {
@@ -156,6 +173,17 @@ namespace aloe::runtime {
             return copy;
         }
 
+        /// On the owning shard, after local receive and before timers. Wake here so selecting a terminal connect
+        /// result disarms its deadline even when the deadline falls in this step.
+        static void apply_forwarded_errors(void* object, const core::TimePoint now) noexcept {
+            auto& self = *static_cast<TcpStack*>(object);
+            std::array<net::Ipv4Error, detail::IcmpInbox::batch_size> batch{};
+            for (const net::Ipv4Error& error : self.icmp_inbox_.take(batch)) {
+                self.tcp_.apply_error(error, now);
+            }
+            self.streams_.wake(now);
+        }
+
         /// The ARP sink of a learning stack: a resolution a sibling reported, taken only by an entry this shard holds.
         /// Reports nothing, so shards never echo each other.
         static void apply_resolution(void* object,
@@ -170,9 +198,11 @@ namespace aloe::runtime {
         ShardContext& context_;
         Ip ip_;                ///< Declared first: destroyed last.
         Tcp tcp_;              ///< Over `ip_` and the context's wheel.
-        StreamsType streams_;  ///< Over `tcp_`: destroyed first.
+        StreamsType streams_;  ///< Over `tcp_`.
         [[no_unique_address]] std::conditional_t<Ip::learns_neighbours, detail::ForwardCounts, detail::NoForwardCounts>
             forwards_{};
+        detail::IcmpForwarder icmp_forwarder_{};
+        detail::IcmpInbox icmp_inbox_;  ///< Unregister before the stack it serves is destroyed.
     };
 
 }  // namespace aloe::runtime

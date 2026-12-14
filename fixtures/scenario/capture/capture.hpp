@@ -71,6 +71,7 @@ namespace aloe::scenario {
         std::size_t nodes_available      = 0;
         std::size_t send_nodes_available = 0;
         std::vector<CapturedConnection> connections{};
+        std::vector<Unreachable> unreachable{};
     };
 
     /**
@@ -87,7 +88,10 @@ namespace aloe::scenario {
         explicit BasicCapture(HarnessT& harness) noexcept;
 
         /// Records the line: the runner calls it after each event has settled.
-        void operator()(const Event& event, std::span<const Live> live, const Peer& peer);
+        void operator()(const Event& event,
+                        std::span<const Live> live,
+                        const Peer& peer,
+                        std::span<const Unreachable> unreachable);
 
         [[nodiscard]] const std::vector<CapturedLine>& lines() const noexcept;
 

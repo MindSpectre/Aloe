@@ -34,6 +34,8 @@ namespace aloe::net {
         std::uint64_t dropped_bad_checksum        = 0;
         std::uint64_t dropped_fragment            = 0;
         std::uint64_t dropped_protocol            = 0;
+        std::uint64_t icmp_errors                 = 0;
+        std::uint64_t dropped_icmp_error          = 0;
         std::uint64_t dropped_icmp                = 0;
         std::uint64_t dropped_martian = 0;  ///< A source no host sends from: a multicast, broadcast, loopback or our
                                             ///< own IPv4 address, or an ARP request from a group MAC.

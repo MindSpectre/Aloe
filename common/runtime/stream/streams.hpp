@@ -408,6 +408,8 @@ namespace aloe::runtime {
                 terminal = stream::Error::TimedOut;
             } else if (events.unresolved()) {
                 terminal = stream::Error::Unresolved;
+            } else if (events.unreachable()) {
+                terminal = stream::Error::Unreachable;
             } else if (events.closed()) {
                 terminal = stream::Error::Closed;
             }

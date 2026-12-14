@@ -1,6 +1,7 @@
 #pragma once
 
 #include <aloe/core>
+#include <aloe/net>
 #include <aloe/stream>
 #include <aloe/wire>
 #include <cstddef>
@@ -58,6 +59,11 @@ namespace aloe::tcp {
         [[nodiscard]] Endpoint remote() const noexcept {
             return block_.remote;
         }
+        /// The report that ended this connection, readable until release().
+        [[nodiscard]] const std::optional<net::Ipv4Error>& icmp_error() const noexcept {
+            return block_.icmp_error;
+        }
+
         /// Undrained flags; inspection does not clear them.
         [[nodiscard]] stream::Events events() const noexcept {
             return block_.events;

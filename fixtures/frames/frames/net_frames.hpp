@@ -48,6 +48,37 @@ namespace aloe::frames {
         return ethernet_frame(destination_mac, arp.sender_mac, ethertype_arp, payload);
     }
 
+    struct IcmpErrorSpec {
+        wire::MacAddress destination_mac{};
+        wire::MacAddress source_mac{};
+        wire::Ipv4Address source{};
+        wire::Ipv4Address destination{};
+        wire::IcmpType type = wire::IcmpType::DestinationUnreachable;
+        std::uint8_t code   = 0;
+        std::uint16_t mtu   = 0;
+        bool bad_checksum   = false;
+    };
+
+    /// Quote the original IP header and up to eight transport bytes, omitting Ethernet.
+    [[nodiscard]] inline std::vector<std::byte> icmp_error_frame(const IcmpErrorSpec& spec,
+                                                                 const std::span<const std::byte> quoted_frame) {
+        const auto ip         = quoted_frame.subspan(std::min(quoted_frame.size(), wire::EthernetHeader::size));
+        const std::size_t ihl = ip.empty() ? 0 : (std::to_integer<unsigned>(ip[0]) & 15U) * 4U;
+        const auto quote      = ip.first(std::min(ip.size(), ihl + 8U));
+        std::vector<std::byte> message(wire::IcmpHeader::size + quote.size());
+        wire::IcmpHeader{.type = spec.type, .code = spec.code, .rest = spec.mtu}.write(message);
+        std::ranges::copy(quote, std::span{message}.subspan(wire::IcmpHeader::size).begin());
+        const auto checksum = wire::internet_checksum(message);
+        wire::store_be16(std::span{message}.subspan(wire::IcmpHeader::checksum_offset, 2),
+                         static_cast<std::uint16_t>(checksum ^ (spec.bad_checksum ? 1U : 0U)));
+        return ipv4_frame({.destination_mac = spec.destination_mac,
+                           .source_mac      = spec.source_mac,
+                           .source          = spec.source,
+                           .destination     = spec.destination,
+                           .protocol        = wire::Ipv4Protocol::Icmp},
+                          message);
+    }
+
     struct EchoSpec {
         wire::MacAddress destination_mac{};
         wire::MacAddress source_mac{};
@@ -102,6 +133,14 @@ namespace aloe::frames {
         std::vector<std::byte> ipv4_header;  ///< The header bytes, for a checksum assertion.
         std::vector<std::byte> l4;           ///< The segment or message: total length less the header, no padding.
     };
+
+    /// Quote a frame collected from the stack. The builder above cuts the quote at the transport prefix.
+    [[nodiscard]] inline std::vector<std::byte> icmp_error_frame(const IcmpErrorSpec& spec, const ParsedFrame& frame) {
+        auto bytes = frame.ipv4_header;
+        bytes.insert(bytes.end(), frame.l4.begin(), frame.l4.end());
+        return icmp_error_frame(
+            spec, ethernet_frame(frame.ethernet.destination, frame.ethernet.source, ethertype_ipv4, bytes));
+    }
 
     /// The frame taken apart, or nothing for a frame shorter than an Ethernet header.
     [[nodiscard]] inline std::optional<ParsedFrame> parse_frame(const std::span<const std::byte> frame) {

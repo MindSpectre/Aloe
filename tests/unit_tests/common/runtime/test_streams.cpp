@@ -127,6 +127,7 @@ namespace {
             const std::size_t received = queue_.receive(burst_);
             ip_.process(std::span<aloe::fabric::Packet>{burst_}.first(received), now_);
             tcp_.process(ip_.received(aloe::wire::Ipv4Protocol::Tcp), now_);
+            tcp_.process_errors(ip_.errors(), now_);
         }
 
         /// The rest of a step: tasks, the second wake, flush. Returns how many completions ran.
@@ -285,6 +286,39 @@ TEST_F(StreamsTest, EverySenderValueAndError) {
     receive(other.fin());
     EXPECT_EQ(run_step(), 1U) << "closed() completes";
     EXPECT_TRUE(parked.value.has_value() && parked.value->has_value()) << "a normal close is not an error";
+}
+
+TEST_F(StreamsTest, UnreachableEndsPendingAndLaterWaits) {
+    Stream stream = accept_one(peer_);
+    ASSERT_TRUE(stream.valid());
+    Slot<Bytes> readable;
+    auto read = ex::connect(stream.readable(1), readable.receiver());
+    ex::start(read);
+    ASSERT_EQ(stream.connection().send(aloe::frames::pattern(10)), 10U);
+    const auto data = on_the_wire();
+    ASSERT_EQ(data.size(), 1U);
+    auto datagram = data[0].ipv4_header;
+    datagram.append_range(data[0].l4);
+    const auto frame = aloe::frames::ethernet_frame(
+        aloe::testing::harness_mac, aloe::testing::stack_mac, aloe::frames::ethertype_ipv4, datagram);
+    inject(aloe::frames::icmp_error_frame({.destination_mac = aloe::testing::stack_mac,
+                                           .source_mac      = aloe::testing::harness_mac,
+                                           .source          = aloe::testing::gateway_ip,
+                                           .destination     = aloe::testing::stack_ip},
+                                          frame));
+    EXPECT_TRUE(stream.events().unreachable());
+    Slot<Done> closed;
+    auto close_op = ex::connect(stream.closed(), closed.receiver());
+    ex::start(close_op);
+    EXPECT_EQ(closed.value, Done{std::unexpected{Error::Unreachable}}) << "pending event, before wake";
+    std::ignore = run_step();
+    EXPECT_EQ(readable.value, Bytes{std::unexpected{Error::Unreachable}});
+    ASSERT_TRUE(stream.connection().icmp_error());
+    EXPECT_EQ(stream.connection().icmp_error()->reporter, aloe::testing::gateway_ip);
+    Slot<Bytes> late;
+    auto late_op = ex::connect(stream.writable(1), late.receiver());
+    ex::start(late_op);
+    EXPECT_EQ(late.value, Bytes{std::unexpected{Error::Unreachable}}) << "remembered after wake";
 }
 
 TEST_F(StreamsTest, ClosedSeesUndrainedTimeout) {

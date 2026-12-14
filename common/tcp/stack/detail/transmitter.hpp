@@ -188,6 +188,7 @@ namespace aloe::tcp::detail {
             if (!sent) {
                 return sent;
             }
+            node.submitted_first = node.first;
             record_transmission(block, node);
             if (first) {
                 assert(node.first == block.send.nxt && "first submissions are contiguous in sequence space");
@@ -507,6 +508,22 @@ namespace aloe::tcp::detail {
             const std::uint32_t holes = std::max<std::uint32_t>(block.queue.lost_bytes(), block.mss());
             return in_flight -
                    std::min(block.recovery.duplicate_bytes(block.mss()), flight > holes ? flight - holes : 0);
+        }
+
+        /// Only submitted, outstanding sequence space is evidence for a quoted segment. A failed retransmit
+        /// may already have trimmed the packet. Its rewritten header is not evidence of a successful send.
+        [[nodiscard]] bool submitted(const ControlBlock& block, const Sequence sequence) const noexcept {
+            if (sequence.before(block.send.una) || !sequence.before(block.send.nxt)) {
+                return false;
+            }
+            for (auto index = block.queue.head(); index != no_node;) {
+                const auto& node = send_pool_.node(index);
+                if (node.transmits != 0 && !node.reported && node.submitted_first == sequence) {
+                    return true;
+                }
+                index = node.next;
+            }
+            return false;
         }
 
         /// The head entry; the queue is not empty, asserted.
@@ -1249,10 +1266,11 @@ namespace aloe::tcp::detail {
                 !sent) {
                 return sent;  // the copy goes back to the pool
             }
-            node.copy         = std::move(*copy);
-            node.copy_first   = first;
-            node.copy_payload = payload;
-            node.deferrals    = 0;
+            node.copy            = std::move(*copy);
+            node.copy_first      = first;
+            node.copy_payload    = payload;
+            node.deferrals       = 0;
+            node.submitted_first = first;
             record_transmission(block, node);
             ++context_.counters.retransmits_copied;
             return {};

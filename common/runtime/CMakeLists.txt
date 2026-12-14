@@ -108,10 +108,11 @@ target_link_libraries(${RUNTIME}.Stream INTERFACE
 ##############################################################################
 
 ##############################################################################
-# The ready-made TCP stack and the ARP forwarding between shards
+# The ready-made TCP stack and ARP and ICMP forwarding between shards
 ##############################################################################
 add_library(${RUNTIME}.Stack INTERFACE
         stack/arp_forward.hpp
+        stack/icmp_forward.hpp
         stack/tcp_runtime_stack.hpp
 )
 target_include_directories(${RUNTIME}.Stack INTERFACE

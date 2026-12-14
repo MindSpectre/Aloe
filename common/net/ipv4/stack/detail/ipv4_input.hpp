@@ -18,6 +18,7 @@
 #include <ipv4_config.hpp>
 #include <ipv4_counters.hpp>
 #include <ipv4_datagram.hpp>
+#include <ipv4_error.hpp>
 
 namespace aloe::net::detail {
 
@@ -45,12 +46,14 @@ namespace aloe::net::detail {
               counters_{counters} {
             tcp_.reserve(config.burst_capacity);
             udp_.reserve(config.burst_capacity);
+            errors_.reserve(config.burst_capacity);
         }
 
         /// Empties both transport lists; `Ipv4::process` calls it first.
         void clear() noexcept {
             tcp_.clear();
             udp_.clear();
+            errors_.clear();
         }
 
         /// One frame, counted and dispatched by ethertype.
@@ -82,6 +85,10 @@ namespace aloe::net::detail {
             assert(protocol == wire::Ipv4Protocol::Tcp || protocol == wire::Ipv4Protocol::Udp);
             return protocol == wire::Ipv4Protocol::Tcp ? std::span<Ipv4Datagram<Packet>>{tcp_}
                                                        : std::span<Ipv4Datagram<Packet>>{udp_};
+        }
+
+        [[nodiscard]] std::span<const Ipv4Error> errors() const noexcept {
+            return errors_;
         }
 
     private:
@@ -169,6 +176,25 @@ namespace aloe::net::detail {
                 ++counters_.dropped_bad_checksum;
                 return;
             }
+            if (wire::IcmpError::supported(icmp->type)) {
+                const auto error = wire::IcmpError::parse(message);
+                if (header.destination != config_.address || !error || error->original.source != config_.address ||
+                    error->original.fragment_offset != 0 ||
+                    (error->original.protocol != wire::Ipv4Protocol::Tcp &&
+                     error->original.protocol != wire::Ipv4Protocol::Udp)) {
+                    ++counters_.dropped_icmp_error;
+                    return;
+                }
+                errors_.push_back(Ipv4Error{.type        = icmp->type,
+                                            .code        = icmp->code,
+                                            .mtu         = error->mtu,
+                                            .reporter    = header.source,
+                                            .destination = error->original.destination,
+                                            .protocol    = error->original.protocol,
+                                            .prefix      = error->prefix});
+                ++counters_.icmp_errors;
+                return;
+            }
             if (icmp->type != wire::IcmpType::EchoRequest || icmp->code != 0 || header.destination != config_.address) {
                 ++counters_.dropped_icmp;  // other types, and echoes to a broadcast address, as the kernel does
                 return;
@@ -200,6 +226,7 @@ namespace aloe::net::detail {
         Ipv4Counters& counters_;
         std::vector<Ipv4Datagram<Packet>> tcp_;
         std::vector<Ipv4Datagram<Packet>> udp_;
+        std::vector<Ipv4Error> errors_;
     };
 
 }  // namespace aloe::net::detail

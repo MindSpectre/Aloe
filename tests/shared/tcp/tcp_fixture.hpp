@@ -240,6 +240,7 @@ namespace aloe::testing {
             last_burst_ = queue_.receive(burst_);
             ip_.process(std::span<Packet>{burst_}.first(last_burst_), now_);
             tcp_->process(ip_.received(wire::Ipv4Protocol::Tcp), now_);
+            tcp_->process_errors(ip_.errors(), now_);
         }
 
         /// Moves time, steps the fabric, runs a receive pass at the new stamp over what it delivered (usually
