@@ -9,8 +9,8 @@ namespace aloe::tcp::detail {
 
     /**
      * @brief The tail loss probe of a connection that uses SACK, RFC 8985 section 7: whether one is pending, whether a
-     * probe is in flight and where it ends, whether its verdict is open, whether a round-trip sample was taken since
-     * the last one, the wait, and what an ACK means for it.
+     * probe is in flight and which bytes it resent, whether its verdict is open, whether a round-trip sample was taken
+     * since the last one, the wait, and what an ACK means for it.
      *
      * RFC 8985 keeps one variable, `TLP.end_seq`, for two facts that this class keeps apart. The probe is in flight
      * from the moment it leaves until a cumulative ACK reaches its end, the end of the segment it sent again. That is
@@ -81,6 +81,14 @@ namespace aloe::tcp::detail {
             return end_;
         }
 
+        /// What the probe carried, for an episode that begins while the probe is in flight.
+        [[nodiscard]] std::optional<wire::TcpSackBlock> in_flight_range() const noexcept {
+            if (!in_flight_) {
+                return std::nullopt;
+            }
+            return wire::TcpSackBlock{.first = first_, .end = *end_};
+        }
+
         /// The busy rule holds the probe's resend for the flush: pending, and nothing else is recorded.
         void pend() noexcept {
             pending_ = true;
@@ -92,10 +100,11 @@ namespace aloe::tcp::detail {
             pending_ = false;
         }
 
-        /// A probe left, ending at `end`, the end of the segment it sent again: no longer pending, in flight, verdict
-        /// open, no sample since. Its end and its verdict replace any earlier probe's.
-        void sent(const wire::TcpSequence end) noexcept {
-            end_       = end;
+        /// A probe left, carrying `range`. It is in flight with its verdict open and no sample since.
+        /// Its range and verdict replace any earlier probe's.
+        void sent(const wire::TcpSackBlock range) noexcept {
+            first_     = range.first;
+            end_       = range.end;
             in_flight_ = true;
             pending_   = false;
             sampled_   = false;
@@ -143,6 +152,7 @@ namespace aloe::tcp::detail {
         }
 
     private:
+        wire::TcpSequence first_{};
         std::optional<wire::TcpSequence> end_{};  ///< The probe's end while its verdict is open; in flight within that.
         bool in_flight_ = false;
         bool pending_   = false;  ///< A probe's resend waits for its packet, to leave at the flush.

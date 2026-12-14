@@ -10,6 +10,7 @@
 
 #include <congestion_control.hpp>
 #include <detail/rate_reduction.hpp>
+#include <detail/resend_ranges.hpp>
 #include <tcp_config.hpp>
 
 namespace aloe::tcp::detail {
@@ -19,7 +20,7 @@ namespace aloe::tcp::detail {
     struct EarlierResends {
         /// Resends a lost mark owed that are out, not marked lost again since, neither reported nor acknowledged:
         /// Linux's `retrans_out`. Each may yet be reported as a duplicate.
-        std::uint32_t out   = 0;
+        ResendRanges out{};
         /// Some entry neither reported nor acknowledged was resent by an episode, out or marked lost again since:
         /// Linux's `tcp_any_retrans_done`. An ACK may yet answer that resend. A tail probe's resend alone is none.
         bool unacknowledged = false;
@@ -47,8 +48,8 @@ namespace aloe::tcp::detail {
      *
      * The undo's record (Linux's `tcp_init_undo`) is opened by every episode that sets a target: the episode's start,
      * SND.UNA as it began; the policy's state then; the stamp of the first resend, which an earlier episode's resend
-     * still unacknowledged keeps; and how many resends may still be reported as duplicates, which starts at the earlier
-     * resends still out, and one more for a tail probe still in flight. A new episode replaces the record and an undo
+     * still unacknowledged keeps; and the ranges of resends that may still be reported as duplicates, including
+     * earlier resends still out and a tail probe still in flight. A new episode replaces the record and an undo
      * closes it, so an episode is undone at most once; the end of an episode leaves it open, since the duplicate
      * reports trail the resends. Its two signs (`tcp_may_undo`): every resend counted was reported as a duplicate
      * (`every_resend_reported`), or an ACK that moved SND.UNA answers an original (`answers_original`). Which sign is
@@ -76,8 +77,9 @@ namespace aloe::tcp::detail {
             CongestionControl::reset(congestion_, mss);
         }
 
-        /// A send after an idle longer than the RTO: RFC 5681's restart.
+        /// A send after an idle longer than the RTO. An old undo cannot restore the window across RFC 5681's restart.
         void on_idle(const std::uint16_t mss) noexcept {
+            undo_open_ = false;
             CongestionControl::on_idle(congestion_, mss);
         }
 
@@ -184,7 +186,7 @@ namespace aloe::tcp::detail {
                             const std::uint32_t flight,
                             const std::uint32_t recover_fs,
                             const std::uint16_t mss,
-                            const EarlierResends earlier = {}) noexcept {
+                            const EarlierResends& earlier = {}) noexcept {
             assert(state_ != RecoveryState::Recovery && "an episode of recovery begins once");
             recover_ = wire::TcpSequence{nxt.value - 1};
             open_undo(wire::TcpSequence{nxt.value - flight}, earlier);
@@ -200,12 +202,13 @@ namespace aloe::tcp::detail {
          * A tail probe repaired a loss (RFC 8985 7.4.2): the third way the policy hears of congestion. It is told once,
          * with `flight` capped by its window as `begin_recovery` tells it, sets its target, and its window becomes that
          * target at once: `on_congestion` then `on_recovery_end`, the cut a fast recovery makes, with nothing resent,
-         * no state entered and no undo opened. Linux's `tcp_process_tlp_ack` makes the same cut through
-         * `tcp_init_cwnd_reduction` and `tcp_end_cwnd_reduction`. Only while open: a recovery or a timeout forgets the
-         * probe whose verdict this settles.
+         * the previous undo closed, no state entered and no undo opened. Linux's `tcp_process_tlp_ack` makes the same
+         * cut through `tcp_init_cwnd_reduction` and `tcp_end_cwnd_reduction`. Only while open: a recovery or a timeout
+         * forgets the probe whose verdict this settles.
          */
         void on_repaired(const std::uint32_t flight, const std::uint16_t mss) noexcept {
             assert(state_ == RecoveryState::Open && "a probe's verdict is forgotten when an episode begins");
+            undo_open_ = false;
             CongestionControl::on_congestion(
                 congestion_, std::min(flight, CongestionControl::window(congestion_)), mss);
             CongestionControl::on_recovery_end(congestion_);
@@ -273,7 +276,7 @@ namespace aloe::tcp::detail {
                         const std::uint32_t in_flight,
                         const std::uint16_t mss,
                         const bool first_expiry,
-                        const EarlierResends earlier = {}) noexcept {
+                        const EarlierResends& earlier = {}) noexcept {
             if (state_ == RecoveryState::Open || una.after(recover_) ||
                 (state_ == RecoveryState::Loss && first_expiry)) {
                 open_undo(una, earlier);
@@ -315,12 +318,11 @@ namespace aloe::tcp::detail {
         /// at every attempt, one the busy rule defers included: a resend counts here once it left, so an ACK that
         /// moves SND.UNA while the first one still waits for its packet answers an original (`answers_original`), as
         /// the spec's "Undo" has it.
-        void on_resend(const core::TimePoint now) noexcept {
+        void on_resend(const core::TimePoint now, const wire::TcpSackBlock range) noexcept {
             if (!undo_open_) {
                 return;
             }
-            ++unreported_;
-            resends_counted_ = true;
+            unreported_.add(range);
             if (!first_resend_) {
                 first_resend_ = now;
             }
@@ -328,33 +330,33 @@ namespace aloe::tcp::detail {
 
         /// A probe was in flight when the episode began: one more resend that may be reported.
         ///
-        /// Where this departs from Linux's `tcp_init_undo`: it counts the probe while `tlp_high_seq` is set, its
-        /// verdict open; here only while it is in flight. A report of a probe whose end SND.UNA already covers ends at
-        /// or below the episode's start and could never count down (`on_duplicate_report`).
-        void count_probe() noexcept {
+        /// Linux's `tcp_init_undo` counts a probe while `tlp_high_seq` is set and the verdict is open. Here a probe
+        /// already acknowledged before the episode began has no bearing on the new reduction.
+        void count_probe(const wire::TcpSackBlock range) noexcept {
             if (undo_open_) {
-                ++unreported_;
-                resends_counted_ = true;
+                unreported_.add(range);
             }
         }
 
-        /// A believed duplicate report for resent data that ends above the episode's start: one resend fewer to wait
-        /// for, never below none. Which reports are of resent data is the caller's to judge (`AckProcessor`): above
-        /// SND.UNA, one that names a queued entry that was resent, as Linux's `tcp_sacktag_one` counts only a buffer
-        /// with `TCPCB_RETRANS`; at or below it, any, of data the queue no longer holds, as `tcp_check_dsack` counts
-        /// it.
-        ///
-        /// Where this departs from Linux, which counts down `undo_retrans` by the segments a report covers: one resend
-        /// per report here, which a peer reports one segment at a time.
-        void on_duplicate_report(const wire::TcpSequence end) noexcept {
-            if (undo_open_ && unreported_ > 0 && end.after(episode_start_)) {
-                --unreported_;
+        /// Retire the record before sequence numbers can repeat, half the sequence space past the episode start.
+        /// Check every advance, including an ACK that shows reneging and skips the policy's on_ack.
+        void on_advance(const wire::TcpSequence ack) noexcept {
+            if (undo_open_ && ack.before(episode_start_)) {
+                undo_open_ = false;
+            }
+        }
+
+        /// Only a believed report of a resend still in this record can answer for it, even after a cumulative ACK
+        /// freed its packet. A repeated report can count again only if the same range was actually resent again.
+        void on_duplicate_report(const wire::TcpSackBlock report) noexcept {
+            if (undo_open_) {
+                unreported_.report(report);
             }
         }
 
         /// The first sign, `tcp_try_undo_dsack`'s: resends were counted and every one was reported.
         [[nodiscard]] bool every_resend_reported() const noexcept {
-            return resends_counted_ && unreported_ == 0;
+            return undo_open_ && unreported_.all_reported();
         }
 
         /**
@@ -439,21 +441,19 @@ namespace aloe::tcp::detail {
          * Linux records the old target as at least three quarters of the old window (`tcp_current_ssthresh`), which is
          * not copied.
          *
-         * What earlier resends leave carries over, as in Linux. The resends still out are counted among those that
-         * may be reported, as `tcp_init_undo` starts `undo_retrans` at `retrans_out`: the duplicate report of one of
-         * them, which ends above `start`, would otherwise count down the episode's own resends. And while an earlier
-         * episode's resend is unacknowledged, out or marked lost again, the first resend's stamp stays, as
+         * Earlier resends still out carry over, as `tcp_init_undo` starts `undo_retrans` at `retrans_out`. Their
+         * ranges require reports of their own. While an earlier episode's resend is unacknowledged, out or marked
+         * lost again, the first resend's stamp stays, as
          * `tcp_retrans_stamp_cleanup` keeps `retrans_stamp` while `tcp_any_retrans_done`: else an ACK of that resend,
          * while the episode's first waits for its packet, would read as one before any resend (`answers_original`).
          * With none unacknowledged the stamp clears, and the episode's first resend sets it; a tail probe's resend is
          * no episode's and keeps nothing (`EarlierResends::unacknowledged`).
          */
-        void open_undo(const wire::TcpSequence start, const EarlierResends earlier) noexcept {
-            prior_           = congestion_;
-            undo_open_       = true;
-            episode_start_   = start;
-            unreported_      = earlier.out;
-            resends_counted_ = earlier.out > 0;
+        void open_undo(const wire::TcpSequence start, const EarlierResends& earlier) noexcept {
+            prior_         = congestion_;
+            undo_open_     = true;
+            episode_start_ = start;
+            unreported_    = earlier.out;
             if (!earlier.unacknowledged) {
                 first_resend_ = std::nullopt;
             }
@@ -474,9 +474,8 @@ namespace aloe::tcp::detail {
         RateReduction rate_{};         ///< The window in recovery.
         // The undo's record.
         State prior_{};                      ///< The policy's state as the episode began: what an undo restores.
-        bool undo_open_           = false;   ///< An episode's undo is open: opened as it began, closed by its undo.
-        bool resends_counted_     = false;   ///< Some resend was counted: a count of none means every one was reported.
-        std::uint32_t unreported_ = 0;       ///< Resends counted and not yet reported as duplicates.
+        bool undo_open_ = false;             ///< The reduction may still be undone.
+        ResendRanges unreported_{};          ///< Resends counted and not yet reported as duplicates.
         wire::TcpSequence episode_start_{};  ///< SND.UNA as the episode began.
         /// The first resend that left of the episode, or of an earlier episode whose resends were still unacknowledged
         /// as it began; nothing once an episode ended, or an undo reopened, with no resend of an episode

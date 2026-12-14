@@ -572,7 +572,7 @@ and what the ACKs delivered; `LossRecovery` the recovery state, open, recovery o
 for a peer without SACK, the policy's state and the undo's record; `RateReduction` the rate reduction's counts, what the
 ACKs of an episode delivered and what it sent, the flight on entry and the window in recovery; `Rack` RACK's segment and
 round trip, the minimum round trip, whether reordering was seen and the reordering window's multiplier and its
-persistence; `TailProbe` whether a probe is in flight and where it ends, whether its verdict is open and whether a
+persistence; `TailProbe` whether a probe is in flight, its range, whether its verdict is open and whether a
 round-trip sample was taken since; and `WindowUse` whether the window limited a send of the round and the most in flight
 in it. The parts an in-order segment and an in-order ACK touch sit together at the front of the block, `Keepalive`
 beside the timestamps, which the same step writes, the window's use, the blocks, the limiter's stamp and the delayed
@@ -1117,12 +1117,19 @@ segment where a stack that counts packets lets out one segment every second ACK:
 less than `mss()`, and a sender that writes only whole messages waits for room for one. A policy whose target is
 unbounded, `NoCongestionControl`, has no rate reduction: what is marked lost goes again as soon as it is marked.
 
-**The undo gives a needless reduction back.** An episode that set a target, a recovery or a timeout, keeps a record from
-its start, as Linux's `tcp_init_undo` does: `acknowledged()` then, the policy's state then, the stamp of its first
-resend, and how many resends may still be reported as duplicates, starting from earlier resends still out and a tail
-probe still in flight. Two signs say the reduction was needless (Linux's `tcp_may_undo`). Every resend of the episode
-was reported as a duplicate (`tcp_try_undo_dsack`); that sign holds after the episode ended too, until the next one
-begins, since the reports trail the resends. Or an ACK that moves `acknowledged()` answers an original: it echoes a
+**The undo gives a needless reduction back.** When a recovery or timeout sets a target, it records `acknowledged()`,
+the policy's state, the stamp of the first resend and the ranges still to be reported as duplicates. Those include
+earlier resends still out and a tail probe still in flight. Two signs say the reduction was needless.
+
+The first sign is a duplicate report for every resend (`tcp_try_undo_dsack`). Each believed D-SACK must match both
+ends of one range in the record. It removes that transmission alone, so a repeated report can count twice only if
+the same bytes were resent twice. A copy that omitted an acknowledged prefix leaves only its suffix in the record.
+The record survives a cumulative ACK freeing the packets and the end of the episode, since reports can arrive late.
+A new reduction, including one for a loss repaired by a tail probe, supersedes it. An idle restart also retires it,
+as does advancing half the sequence space from its start, before those numbers can recur. The record holds up to
+eight unreported ranges per connection (`ResendRanges`). Overflow rules out this sign for the episode.
+
+The second sign is an ACK that moves `acknowledged()` and answers an original. It echoes a
 timestamp older than the episode's first resend, or nothing of the episode has been resent yet, which the busy rule
 makes possible (`tcp_packet_delayed`); that sign is read on a partial ACK in recovery, on the ACK that ends recovery,
 and on an ACK in the loss state, where it recognises a needless timeout. An undo hands the policy its state from the
@@ -1736,10 +1743,10 @@ Where an RFC leaves the choice and Aloe does not do what Linux does:
   was sent after the timeout, which its F-RTO sends (`tcp_process_loss`).
 - **A duplicate report of the highest reported entry, when it was resent, counts as reordering**; Linux's
   `tcp_check_sack_reordering` counts one only below the highest sequence reported.
-- **The undo's count of resends**: a resend counts once it has left, where Linux's `tcp_retransmit_skb` counts the
-  attempt, one the busy rule defers included; a duplicate report counts one resend, where Linux counts the segments it
-  covers; a tail probe counts while it is in flight, where `tcp_init_undo` counts it while its verdict is open; and the
-  probe's own duplicate report, which settles its verdict, takes nothing off an episode's count, where Linux's takes it.
+- **The undo records each resend's range** once it has left. Linux's `tcp_retransmit_skb` counts the attempt, even
+  one the busy rule defers. A duplicate report must match a recorded range exactly. Linux counts the segments the
+  report covers. A tail probe counts while in flight, where `tcp_init_undo` counts it while its verdict is open.
+  The probe's own duplicate report settles an open verdict without counting towards undo of an earlier reduction.
 - **The rule on growth records the most in flight in the round**, `in_flight()`; Linux's `tcp_cwnd_validate` records
   everything outstanding, reported segments included (`packets_out`).
 - **A round-trip sample is taken from the echo of a partial ACK that frees no whole entry**; Linux takes none there,

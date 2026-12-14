@@ -240,8 +240,9 @@ namespace aloe::tcp::detail {
                 const bool marked = node.lost;  // else a tail probe's
                 block.queue.clear_lost(send_pool_, index);
                 if (marked) {
-                    block.recovery.on_sent(unacknowledged(block, node));
-                    block.recovery.on_resend(context_.now);
+                    const wire::TcpSackBlock range = node.transmitted_range();
+                    block.recovery.on_sent(static_cast<std::uint32_t>(range.end - range.first));
+                    block.recovery.on_resend(context_.now, range);
                 }
             }
             settle_deferred(block);
@@ -358,8 +359,8 @@ namespace aloe::tcp::detail {
             const std::uint32_t recover_fs =
                 block.sack.in_use() ? flight - block.queue.reported_bytes() + delivered : flight;
             block.recovery.begin_recovery(block.send.nxt, flight, recover_fs, mss, earlier_resends(block));
-            if (block.probe_state.in_flight()) {
-                block.recovery.count_probe();
+            if (const auto probe = block.probe_state.in_flight_range()) {
+                block.recovery.count_probe(*probe);
             }
             block.probe_state.forget();
             ++context_.counters.recoveries;
@@ -449,12 +450,6 @@ namespace aloe::tcp::detail {
         /// (`RetransmissionQueue::resent_unacknowledged`).
         [[nodiscard]] bool resent_unacknowledged(const ControlBlock& block) const noexcept {
             return block.queue.resent_unacknowledged(send_pool_);
-        }
-
-        /// `sack_block` names a queued entry that was resent (`RetransmissionQueue::names_resend`).
-        [[nodiscard]] bool names_resend(const ControlBlock& block,
-                                        const wire::TcpSackBlock& sack_block) const noexcept {
-            return block.queue.names_resend(send_pool_, sack_block);
         }
 
         /// An undo that takes the marks back (`RetransmissionQueue::clear_all_lost`): no entry owes a resend any more
@@ -928,18 +923,20 @@ namespace aloe::tcp::detail {
             return block.state == State::SynSent || block.state == State::SynReceived;
         }
 
-        /// What a resend of `node` carries: the entry from SND.UNA on when SND.UNA lies inside it, where a copy is cut
-        /// and to which a resend in place was trimmed.
-        [[nodiscard]] static std::uint32_t unacknowledged(const ControlBlock& block, const SentNode& node) noexcept {
-            const Sequence from = block.send.una.after(node.first) ? block.send.una : node.first;
-            return static_cast<std::uint32_t>(node.first + node.length - from);
-        }
-
-        /// What earlier resends leave in the queue as an episode begins, for the undo's record: the resends out, and
-        /// whether an episode's resend of an entry still queued unreported is unacknowledged (`EarlierResends`).
+        /// Snapshot earlier resends still out after marking, and whether an episode's resend remains
+        /// unacknowledged even if marked lost again. A tail probe is recorded separately.
         [[nodiscard]] EarlierResends earlier_resends(const ControlBlock& block) const noexcept {
-            return EarlierResends{.out            = block.queue.resends_out(send_pool_),
-                                  .unacknowledged = resent_unacknowledged(block)};
+            EarlierResends earlier{};
+            for (std::uint32_t index = block.queue.head(); index != no_node; index = send_pool_.node(index).next) {
+                const SentNode& node = send_pool_.node(index);
+                if (!node.reported && node.mark_resent) {
+                    earlier.unacknowledged = true;
+                    if (node.resend_out) {
+                        earlier.out.add({.first = node.resend_first, .end = node.first + node.length});
+                    }
+                }
+            }
+            return earlier;
         }
 
         /**
@@ -1409,19 +1406,18 @@ namespace aloe::tcp::detail {
                 return;
             }
             const SentNode& node = send_pool_.node(index);
-            const Sequence end   = node.first + node.length;
             if (!resend(block, index)) {
                 block.probe_state.drop_pending();  // refused: no probe left
                 return;
             }
             if (!node.waiting) {
-                probe_left(block, end);
+                probe_left(block, node.transmitted_range());
             }
         }
 
         /**
-         * A tail probe's resend left, at its expiry or at the flush: from here it is a probe, ending at `end`, the end
-         * of the entry sent again. An earlier probe's verdict still open is closed first, as a loss repaired (below).
+         * A tail probe's resend left, at its expiry or at the flush, carrying `range`. An earlier probe's verdict
+         * still open is closed first, as a loss repaired (below).
          * It is counted in `tail_probes`, in flight with its verdict open (`TailProbe::sent`), and the RTO runs from
          * now (`restart_rto`, which leaves a pending reordering timer in place and moves only the RTO's moment).
          *
@@ -1437,13 +1433,13 @@ namespace aloe::tcp::detail {
          * without timestamps the second segment waits for the RTO as under the RFC. Counted in `tail_probes_early`,
          * beside `tail_probe_recoveries`.
          */
-        void probe_left(ControlBlock& block, const Sequence end) noexcept {
+        void probe_left(ControlBlock& block, const wire::TcpSackBlock range) noexcept {
             if (block.probe_state.verdict_open()) {
                 block.recovery.on_repaired(block.send.flight(), block.mss());
                 ++context_.counters.tail_probe_recoveries;
                 ++context_.counters.tail_probes_early;
             }
-            block.probe_state.sent(end);
+            block.probe_state.sent(range);
             ++context_.counters.tail_probes;
             restart_rto(block);
         }
@@ -1570,8 +1566,8 @@ namespace aloe::tcp::detail {
                                           first,
                                           earlier_resends(block));
             }
-            if (block.probe_state.in_flight()) {
-                block.recovery.count_probe();
+            if (const auto probe = block.probe_state.in_flight_range()) {
+                block.recovery.count_probe(*probe);
             }
             block.probe_state.forget();  // RFC 8985 7.1; Linux's `tcp_enter_loss` clears `tlp_high_seq`
             const TimerExpiry result = submit_head(block, false);
@@ -1659,10 +1655,9 @@ namespace aloe::tcp::detail {
                 const std::uint32_t index = block.queue.last_sent(send_pool_);
                 assert(index != no_node && "a probe is scheduled only while something is in flight");
                 const SentNode& node = send_pool_.node(index);
-                const Sequence end   = node.first + node.length;
                 if (resend(block, index)) {
                     if (!node.waiting) {
-                        probe_left(block, end);  // the second probe's departure is said there
+                        probe_left(block, node.transmitted_range());  // the second probe's departure is said there
                         return TimerExpiry::Handled;
                     }
                     block.probe_state.pend();  // the busy rule holds it: a probe once it leaves at the flush
