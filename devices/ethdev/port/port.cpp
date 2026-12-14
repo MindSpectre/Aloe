@@ -29,8 +29,8 @@ namespace aloe::ethdev {
 
     namespace {
 
-        constexpr std::uint64_t rx_checksum_offloads =
-            RTE_ETH_RX_OFFLOAD_IPV4_CKSUM | RTE_ETH_RX_OFFLOAD_UDP_CKSUM | RTE_ETH_RX_OFFLOAD_TCP_CKSUM;
+        constexpr std::uint64_t rx_l4                = RTE_ETH_RX_OFFLOAD_UDP_CKSUM | RTE_ETH_RX_OFFLOAD_TCP_CKSUM;
+        constexpr std::uint64_t rx_checksum_offloads = RTE_ETH_RX_OFFLOAD_IPV4_CKSUM | rx_l4;
         constexpr std::uint64_t tx_checksum_offloads =
             RTE_ETH_TX_OFFLOAD_IPV4_CKSUM | RTE_ETH_TX_OFFLOAD_UDP_CKSUM | RTE_ETH_TX_OFFLOAD_TCP_CKSUM;
         // Fast-free frees a transmitted mbuf straight to its pool assuming it has one reference. A lent packet has
@@ -75,12 +75,32 @@ namespace aloe::ethdev {
             return tap ? info.tx_offload_capa & ~tx_checksum_offloads : info.tx_offload_capa;
         }
 
-        [[nodiscard]] device::Capabilities capabilities_of(const rte_eth_dev_info& info) noexcept {
+        [[nodiscard]] std::array<std::uint8_t, device::rss_key_capacity> key_bytes() noexcept {
+            std::array<std::uint8_t, device::rss_key_capacity> key{};
+            for (std::size_t index = 0; index < key.size(); ++index) {
+                key[index] = std::to_integer<std::uint8_t>(device::aloe_rss_key[index]);
+            }
+            return key;
+        }
+
+    }  // namespace
+
+    namespace detail {
+
+        // Either L4 bit asks Virtio for GUEST_CSUM. The guest could then receive a verified segment with
+        // an unfinished checksum and RX_L4_CKSUM_NONE, which makes TCP check those bytes in software.
+        std::uint64_t receive_offloads_of(const rte_eth_dev_info& info) noexcept {
+            const std::string_view driver = info.driver_name == nullptr ? "" : info.driver_name;
+            const bool virtio             = driver == "net_virtio" || driver == "net_virtio_user";
+            return info.rx_offload_capa & (virtio ? RTE_ETH_RX_OFFLOAD_IPV4_CKSUM : rx_checksum_offloads);
+        }
+
+        device::Capabilities capabilities_of(const rte_eth_dev_info& info) noexcept {
             const std::uint64_t rss_types = info.flow_type_rss_offloads & wanted_rss_types;
-            const bool rss = rss_types != 0 && info.hash_key_size >= smallest_usable_key &&
-                             info.hash_key_size <= device::rss_key_capacity &&
-                             std::has_single_bit(info.reta_size);  // device::queue_for masks, as cards do
-            constexpr std::uint64_t rx_l4 = RTE_ETH_RX_OFFLOAD_UDP_CKSUM | RTE_ETH_RX_OFFLOAD_TCP_CKSUM;
+            const bool rss         = rss_types != 0 && info.hash_key_size >= smallest_usable_key &&
+                                     info.hash_key_size <= device::rss_key_capacity &&
+                                     std::has_single_bit(info.reta_size);  // device::queue_for masks, as cards do
+            const std::uint64_t rx = receive_offloads_of(info);
             constexpr std::uint64_t tx_l4 = RTE_ETH_TX_OFFLOAD_UDP_CKSUM | RTE_ETH_TX_OFFLOAD_TCP_CKSUM;
             return device::Capabilities{
                 .max_rx_queues    = info.max_rx_queues,
@@ -91,22 +111,14 @@ namespace aloe::ethdev {
                 .rss_key_size     = rss ? info.hash_key_size : std::uint8_t{0},
                 .rss_table_size   = rss ? info.reta_size : std::uint16_t{0},
                 .rss_types        = rss ? types_of(rss_types) : device::RssHashTypes{},
-                .rx_ipv4_checksum = (info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_IPV4_CKSUM) != 0,
-                .rx_l4_checksum   = (info.rx_offload_capa & rx_l4) == rx_l4,
+                .rx_ipv4_checksum = (rx & RTE_ETH_RX_OFFLOAD_IPV4_CKSUM) != 0,
+                .rx_l4_checksum   = (rx & rx_l4) == rx_l4,
                 .tx_ipv4_checksum = (transmit_offloads_of(info) & RTE_ETH_TX_OFFLOAD_IPV4_CKSUM) != 0,
                 .tx_l4_checksum   = (transmit_offloads_of(info) & tx_l4) == tx_l4,
             };
         }
 
-        [[nodiscard]] std::array<std::uint8_t, device::rss_key_capacity> key_bytes() noexcept {
-            std::array<std::uint8_t, device::rss_key_capacity> key{};
-            for (std::size_t index = 0; index < key.size(); ++index) {
-                key[index] = std::to_integer<std::uint8_t>(device::aloe_rss_key[index]);
-            }
-            return key;
-        }
-
-    }  // namespace
+    }  // namespace detail
 
     Port::Port(const PortConfig& config)
         : queues_{config.queues},
@@ -128,7 +140,7 @@ namespace aloe::ethdev {
             rte_eth_dev_info info{};
             check(rte_eth_dev_info_get(port_id_, &info), "rte_eth_dev_info_get");
             driver_       = info.driver_name == nullptr ? std::string{} : std::string{info.driver_name};
-            capabilities_ = capabilities_of(info);
+            capabilities_ = detail::capabilities_of(info);
             if (config.queues > capabilities_.max_rx_queues || config.queues > capabilities_.max_tx_queues) {
                 throw EthdevError{std::format("{} offers {} receive and {} transmit queues, {} were asked for",
                                               config.name,
@@ -170,7 +182,7 @@ namespace aloe::ethdev {
         rte_eth_conf conf{};
         conf.rxmode.mq_mode  = rss ? RTE_ETH_MQ_RX_RSS : RTE_ETH_MQ_RX_NONE;
         conf.rxmode.mtu      = config.mtu;
-        conf.rxmode.offloads = info.rx_offload_capa & rx_checksum_offloads;
+        conf.rxmode.offloads = detail::receive_offloads_of(info);
         conf.txmode.offloads = transmit_offloads_of(info) & tx_checksum_offloads;
         if (rss) {
             conf.rx_adv_conf.rss_conf.rss_key     = key.data();

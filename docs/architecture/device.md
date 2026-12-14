@@ -64,9 +64,11 @@ them on top of it.
   go. `loans_outstanding(queue)` counts what is still held. Impairment and the clock are on the
   [fixtures page](fixtures.md).
 - **`aloe::ethdev::Eal`** starts DPDK once per process. **`aloe::ethdev::Port`** wraps one DPDK
-  port: it configures the queues, the MTU, every checksum offload the driver has but the tap driver's
-  transmit checksums (see the loan below), and receive-side scaling under Aloe's key when the driver has
-  that. A physical card, `net_tap`, `net_ring` and `net_null` are all just ports. A port claims its
+  port. It configures the queues, the MTU, checksum offloads and receive-side scaling under Aloe's key
+  when available. It skips transmit checksums on tap (see the loan below) and receive TCP and UDP
+  checksums on `net_virtio` and `net_virtio_user`. Either receive offload lets the host deliver verified TCP
+  segments with unfinished checksums. With both off, TCP can validate the bytes in software.
+  A physical card, `net_tap`, `net_ring` and `net_null` are all just ports. A port claims its
   device through DPDK's ownership API, so a second `Port` on the same name fails without disturbing the
   first. The loan is the mbuf's reference count, raised by `lend` and read by `lent`; `reclaim` is
   `rte_eth_tx_done_cleanup`, probed once after the start, which the ring, null and tap drivers lack and
