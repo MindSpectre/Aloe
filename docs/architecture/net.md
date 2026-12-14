@@ -42,9 +42,9 @@ here names the asynchronous model, logs, or reads a clock.
   the program's seed, and the third takes a resolution another shard reported; and `generation()`, the learned table's
   count of MAC changes. `learn` answers what it did, an `ArpCache::Taught`: `Created` or `Updated` when it stored the
   mapping, and `Full` for a new address the table has no slot for.
-  `LearnedNeighboursConfig::report_unsolicited_replies` (off by default) lets the shard whose queue receives a reply
-  that a sibling shard solicited report it in `resolved()` for forwarding, without storing it, since a multi-queue
-  device's shards share one address; only a reply addressed to our address from a plausible sender is reported.
+  `LearnedNeighboursConfig::report_unsolicited_replies` (off by default) lets a shard report a reply addressed to
+  us or a gratuitous request from a host on the subnet in `resolved()` even when it has no entry for the sender.
+  The loop can then forward the mapping to a sibling that has the entry.
 - **`aloe::net::StaticNeighbours`**, **`LearnedNeighbours`**, **`Neighbours`**, **`IsNeighbours`** -- the two
   neighbour policies, the default and the concept, in `ipv4_neighbours.hpp`. `StaticNeighbours` is a table from the
   configuration, frozen; `LearnedNeighbours` resolves on the wire and keeps what it learned until it expires. Each
@@ -204,7 +204,7 @@ An empty table is accepted: an echo responder needs no neighbour.
 | `reachable`                  | 60 s    | A learned MAC is used this long after its confirmation with no refresh; after it, one refresh per interval.     | not positive, not below `expire`, or above a quarter of `core::Duration`'s range |
 | `expire`                     | 120 s   | A learned address is unresolved again this long after its confirmation.                                         | above a quarter of `core::Duration`'s range                                      |
 | `request_interval`           | 1 s     | At most one request per entry per interval; an entry asked about and never answered gives its slot up after it. | not positive, or above a quarter of `core::Duration`'s range                     |
-| `report_unsolicited_replies` | false   | Report in `resolved()`, without storing it, a reply to us about an address the table does not hold.             | never                                                                            |
+| `report_unsolicited_replies` | false   | Report replies to us and gratuitous requests from local hosts even for addresses absent from the table.        | never                                                                            |
 
 There is no switch for learning: the policy is the switch. No value of the timeouts disables the expiry: a learned
 entry always ages out. The upper bounds keep every stamp the table computes from an entry's confirmation from
@@ -375,14 +375,17 @@ table is checked by `ArpCache`.
 
 **Resolutions cross shards through the loop.** On a multi-queue device every shard has the same address, so on a
 learning brick the gateway's reply to a request shard 2 sent arrives on queue 0, whose brick may never have asked.
-Every shard's brick on such a device sets `report_unsolicited_replies`. `resolved()` then reports every mapping a
-frame gave an entry the shard holds, a refresh with the same MAC included, which carries a reply to the sibling that
-asked when queue 0 holds the address too, as it does for a gateway every shard uses; and also a reply addressed to us
-about an address the shard does not hold, which is not stored. The loop that owns queue 0 hands each reported
-resolution to every other shard, which calls `apply_resolution(address, mac, now)` on its own thread: it fills or
-updates an entry that shard holds, extending its life only when it answers that shard's own request, and otherwise
-does nothing. It reports nothing, so a forwarded resolution is never forwarded back, and a reply is used only by a
-shard that asked. A static brick has no `resolved()` and nothing to forward: every shard knows its neighbours from its
+Every shard's brick on such a device sets `report_unsolicited_replies`. `resolved()` reports every mapping a
+frame gave an entry the shard holds, even a refresh with the same MAC. With the switch on it also reports replies
+addressed to us and gratuitous ARP requests about addresses absent from its table, without storing them. A gratuitous
+request announces the sender's own IP as the target. For an absent address the sender must be a unicast host on
+our subnet with a nonzero unicast MAC. A gateway can thus announce its new MAC to queue 0 when only shard 2 holds
+its mapping.
+
+The loop that owns queue 0 forwards each resolution once to every other shard. Each calls
+`apply_resolution(address, mac, now)` on its own thread. It updates an existing entry and extends its life only
+when the mapping answers that shard's own outstanding request. It creates no entry and reports nothing back.
+A static brick has no `resolved()` and nothing to forward: every shard knows its neighbours from its
 own table, and the ARP frames that land on queue 0 teach nothing. The runtime's `TcpStack` over a learning brick does
 all of this (see the [runtime page](runtime.md)); it sets the flag itself when its queue's device has more than one
 queue. Each runtime destination has 64 preallocated forwarding slots and drops additional forwards while all of them

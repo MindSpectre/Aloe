@@ -39,9 +39,9 @@ namespace aloe::net {
      * while a request is out or the learned table is full, `resolved` reports what frames taught the entries the table
      * holds, `learn` and `resolve` seed the cache, and no frame creates an entry but a provisional one for a host on
      * the subnet that asked for our address, which the brick's own lookups may displace; on a multi-queue device
-     * `LearnedNeighboursConfig::report_unsolicited_replies` also reports, without storing, a reply to us about an
-     * address the table does not hold, and `apply_resolution` takes what a sibling shard reported as a frame's mapping,
-     * used only by a shard that asked. Every member runs on the owning thread. Nothing here is synchronised, blocks,
+     * `LearnedNeighboursConfig::report_unsolicited_replies` also reports replies to us and gratuitous requests
+     * about addresses absent from the table, without storing them. `apply_resolution` takes a sibling's report
+     * only for an existing entry. Every member runs on the owning thread. Nothing here is synchronised, blocks,
      * throws after construction, logs, reads a clock, or allocates after construction except packets.
      */
     template <device::IsDevice DeviceT, IsNeighbours NeighboursT = Neighbours>
@@ -101,8 +101,8 @@ namespace aloe::net {
         }
 
         /// The mappings ARP frames gave entries the table holds in the last `process`, until the next one, and with
-        /// `LearnedNeighboursConfig::report_unsolicited_replies` the replies to us about addresses it does not hold,
-        /// not stored.
+        /// `LearnedNeighboursConfig::report_unsolicited_replies` also replies to us and gratuitous requests about
+        /// addresses it does not hold.
         [[nodiscard]] std::span<const ArpResolution> resolved() const noexcept
             requires NeighboursT::learns
         {

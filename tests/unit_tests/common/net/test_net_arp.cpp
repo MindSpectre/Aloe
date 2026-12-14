@@ -1,6 +1,7 @@
 #include <aloe/core>
 #include <aloe/fabric>
 #include <aloe/frames>
+#include <aloe/loop>
 #include <aloe/net>
 #include <aloe/wire>
 #include <chrono>
@@ -54,7 +55,7 @@ namespace {
     class NetArpReporting : public aloe::testing::NetFixture {
     protected:
         NetArpReporting()
-            : BasicNetFixture{aloe::testing::stack_config(), reporting_config()} {
+            : BasicNetFixture{aloe::testing::stack_config(), reporting_config(), 3} {
         }
     };
 
@@ -250,6 +251,60 @@ TEST_P(NetArpReporting, AReplyNotAddressedToUsIsNotReported) {
     EXPECT_TRUE(ip_.resolved().empty());
     EXPECT_EQ(ip_.counters().resolutions, 0U);
     EXPECT_EQ(ip_.counters().dropped_arp_unsolicited, 1U) << "no sibling asked for another host's address";
+}
+
+TEST_P(NetArpReporting, AGatewayAnnouncementReachesOnlyTheSiblingHoldingItsMapping) {
+    aloe::loop::ShardQueueCounters first;
+    aloe::loop::ShardQueueCounters second;
+    aloe::loop::ShardQueue<aloe::fabric::Port> queue1{port_, 1, ring_capacity, first};
+    aloe::loop::ShardQueue<aloe::fabric::Port> queue2{port_, 2, ring_capacity, second};
+    Ipv4 sibling{queue1, aloe::testing::stack_config(), reporting_config()};
+    Ipv4 empty{queue2, aloe::testing::stack_config(), reporting_config()};
+    const TimePoint seeded = now_;
+    ASSERT_EQ(sibling.learn(gateway_ip, gateway_mac, seeded), Taught::Created);
+
+    now_ += 10s;
+    const auto announcement =
+        aloe::frames::arp_frame(aloe::frames::arp_request(stranger_mac, gateway_ip, gateway_ip), broadcast);
+    inject(announcement);
+    EXPECT_EQ(ip_.counters().arp_requests_received, 1U);
+    EXPECT_EQ(ip_.counters().resolutions, 1U);
+    ASSERT_EQ(ip_.resolved().size(), 1U);
+    const auto mapping = ip_.resolved().front();
+    EXPECT_EQ(mapping, (aloe::net::ArpResolution{.address = gateway_ip, .mac = stranger_mac}));
+    sibling.apply_resolution(mapping.address, mapping.mac, now_);
+    empty.apply_resolution(mapping.address, mapping.mac, now_);
+    EXPECT_EQ(sibling.resolve(gateway_ip, now_), stranger_mac);
+    EXPECT_TRUE(sibling.resolved().empty());
+    EXPECT_EQ(empty.learn(gateway_ip, gateway_mac, now_), Taught::Created) << "the forward created no entry";
+    EXPECT_EQ(ip_.learn(gateway_ip, gateway_mac, now_), Taught::Created) << "queue zero stored no entry";
+
+    inject(announcement);
+    EXPECT_EQ(ip_.resolved().size(), 1U) << "one report even when queue zero holds the gateway too";
+    EXPECT_EQ(ip_.resolve(gateway_ip, now_), stranger_mac);
+    EXPECT_TRUE(harness_received().empty()) << "no reply to an announcement";
+    EXPECT_FALSE(sibling.resolve(gateway_ip, seeded + 120s)) << "the unsolicited change did not renew the entry";
+}
+
+TEST_P(NetArpReporting, OrdinaryRequestsAndInvalidAnnouncementsAreNotForwarded) {
+    inject(aloe::frames::arp_frame(aloe::frames::arp_request(harness_mac, harness_ip, gateway_ip), broadcast));
+    EXPECT_TRUE(ip_.resolved().empty());
+    for (const auto address : {
+             aloe::wire::Ipv4Address{},
+             stack_ip, aloe::testing::far_ip, aloe::wire::Ipv4Address{10, 0, 0, 255}
+    }) {
+        inject(aloe::frames::arp_frame(aloe::frames::arp_request(harness_mac, address, address), broadcast));
+        EXPECT_TRUE(ip_.resolved().empty());
+    }
+    local(aloe::frames::arp_frame(aloe::frames::arp_request({}, gateway_ip, gateway_ip), broadcast));
+    EXPECT_TRUE(ip_.resolved().empty());
+    EXPECT_EQ(ip_.counters().resolutions, 0U);
+}
+
+TEST_P(NetArp, AGratuitousRequestForAnUnknownAddressNeedsReportingEnabled) {
+    inject(aloe::frames::arp_frame(aloe::frames::arp_request(harness_mac, gateway_ip, gateway_ip), broadcast));
+    EXPECT_TRUE(ip_.resolved().empty());
+    EXPECT_EQ(ip_.learn(gateway_ip, gateway_mac, now_), Taught::Created);
 }
 
 TEST_P(NetArp, AppliedResolutionFillsAnEntryThatWasAskedFor) {
