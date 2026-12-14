@@ -192,13 +192,18 @@ namespace aloe::tcp::detail {
         }
 
         // Closing.
-        /// The last ACK the peer is owed must be queued before Closed is published; flush retries the rest. A released
-        /// connection waits for it too, with no timer: while IP or the device refuses that ACK it holds its slot, off
-        /// the list of waits, where Linux sends the ACK once and moves on, as the TCP page's note "Where the brick
-        /// departs from the RFCs and from Linux" lists.
+        /// Closed waits for the last ACK to leave. After release, bound the wait from the later of release and
+        /// completion of both FIN steps. A repeated FIN or another refused answer leaves the deadline alone.
         void maybe_finish(ControlBlock& block) noexcept {
-            if (block.finish_pending && !transmitter_.ack_pending(block)) {
+            if (!block.finish_pending) {
+                return;
+            }
+            if (!transmitter_.ack_pending(block)) {
+                ++context_.counters.connections_closed;
                 finish(block);
+            } else if (!block.owned && block.life_kind != LifeTimerKind::FinalAck) {
+                block.life_kind = LifeTimerKind::FinalAck;
+                wheel_.arm(block.life_timer, context_.now + context_.config.tx_timeout);
             }
         }
 
@@ -255,10 +260,8 @@ namespace aloe::tcp::detail {
                     block.state = State::Closing;
                     return AckPolicy::Ack::Now;
                 case State::FinWait2:
-                    // A released connection's FIN-WAIT-2 timer waited for this FIN: the wait is over, and what is left
-                    // is the FIN's ACK, which the flush retries as an owned connection's, however long the device
-                    // refuses it. Linux's timewait sock of substate FIN_WAIT2 likewise leaves that substate on the FIN
-                    // (`tcp_timewait_state_process`, tcp_minisocks.c:167-183). Only that use is cancelled.
+                    // The peer's FIN ends the FIN-WAIT-2 timer. If its ACK is refused, maybe_finish starts the
+                    // grace period on that same timer for a released connection.
                     if (block.life_kind == LifeTimerKind::FinWait2) {
                         disarm_life(block);
                     }
@@ -415,7 +418,8 @@ namespace aloe::tcp::detail {
          * idle period, a probe or the end calls for (`keepalive_expired`). The FIN-WAIT-2 timer: the peer's FIN never
          * came, so the released connection ends, counted in `released_fin_wait2_timeouts`, its slot freed and nothing
          * sent, as Linux's timewait sock of substate FIN_WAIT2 is killed in silence at its expiry (`tw_timer_handler`,
-         * `inet_twsk_kill`); a FIN that comes later finds no connection and is reset. The TimeWait timer: `time_wait`
+         * `inet_twsk_kill`); a FIN that comes later finds no connection and is reset. FinalAck ends a released
+         * close whose ACK is still blocked, without counting a successful close. The TimeWait timer: `time_wait`
          * passed since the wait began or was last restarted, and the wait ends, in silence too (`end_wait`).
          */
         void on_life_timer(ControlBlock& block) noexcept {
@@ -429,6 +433,11 @@ namespace aloe::tcp::detail {
                     assert(ended && "only a released connection waits on the FIN-WAIT-2 timer");
                     return;
                 }
+                case LifeTimerKind::FinalAck:
+                    assert(!block.owned && block.finish_pending && transmitter_.ack_pending(block));
+                    ++context_.counters.released_final_ack_timeouts;
+                    finish(block);
+                    return;
                 case LifeTimerKind::TimeWait:
                     end_wait(block, WaitEnd::Expired);
                     return;
@@ -574,12 +583,12 @@ namespace aloe::tcp::detail {
             block.sack.drop();  // nothing is held above the gap any more, so nothing is reported
         }
 
-        /// The close is complete (`maybe_finish`), counted. In LastAck, the side that closed second ends at Closed, as
-        /// RFC 9293 has it and Linux's `tcp_rcv_state_process` (tcp_input.c:7460-7465): a released connection's slot is
-        /// freed, and an owned connection becomes Closed with `Closed` raised. In FinWait2, on the peer's FIN, and in
-        /// Closing, on the ACK of our FIN, the close this side began is complete: TimeWait (`enter_wait`).
+        /// The ACK left or the released connection's grace expired. In LastAck, the side that closed second ends at
+        /// Closed, as RFC 9293 has it and Linux's `tcp_rcv_state_process` (tcp_input.c:7460-7465): a released
+        /// connection's slot is freed, and an owned connection becomes Closed with `Closed` raised. In FinWait2, on the
+        /// peer's FIN, and in Closing, on the ACK of our FIN, the close this side began is complete: TimeWait
+        /// (`enter_wait`).
         void finish(ControlBlock& block) noexcept {
-            ++context_.counters.connections_closed;
             if (block.state != State::LastAck) {
                 enter_wait(block);
                 return;
@@ -685,10 +694,9 @@ namespace aloe::tcp::detail {
                 return;
             }
             ++context_.counters.connections_released;
-            // The FIN-WAIT-2 timer is for a peer that never sends its FIN. In FinWait2 `finish_pending` is set by that
-            // FIN alone, arrived in order while its ACK waits for the device (`peer_closed`): released after it, the
-            // connection waits for that ACK only, as when the FIN comes after the release and ends the wait.
-            if (block.state == State::FinWait2 && !block.finish_pending) {
+            if (block.finish_pending) {
+                maybe_finish(block);  // the ACK was already pending when the owner released the connection
+            } else if (block.state == State::FinWait2) {
                 arm_fin_wait2(block);
             }
         }
