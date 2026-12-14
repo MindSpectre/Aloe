@@ -145,7 +145,9 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    and off by default. No event comes for a connection that leaves the fast path: the code that serves it sees a loss
    only as lateness and waits, so the counters stay the signal. Linux answered the keepalive probes in the tap suite. The third part handles [ICMP errors](architecture/tcp.md#icmp-errors).
    Matching errors end the connection and report the cause. Fragmentation needed exposes the reported MTU.
-   Live MSS changes, resegmentation and path MTU caching are outside this design. The phase close still needs
+   Live MSS changes, resegmentation and path MTU caching are outside this design. In the
+   [local comparison](benchmarks/tick-to-trade.md#icmp-handling-on-2026-12-14), the level 0 cross-core
+   64-byte tick held its p99 at 769 ns. The phase close still needs
    the performance and soak checks below and owner review of the [proposed v1 contract](architecture/v1-contract.md).
    The public API remains pre-v1 until then.
 

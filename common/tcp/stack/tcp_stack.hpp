@@ -34,21 +34,21 @@ namespace aloe::tcp {
     /**
      * @brief The minimal TCP brick: one per shard, over the IP brick and the shard's wheel.
      *
-     * Four verbs: `process` the segments IP sorted out, `poll_event` to drain notifications, the
-     * connections' non-blocking operations, `flush` for the resends and ACKs that waited. Every segment
-     * that occupies sequence space is kept in its connection's retransmission queue, as the packet it
-     * left in, until an ACK covers it. The stack keeps the
-     * stamp of the last `process`, `flush` or `connect` and uses it for everything a connection
-     * does in between. Everything is allocated at construction; nothing here logs, blocks or
-     * names a clock.
+     * Call `process` for TCP segments, then `process_errors` for IP's ICMP reports. Use `poll_event` to
+     * drain notifications, the connections' non-blocking operations to handle them and `flush` for queued
+     * resends and ACKs. Every segment that occupies sequence space stays in its connection's retransmission
+     * queue until an ACK covers it. The stack keeps the stamp of the last `process`, `apply_error`, `flush`
+     * or `connect` for everything a connection does in between. Everything is allocated at construction.
+     * Nothing here logs, blocks or names a clock.
      *
-     * The stack is a façade over four parts, each a class of its own in `tcp::detail`: the Transmitter (every
-     * segment that leaves, the retransmission queue, the send side and its timers), the Lifecycle (the connection
-     * table and every change of a connection's state), the AckProcessor (what an ACK does to the send side) and the
-     * Receiver (what a datagram does to a connection, and `consume`). The dependency runs one way: the Receiver
-     * calls the other three, the Lifecycle and the AckProcessor call the Transmitter and not each other, and the
-     * Transmitter calls none. They share the `detail::StackContext` (the IP brick, the pool, the counters, the
-     * stamp) and work on the connections' `detail::ControlBlock`s, which the `Connection` handles name.
+     * The stack is a façade over five parts in `tcp::detail`. The Transmitter owns the send side and its
+     * timers. The Lifecycle owns the connection table and changes connection state. The AckProcessor handles
+     * incoming acknowledgements. The Receiver processes TCP datagrams and `consume` and calls those three.
+     * The ErrorProcessor routes reports, checks quotes with the Transmitter and hands matches to the Lifecycle.
+     * The Lifecycle and the AckProcessor call the Transmitter, which depends on none of the others.
+     *
+     * They share the `detail::StackContext` (the IP brick, the pool, the counters, the stamp) and work on
+     * the connections' `detail::ControlBlock`s, which the `Connection` handles name.
      */
     template <typename Ip, typename CongestionControl>
     class Stack {

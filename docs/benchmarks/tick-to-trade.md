@@ -996,6 +996,36 @@ of the headline's and 1 of the breakdown's. No p50 of a level 0 or level 1 row m
 largest moves are at p99, +80 to +90 ns on three rows, one of them the floor's at 1448 B cross-core, which runs no stack
 code.
 
+### ICMP handling on 2026-12-14
+
+The 64-byte level 0 cross-core tick took 509 ns at p50 and 769 ns at p99 with ICMP handling, compared
+with 519 ns and 769 ns at the branch point. These are the medians of three runs per revision on polaris
+with the release preset, cores 2 and 3, 64 reserved hugepages, 10,000 warm-up and 100,000 measured rounds
+per configuration. The revisions alternated, starting with the base. Each cell below lists the three runs
+in nanoseconds. The TCP leg comes from the separate breakdown runs.
+
+| Revision | Tick p50 | Tick p99 | TCP leg p50 | TCP leg p99 |
+|---|---|---|---|---|
+| [33bbfe2](results/2026-12-14-33bbfe2-polaris.json) | 519, 519, 509 | 759, 789, 769 | 149, 149, 159 | 259, 249, 259 |
+| [15fec4e](results/2026-12-14-15fec4e-polaris.json) | 509, 509, 509 | 769, 779, 769 | 139, 149, 139 | 249, 249, 249 |
+
+In [results](results/), the second and third runs have `-run2` and `-run3` before the extension.
+The corresponding breakdown files add `-breakdown`.
+
+The full matrix flagged differences on individual runs. Three median p99 changes exceeded both 5% and
+20 ns. To check whether they repeated, we ran five further alternating pairs with 30,000 warm-up and
+300,000 measured rounds per configuration, using `--round gateway` and, separately,
+`--round tick --level 0 --topology same --payload 64`. The table gives median p99 in nanoseconds.
+
+| Configuration | Matrix base | Matrix ICMP | Focused base | Focused ICMP |
+|---|---:|---:|---:|---:|
+| Gateway level 0 | 249 | 279 | 259 | 259 |
+| Gateway level 1 | 269 | 319 | 299 | 309 |
+| Same-core 64-byte tick level 0 | 649 | 699 | 669 | 669 |
+
+The larger differences did not recur in the focused runs. These tests measure the ordinary path over rings.
+Phase 2 still needs a separate throughput and latency comparison against Linux under netem.
+
 ## Tracking regressions
 
 Every step of phase 2 reruns both baseline commands on the same machine and the same cores, and commits both
@@ -1047,6 +1077,8 @@ because the gate reads it.
 | 2026-11-28 | 72df4da  | 6. The hardening, medians of 3: p50 met, p99 not              | 490 (0)         | 770 (+50)       | 1310              | 160          | 410            |
 | 2026-11-28 | 7dae733  | `main` at step 6's base, second rerun, medians of 3           | 490             | 740             | 1240              | 160          | 320            |
 | 2026-11-28 | 8c5ee5b  | 6. The hardening, second rerun, medians of 3: met             | 490 (0)         | 720 (-20)       | 1240              | 160          | 310            |
+| 2026-12-14 | 33bbfe2  | Base for ICMP handling, medians of 3                         | 519             | 769             | 1319              | 159          | 339            |
+| 2026-12-14 | 15fec4e  | 6. ICMP handling, medians of 3                              | 509 (-10)       | 769 (0)         | 1309              | 159          | 349            |
  
 Step 3 (reliable send) gates on the 64-byte tick at level 0, cross-core: p50 and p99 within 50 ns of a run of `main`
 at the branch's merge base (`git worktree add ../aloe-base $(git merge-base main HEAD)`, built with the `release`
