@@ -13,8 +13,8 @@ namespace aloe::tcp::detail {
      * @brief A connection's receive window: the byte budget, our scale, and the right edge already offered to the
      * peer, as the peer reconstructs it from the scaled field.
      *
-     * The edge never moves left. It moves right by full segments only (RFC 1122 4.2.3.3), and a field is rounded up
-     * to the scale's unit, so the edge can stand ahead of the budget; the packet cap, not the budget, bounds memory.
+     * Only a zero window at the in-order packet cap can move the edge left. Ordinary offers advance by full
+     * segments (RFC 1122 4.2.3.3) and round up to the scale's unit, so the edge can stand ahead of the budget.
      */
     class ReceiveWindow {
     public:
@@ -107,7 +107,7 @@ namespace aloe::tcp::detail {
 
         /// A segment left stating `offer`; true when that moved the edge.
         [[nodiscard]] bool record(const Offer& offer) noexcept {
-            assert(!offer.edge.before(edge_) && "the offered edge never moves left");
+            assert((offer.field == 0 || !offer.edge.before(edge_)) && "only a zero window may retract the edge");
             const bool moved = offer.edge != edge_;
             edge_            = offer.edge;
             return moved;

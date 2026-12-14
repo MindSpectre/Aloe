@@ -124,8 +124,8 @@ namespace {
         }
 
         aloe::fabric::Fabric fabric_;
-        aloe::fabric::Port& server_port_ =
-            fabric_.add_port({.mac = server_mac, .pool_size = 256, .offloads = GetParam()});
+        // The server can hold the default 512 packets and still send ACKs.
+        aloe::fabric::Port& server_port_ = fabric_.add_port({.mac = server_mac, .offloads = GetParam()});
         aloe::fabric::Port& client_port_ =
             fabric_.add_port({.mac = client_mac, .pool_size = 256, .offloads = GetParam()});
         BasicBrick<CongestionControl> server_;
@@ -667,8 +667,61 @@ TEST_P(TcpTwoStacksMixed, AStaticStackAndALearningStackTalk) {
     EXPECT_EQ(server_.ip.counters().dropped_arp_static_conflict, 0U) << "the client's MAC is the one in its table";
 }
 
-// The receive slots between two Aloe peers: within them a loss-free fabric means no loss; a segment beyond them is
-// dropped by the receiver, and the sender resends it once the slots are free again, by its tail probe and RACK.
+// A reader that stalls while the loop keeps running. Use the 64-byte ticks of tick_to_trade and the default
+// TCP limits. Each exchange takes 2 ms on the fabric's clock.
+TEST_P(TcpTwoStacks, AStalledReaderStopsAShortSegmentFloodAndRestartsItWithoutATimeout) {
+    Tcp::ConnectionType* c = nullptr;
+    Tcp::ConnectionType* s = establish(c);
+    ASSERT_NE(s, nullptr);
+    constexpr std::size_t batch = 32;
+    constexpr std::size_t slots = 512;
+    const auto tick_bytes       = aloe::frames::pattern(64);
+    for (const bool stalled : {false, true}) {
+        for (std::size_t sent = 0; sent < slots; sent += batch) {
+            for (std::size_t i = 0; i < batch; ++i) {
+                ASSERT_EQ(c->send(tick_bytes), tick_bytes.size());
+            }
+            exchange();
+            ASSERT_EQ(c->unacknowledged(), 0U);
+            if (!stalled) {
+                ASSERT_EQ(s->unread().size(), batch * tick_bytes.size());
+                s->consume(s->unread().size());
+            }
+        }
+        EXPECT_EQ(server_.tcp.counters().window_retractions, stalled ? 1U : 0U);
+    }
+    ASSERT_EQ(s->unread().size(), slots * tick_bytes.size());
+    ASSERT_EQ(s->receive_window(), 0U);
+    ASSERT_EQ(c->writable(), 0U);
+    ASSERT_TRUE(c->probing());
+    for (int i = 0; i < 150; ++i) {
+        exchange();
+        ASSERT_EQ(c->send(tick_bytes), 0U);
+    }
+    EXPECT_EQ(client_.tcp.counters().zero_window_probes, 1U);
+    EXPECT_EQ(server_.tcp.counters().window_retractions, 1U);
+    EXPECT_EQ(s->receive_window(), 0U);
+    EXPECT_EQ(server_.tcp.counters().dropped_out_of_window, 1U) << "the probe at RCV.NXT - 1";
+    std::size_t packets = 0;
+    for (const auto payload : s->unread()) {
+        ASSERT_TRUE(std::ranges::equal(payload, tick_bytes));
+        ++packets;
+    }
+    EXPECT_EQ(packets, slots) << "one span per packet, even at the cap";
+    s->consume(s->unread().size());
+    exchange();
+    EXPECT_FALSE(c->probing());
+    EXPECT_EQ(s->receive_window(), s->receive_budget());
+    ASSERT_EQ(c->send(tick_bytes), tick_bytes.size());
+    exchange();
+    ASSERT_EQ(s->unread().size(), tick_bytes.size());
+    EXPECT_TRUE(std::ranges::equal(s->unread().front(), tick_bytes));
+    EXPECT_EQ(c->unacknowledged(), 0U);
+    EXPECT_EQ(client_.tcp.counters().retransmits, 0U);
+    EXPECT_EQ(server_.tcp.counters().dropped_no_slot + server_.tcp.counters().dropped_no_node, 0U);
+    c->release();
+    s->release();
+}
 
 TEST_P(TcpTwoStacksFourSlots, SmallSegmentsWithinTheSlotsLoseNothing) {
     Tcp::ConnectionType* c = nullptr;
@@ -685,6 +738,7 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsWithinTheSlotsLoseNothing) {
     EXPECT_EQ(s->unread().size(), 4U) << "four segments, four slots";
     EXPECT_EQ(server_.tcp.counters().dropped_no_slot, 0U);
     EXPECT_EQ(c->acknowledged(), c->committed()) << "everything within the slots is acknowledged";
+    EXPECT_EQ(c->writable(), 0U);
     s->consume(4);
     exchange();
     EXPECT_EQ(c->send(aloe::frames::pattern(1)), 1U);
@@ -692,11 +746,9 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsWithinTheSlotsLoseNothing) {
     EXPECT_EQ(s->unread().size(), 1U) << "slots freed by consume take segments again";
     EXPECT_EQ(server_.tcp.counters().dropped_no_slot, 0U);
 
-    // Full segments meet the window before the cap. Freeing four bytes moved no edge, since an update waits for a
-    // full segment's room: the handshake's edge stands, five bytes past RCV.NXT then, so the window is the budget less
-    // five. Two segments fill it, one slot stays free, and nothing is dropped.
+    // The read reopened the whole window. Two segments now fill its remaining bytes, leaving one slot free.
     const std::uint32_t window = s->receive_window();
-    EXPECT_EQ(window, s->receive_budget() - 5U);
+    EXPECT_EQ(window, s->receive_budget() - 1U);
     EXPECT_EQ(c->send(aloe::frames::pattern(4U * 1448U)), window) << "the window stops the sender, not the cap";
     EXPECT_EQ(c->writable(), 0U);
     exchange();
@@ -719,9 +771,8 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsBeyondTheSlotsRecoverByTheTailProbe) 
     exchange();
     EXPECT_EQ(s->unread().size(), 4U);
     EXPECT_EQ(server_.tcp.counters().dropped_no_slot, 1U) << "the fifth found no slot";
-    EXPECT_EQ(server_.tcp.counters().dropped_out_of_order, 1U) << "the sixth follows a hole";
-    EXPECT_EQ(server_.tcp.counters().dropped_out_of_window, 0U)
-        << "six bytes sit far inside the 2896-byte window: short segments meet the cap first";
+    EXPECT_EQ(server_.tcp.counters().dropped_out_of_window, 1U) << "the fifth's ACK closed the window on the sixth";
+    EXPECT_EQ(c->writable(), 0U);
     EXPECT_EQ(s->out_of_order_segments(), 0U) << "with every slot taken in order, nothing is held above the hole";
     s->consume(4);
     // The ACK of the four left the fifth and sixth in flight with nothing reported: the tail probe resends the sixth

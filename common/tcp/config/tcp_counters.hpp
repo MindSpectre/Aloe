@@ -38,6 +38,7 @@ namespace aloe::tcp {
         std::uint64_t duplicate_acks        = 0;
         std::uint64_t rtt_samples           = 0;
         std::uint64_t window_updates        = 0;  ///< Segments that extended the advertised edge.
+        std::uint64_t window_retractions    = 0;  ///< Zero windows that retracted the edge at the packet cap.
         std::uint64_t out_of_order_held     = 0;  ///< Segments held above a gap.
         std::uint64_t out_of_order_released =
             0;  ///< Held out-of-order segments released to make room for a lower sequence.
