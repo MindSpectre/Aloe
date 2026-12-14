@@ -499,8 +499,8 @@ namespace aloe::tcp::detail {
 
             // 7. FIN, in order: its sequence is rcv_nxt after the payload.
             if (segment.header.flags.has(wire::TcpFlag::Fin)) {
-                if (block.state == State::CloseWait || block.state == State::Closing || block.state == State::LastAck) {
-                    // A second FIN: the peer's sequence space ended at the first.
+                if (block.receive.closed()) {
+                    // FinWait2 can outlive the peer's FIN while its ACK waits for TX.
                     ++context_.counters.dropped_unexpected;
                     ack_now(block, Edge::Restate);
                     return;
