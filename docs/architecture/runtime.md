@@ -25,16 +25,16 @@ per packet.
   the inbox and the timer wheel from [`loop`](loop.md), the task scope, the tick stamp and the shard's
   counters. **`ShardCounters`** is the runtime's own struct: ticks, idle ticks, inbox, work, timer and task
   counts, and in `queue` the `loop::ShardQueueCounters` the shard's device queue writes.
-  `run_once(now)` is its one verb: move the inbox onto the run queue, advance the wheel to `now`, run the
-  work that was queued when the step began. `set_now(now)` records the step's stamp before any stack
+  `run_once(now)` moves the inbox onto the run queue, delivers one batch of forwarded ICMP errors, advances
+  the wheel to `now` and runs one chain of ready work. `set_now(now)` records the step's stamp before any stack
   callback and runs nothing. `request_stop()` sets the stop flag and stops the scope; `drained()` observes
-  whether anything is left (stop requested, scope empty, both queues empty) and changes nothing.
+  whether anything is left (stop requested, scope empty, all queues empty) and changes nothing.
   `try_finish()` is the loop's exit: false without a stop request, otherwise it rechecks `drained()` under
   the control lock and closes control admission in the same critical section. `siblings()` lists every
   other context of the runtime, bound before any thread starts and empty for a standalone shard.
   `ShardContext::current()` names the context the calling thread is running.
 - **Control posts.** `post_control(work)` is the guarded way to hand a cold-path node to another shard:
-  callable from any thread, it takes a mutex shared with ARP forwarding and `try_finish`. True means the node
+  callable from any thread, it takes a mutex shared with ARP and ICMP forwarding and `try_finish`. True means the node
   was accepted and will run exactly once on the target; false means the target has closed admission and
   the node is still the caller's to free or reuse. A node is never posted to an inbox nobody will read.
   The ordinary `Inbox::push`, and so the scheduler's cross-shard `schedule()`, keeps its contract and takes
@@ -140,12 +140,19 @@ per packet.
   `forwards_dropped()` counts the forwards that arrived while the destination's slots were all in use.
   `forwards_rejected()` counts the forwards that arrived after the destination closed admission.
   **Over a static brick** (`net::StaticNeighbours`) every shard knows its neighbours from its own table: the stack
-  registers no sink, sets no reporting switch, runs no forwarding pass and has neither counter, and the TCP brick
-  beneath it compiles no ARP poll.
-- **Its tick.** `on_receive(burst)` runs IP then TCP at the context's stamp, then, over a learning brick, one
-  forwarding pass over `ip.resolved()`. `on_tick(now)` runs an empty TCP `process`, which publishes retry hints, then
-  the wake pass. `on_flush(now)` runs the wake pass again, for the events timers and tasks raised, then TCP's
-  `flush`. A program that wants another composition writes its own `IsStack` over the same bricks.
+  registers no ARP sink, forwards no ARP resolutions and has neither ARP counter. Both policies route ICMP errors.
+- **Its tick.** `on_receive(burst)` runs IP then TCP at the context's stamp. It routes `ip.errors()` and, on a
+  learning brick, forwards `ip.resolved()`. `on_tick(now)` runs an empty TCP `process`, which publishes retry hints,
+  then the wake pass. The context calls the stack again before timers when a sibling has forwarded errors.
+  `on_flush(now)` runs the wake pass for events timers and tasks raised, then TCP's `flush`. A program that wants
+  another composition writes its own `IsStack` over the same bricks.
+- **ICMP forwarding.** A router's message can land on a different queue from the TCP flow it quotes. The stack
+  asks `tcp.error_queue(error)` which queue owns the flow, applies a local error immediately and forwards a copy
+  of any other error to just that sibling. The owner calls `tcp.apply_error` with its own stamp. Each source
+  attempts up to 64 forwards in a rolling second across all destinations. Each destination has 64 preallocated
+  slots shared by all sources. Delivery is best effort under saturation. The sending stack's `icmp_forwards()`
+  counts accepted posts in `forwarded`, attempts withheld by the source in `limited`, a full destination in `full`,
+  closed admission in `closed` and a queue with no sibling in `missing`. Local errors spend none of the allowance.
 - **ARP forwarding**, over learning bricks. After `process` reports a resolution in `ip.resolved()`, the stack
   attempts one forward to every sibling. The sibling's ARP sink calls `ip.apply_resolution(address, mac, now)` on its
   own thread. This can fill or update an existing entry and extends its life only when the resolution answers the
@@ -245,8 +252,8 @@ beside it.
 Four rules make the data path lock-free; debug builds assert them.
 
 1. Every member of a context, its scheduler's senders, its scope and its wheel runs on the owning thread,
-   except `Inbox::push`, `post_control` and `post_arp`. These allow cross-thread `schedule()`, `Runtime::stop`,
-   `Runtime::spawn` and ARP forwarding.
+   except `Inbox::push`, `post_control`, `post_arp` and `detail::IcmpInbox::post`. These allow cross-thread
+   `schedule()`, `Runtime::stop`, `Runtime::spawn`, ARP forwarding and ICMP forwarding.
 2. A stop token handed to an operation on a shard is requested on that shard. The scope's stop source
    satisfies this because `Runtime::stop` arrives through the inbox, posted with `post_control`.
 3. Operations complete on the shard that owns them, so the receiver runs there too.
@@ -263,13 +270,18 @@ A stack with the hooks sees one step in this order:
 2. Receive and `on_receive(burst)`.
 3. `on_tick(now)`: drain the events packets raised, publish retry hints.
 4. An early flush, so control segments and immediate ACKs leave before any task runs.
-5. `run_once(now)`: the inbox, due timers and one chain of ready work. Work queued while the chain runs
-   waits for the next step; there is no recursive drain.
+5. `run_once(now)` takes the inbox, applies up to 16 forwarded ICMP errors and wakes their waiters, advances
+   due timers and runs one chain of ready work. Work queued while the chain runs waits for the next step.
 6. `on_flush(now)`: drain the events timers and tasks raised, retry the resends that waited for their packet,
    emit the remaining ordinary ACKs.
 7. The final flush.
 
-An event raised inside `run_once`, by a timer or a task, is drained by `on_flush`, and the waiter it wakes
+Local receive runs first, so a local ACK can retire a quoted segment before a forwarded error is checked.
+A terminal TCP result selected in either receive pass disarms the connect deadline before its completion is
+queued. It wins even if the deadline is due in this step. Forwards arriving after the batch was taken or beyond
+its budget wait for the next step. A deadline that already fired keeps its stopped result.
+
+An event raised by a timer or a task in `run_once` is drained by `on_flush`, and the waiter it wakes
 is pushed onto the run queue, so its completion runs on the next step, whether or not traffic arrives.
 
 ## Stream senders and wait slots
@@ -294,6 +306,10 @@ raises as the connection enters `TimeWait`, so a task that awaits `close()` goes
 the brick, and a `closed()` started while the connection reads `TimeWait`, its `Closed` not yet drained, completes as a
 normal close. No receiver is ever called from a wake pass, and processing a later burst
 never consumes an event: the drained flags become outcomes saved on nodes, and the levels are read again when a wait starts.
+
+An ICMP error that TCP accepts completes a pending `connect()` or an unsatisfied stream wait with
+`stream::Error::Unreachable`. A retained stream exposes the report through `connection().icmp_error()` until
+release. A failed connect releases its slot before completion, so the caller receives only the error.
 
 Values travel in the value channel as `std::expected<T, stream::Error>`. Cancellation, deadlines and scope
 shutdown use the stopped channel. An operation registers two stop callbacks: one on its receiver's token,
@@ -343,12 +359,14 @@ names the concrete `Scheduler`, whose senders say they complete where they start
 directly. The switch applies to every awaited sender, which is why threading contract rule 4 exists. A test
 pins the saving: a task awaiting a timer costs one wheel entry and no run-queue push.
 
-**Admission closes once, with the drain check.** `post_control`, `post_arp` and `try_finish` share one mutex.
-A successful post before the final check leaves work for the shard to run. Once the check closes admission,
-`post_control` leaves the node with the caller and `post_arp` returns `Closed`. `drained()` stays a query. The
-mutex is used for these control posts, ARP slot return and the final drain check.
+**Admission closes once, with the drain check.** Control posts, ARP and ICMP forwarding and `try_finish`
+share one mutex. A successful post before the final check leaves work for the shard to run. Once the check
+closes admission, `post_control` leaves the node with the caller and both kinds of forwarding return `Closed`.
+`drained()` stays a query. Pending ICMP errors keep the shard alive until every accepted batch has run, including
+during the drain after a thread hook fails. One atomic flag skips the lock on an empty step. The owner copies a
+batch out of the FIFO under the lock and applies it after releasing the lock.
 
-**The destination owns its forwarding slots.** Each slot carries an IP address and a MAC. It stays in use until
+**The destination owns its ARP forwarding slots.** Each slot carries an IP address and a MAC. It stays in use until
 its sink callback returns, and the callback runs outside the control lock. Posting a forward uses the preallocated
 node directly. Ordinary control posts use caller-owned nodes, so the stop can still be posted while every forward
 slot is in use.

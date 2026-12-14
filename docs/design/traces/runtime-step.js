@@ -74,7 +74,7 @@ Aloe.trace({
       "from": "queue",
       "call": "TcpStack::on_receive",
       "at": "common/runtime/stack/tcp_runtime_stack.hpp",
-      "text": "The ready-made stack's receive hook is the bricks' loop body: ip.process(burst), then tcp.process(ip.received(Tcp)). Over a brick that learns its neighbours it would also post ARP resolutions to each sibling's inbox, using the sibling's preallocated forwarding slots."
+      "text": "The receive hook runs ip.process(burst), then tcp.process(ip.received(Tcp)). It applies local ICMP errors and forwards each other error to the sibling that owns the quoted flow. This burst has none. A learning stack also posts ARP resolutions to each sibling's inbox."
     },
     {
       "lane": "receiver",
@@ -127,7 +127,7 @@ Aloe.trace({
       "lane": "runtime",
       "call": "ShardContext::run_once",
       "at": "common/runtime/context/shard_context.cpp",
-      "text": "run_once: the inbox other threads push into, the due timers, then one chain of ready work. The chain holds the readable completion: WaitOperation::complete retires it from the slot's active list and completes its receiver with the saved outcome, and the task resumes right here. Work queued while the chain runs waits for the next step.",
+      "text": "run_once takes the inbox and checks for forwarded ICMP errors. Here there are none. When present, up to 16 run with their wake pass before the timers advance. The shard then runs one chain of ready work. The chain holds the readable completion: WaitOperation::complete retires it from the slot's active list and completes its receiver with the saved outcome, and the task resumes right here. Work queued while the chain runs waits for the next step.",
       "set": {
         "shard": {
           "phase": "5. run_once",

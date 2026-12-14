@@ -145,8 +145,11 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    says so with a RST, at `release()` and when data arrives after it; and keepalive (RFC 1122 4.2.3.6) is set per stack
    and off by default. No event comes for a connection that leaves the fast path: the code that serves it sees a loss
    only as lateness and waits, so the counters stay the signal. Its benchmark rerun waits for hugepages and its tap
-   cases for a machine with root. Two pull requests remain: ICMP with path MTU, and the phase's close. The public API
-   freezes as v1 at the end of this step.
+   cases for a machine with root. The third part handles [ICMP errors](architecture/tcp.md#icmp-errors).
+   Matching errors end the connection and report the cause. Fragmentation needed exposes the reported MTU.
+   Live MSS changes, resegmentation and path MTU caching are outside this design. The phase close still needs
+   the performance and soak checks below and owner review of the [proposed v1 contract](architecture/v1-contract.md).
+   The public API remains pre-v1 until then.
 
 Left for after this phase, because a client does not need them yet: CUBIC and pacing, since orders are small;
 SYN cookies and a keyed flow-table hash, which defend a server that accepts connections from strangers.

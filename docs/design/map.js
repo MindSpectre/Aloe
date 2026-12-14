@@ -130,9 +130,9 @@ Aloe.map({
             "group": "common",
             "kind": "brick",
             "page": "docs/architecture/net.md",
-            "summary": "The IP brick: IPv4 over a device queue, ICMP echo, neighbours from a static table or learned by ARP, datagrams sorted per transport.",
+            "summary": "The IP brick: IPv4 over a device queue, ICMP echo and error reports, neighbours from a static table or learned by ARP, datagrams sorted per transport.",
             "types": [
-                "net::Ipv4<Device, Neighbours> — process, received(protocol), send, prebuild, send_frame",
+                "net::Ipv4<Device, Neighbours> — process, received(protocol), errors, send, prebuild, send_frame",
                 "net::StaticNeighbours, net::LearnedNeighbours — the neighbour policy",
                 "net::Ipv4Datagram<Packet> — one datagram for a transport",
                 "net::ArpCache — the learning brick's table",
@@ -150,7 +150,7 @@ Aloe.map({
             "page": "docs/architecture/tcp.md",
             "summary": "TCP as a brick over IP: the handshake both ways, data held as received packets, SACK, window scaling, reliable send, RACK-TLP, NewReno, RFC 5961.",
             "types": [
-                "tcp::Stack<Ip, CongestionControl> — a facade over the Receiver, the AckProcessor, the Lifecycle and the Transmitter",
+                "tcp::Stack<Ip, CongestionControl> — a facade over Receiver, ErrorProcessor, AckProcessor, Lifecycle and Transmitter",
                 "tcp::Connection — one connection, a stream: unread, consume, prepare, commit, close",
                 "tcp::ReadView<Packet> — a zero-copy view over the held packets",
                 "tcp::TcpConfig, tcp::TcpCounters",

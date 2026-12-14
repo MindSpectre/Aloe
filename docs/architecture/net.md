@@ -1,12 +1,11 @@
 # Net Module
 
-The net module (`common/net/`) is the first protocol brick: IPv4 over one device queue, with the ARP and
-ICMP echo that serve it. One object per shard sits between the [loop](loop.md)'s `ShardQueue` and the
-transports. It answers ARP and ping, sorts incoming IPv4 datagrams into one list per transport for the
-layer above to drain, and sends a transport's segment by routing it, finding the next hop's MAC, from a static
-table or from ARP on the wire, whichever neighbour policy the brick's type names, writing both headers and handing the
-frame to the queue; for a transport that keeps its packets, it builds the headers
-once and finishes and lends each frame built from them. Everything is reached through the umbrella
+The net module (`common/net/`) handles IPv4, ARP and ICMP over one device queue. One object per shard
+sits between the [loop](loop.md)'s `ShardQueue` and the transports. It answers ARP and ping, sorts incoming
+IPv4 datagrams by transport and collects ICMP errors. To send a segment it finds the route, looks up the
+next hop's MAC in a static table or through ARP, writes the headers and hands the frame to the queue.
+For a transport that keeps its packets, it builds the headers once and finishes and lends each frame
+built from them. Everything is reached through the umbrella
 `#include <aloe/net>` (`export/aloe/net`), and targets link `Aloe::Common::Net`. It depends on
 [`loop`](loop.md), [`device`](device.md), [`wire`](wire.md) and [`core`](core.md), and not on [`execution`](execution.md) or
 [`log`](log.md): no header
@@ -19,8 +18,9 @@ here names the asynchronous model, logs, or reads a clock.
   `NeighboursT::Config`, which it validates; with no neighbour configuration a static brick has an empty table and a
   learning one the defaults. `process(burst, now)` consumes a burst: ARP and echo are answered,
   junk is dropped and counted, and the IPv4 datagrams for the transports are parsed into their lists. Every
-  slot of the burst is empty afterwards. `received(protocol)`, for TCP or UDP, is a list valid until the next
-  `process`. `allocate()` gives a packet with room for both headers;
+  slot of the burst is empty afterwards. `received(protocol)` lists TCP or UDP datagrams and `errors()`
+  lists ICMP errors for both protocols. The lists stay valid until the next `process`.
+  `allocate()` gives a packet with room for both headers.
   `send(packet, request, now)` routes it, prepends the headers, fills the checksums and queues it, or
   returns a `SendError` and hands the packet back exactly as it was. For a transport that keeps its packets,
   `prebuild(destination, protocol, now)` returns the link and network headers to a destination as a `Prebuilt`, the
@@ -54,6 +54,9 @@ here names the asynchronous model, logs, or reads a clock.
 - **`aloe::net::Ipv4Datagram<Packet>`** -- one received datagram for a transport: the whole frame as a packet
   the transport moves out to keep, the two addresses, the protocol, the header offsets, the L4 length from
   the IPv4 total length, and the device's L4 checksum verdict. `l4()` is the segment.
+- **`aloe::net::Ipv4Error`** carries the ICMP type, code and next-hop MTU, the reporter's address,
+  and the quoted destination, protocol and first eight transport bytes. The brick copies those values
+  and releases the packet. A loop can pass a copy to another queue.
 - **`aloe::net::Ipv4Config`** -- what every brick is built with, whichever its neighbours: the address and prefix,
   an optional gateway, the TTL and the burst capacity the lists are sized to; see [Configuration](#configuration).
   **`StaticNeighboursConfig`** (`StaticNeighbours::Config`) is the static table's entries and nothing else;
@@ -128,17 +131,21 @@ Ip ip{queue,
       {.entries = {{.address = {192, 168, 1, 1}, .mac = router_mac}}}};
 ```
 
-With transports the same loop gains one line per transport and nothing else. The transports are templated on
-the IP type below them and transmit through it; TCP exists (see the [tcp page](tcp.md)), UDP comes after the
-TCP, TLS and WebSocket path:
+On one queue the loop hands incoming segments to [TCP](tcp.md) first and ICMP errors second.
+An acknowledgement in the same burst can therefore retire a quoted segment before TCP examines the report.
 
 ```cpp
 aloe::tcp::Stack<Ip> tcp{ip, wheel, tcp_config};
 
 ip.process(std::span{burst}.first(received), now);
 tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now);
+tcp.process_errors(ip.errors(), now);
 // udp.process(ip.received(aloe::wire::Ipv4Protocol::Udp), now);   // once UDP lands
 ```
+
+With several queues, the outer addresses can steer an ICMP report to a different queue from the
+connection. For each TCP error, use `tcp.error_queue(error)` to find the owner and have that shard
+call `tcp.apply_error(error, now)`. The [runtime](runtime.md) handles forwarding for its loops.
 
 A transport sends by appending its segment to a packet from `allocate()`, with the checksum field zero,
 and asking the brick to fill it:
@@ -217,7 +224,7 @@ is IPv4's alone says so in its name: `Ipv4Datagram`, `Ipv4Prebuilt`, `Ipv4Config
 and `SendError` are what a transport is written against and carry no prefix. An IPv6 brick would sit beside
 `ipv4/` in the same module.
 
-**Four parts behind one façade.** `net::Ipv4` is the brick's public face and the owner of its config and counters; what it does is four classes in `net::detail`, each in its own header under `ipv4/stack/detail/`: `Routing` (the subnet, the gateway and the broadcast rules, as route questions with no side effect), the neighbour part the policy names, `StaticArp` or `LearnedArp` (the table and what it does with an ARP frame; it reaches the queue alone), `Output` (`send`, `prebuild`, `send_frame`, the headers and checksums in one place and the identification counter; it routes through `Routing` and resolves through the neighbour part) and `Input` (the frame sorted by ethertype, the IPv4 checks, delivery into one list per transport, the echo reply built in its own packet and framed by `Output`, as `send` frames a datagram once the hop is known). `Output` and `Input` are templates over the part. The dependency runs one way, input to output to the neighbour part, read off the includes. The counters are one struct every part writes through a reference, so a reader of `Ipv4Counters` sees the whole brick.
+**Four parts behind one façade.** `net::Ipv4` is the brick's public face and the owner of its config and counters; what it does is four classes in `net::detail`, each in its own header under `ipv4/stack/detail/`: `Routing` (the subnet, the gateway and the broadcast rules, as route questions with no side effect), the neighbour part the policy names, `StaticArp` or `LearnedArp` (the table and what it does with an ARP frame; it reaches the queue alone), `Output` (`send`, `prebuild`, `send_frame`, the headers and checksums in one place and the identification counter; it routes through `Routing` and resolves through the neighbour part) and `Input` (the frame sorted by ethertype, the IPv4 checks, delivery into one list per transport, the ICMP error list, the echo reply built in its own packet and framed by `Output`, as `send` frames a datagram once the hop is known). `Output` and `Input` are templates over the part. The dependency runs one way, input to output to the neighbour part, read off the includes. The counters are one struct every part writes through a reference, so a reader of `Ipv4Counters` sees the whole brick.
 
 **Neighbours are a policy, and the two parts share no table.** How a next hop gets its MAC is a type parameter of
 the brick, as the congestion control is of `tcp::Stack`: `Ipv4<Device, StaticNeighbours>` holds a frozen table and
@@ -243,11 +250,20 @@ the repository relies on it: every test, fixture, example and the benchmark name
 and both bricks are built and tested in every preset. Functions and templates over `Ipv4<Device>` compiled with
 different settings name different types and fail at link time.
 
-**The seam is a list, not a call.** IPv4 cannot be templated on who reads it, so it does not call anyone.
-It sorts the datagrams it accepts into one list per transport, and the loop hands each list to its brick.
-A core that runs TCP alone writes one line and pays nothing for the UDP list; a core that runs a feed and a
-gateway writes two, in the order it wants. The dispatch is explicit code the program owns, which is what
-the bricks promise, and the runtime writes those lines once.
+**The loop dispatches the lists.** The brick reserves room for `burst_capacity` datagrams per transport
+and as many error values at construction. Each `process` clears the lists even when its burst is empty.
+The caller chooses which transport reads each list.
+
+**ICMP reports.** The brick checks the ICMP checksum in software. A destination unreachable, time
+exceeded or parameter problem message must address our unicast IP. The [wire parser](wire.md) checks
+the code and quote. The quoted datagram must carry our source IP, have fragment offset zero and name TCP or UDP.
+The brick counts an accepted report in `icmp_errors` and a report that fails those checks in
+`dropped_icmp_error`. A bad checksum counts as `dropped_bad_checksum`. Redirect and source quench
+still count as `dropped_icmp`. Echo requests remain the only ICMP messages the brick answers.
+
+The reporter can be a router or the destination itself. Its address is unauthenticated. IP leaves the
+quoted ports and sequence number to the transport. TCP checks that the quote matches an outstanding
+send before ending a connection. UDP errors are available in the same list.
 
 **ARP is private to IP.** Nothing above the brick sees ARP, as nothing above a socket does. What leaks is the route
 question and, on a learning brick, what startup and the multi-shard case need. On a static brick `next_hop` answers
@@ -415,7 +431,7 @@ Not built, where Linux has it: `locktime`, which keeps a valid entry's MAC for a
 another. It stops two hosts flapping a learned entry; it does not stop a forger, who sends again a second later. The
 static table is the protection.
 
-**Deferred.** Flow rules come with later placement work; multicast reception with UDP; ICMP errors with phase 2.
+**Deferred.** Flow rules come with later placement work and multicast reception with UDP.
 Fragments are dropped and counted, never reassembled. IPv4 options are accepted on receive, ignored, and never sent.
 A table known at compile time, from a `constexpr` array or a file through `#embed`, would be a third policy and is
 not built.

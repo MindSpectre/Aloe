@@ -218,6 +218,7 @@ TEST(StreamSend, DoesNotCoalesceCalls) {
 
 TEST(StreamError, HasEveryValue) {
     EXPECT_NE(Error::Reset, Error::Closed);
+    EXPECT_EQ(static_cast<int>(Error::Unreachable), 10);
     EXPECT_EQ(static_cast<int>(Error::Closed), 9)
         << "Reset, TimedOut, Unresolved, PeerClosed, Refused, Unplaceable, TableFull, NoPort, NoRoute, Closed";
 }

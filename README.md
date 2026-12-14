@@ -10,7 +10,7 @@ Boost.Beast, for the code that waits.
 
 The repository contains the device layer with an in-memory backend for tests and
 a DPDK backend, the queue, wheel and work node a loop is built from, the runtime
-that drives them on one thread per queue, IPv4 with ARP and ICMP echo, and a TCP
+that drives them on one thread per queue, IPv4 with ARP, ICMP echo and error reports, and a TCP
 whose connections are zero-copy streams: reliable on the send side, recovering
 from loss by RACK-TLP over the peer's SACK blocks, holding what arrives above a
 gap as the packets it came in, with window scaling and NewReno, and with senders
@@ -46,14 +46,16 @@ the end of phase 2, and the stack makes no deployment or latency claim yet.
   close that throws data away, and keepalive, off by default). Its benchmark
   rerun waits for hugepages, and its run of the tap suite for a machine with
   root.
-- **Next:** the rest of step 6, ICMP and path MTU, and the phase's close, where
-  the API freezes. TLS and HTTP/1.1 with WebSocket follow.
+- **Step 6, ICMP errors:** a matching report ends the connection with
+  `Unreachable`. Fragmentation needed reports the MTU for diagnosis.
+- **Next:** finish the phase checks and review the [proposed v1 contract](docs/architecture/v1-contract.md).
+  TLS and HTTP/1.1 with WebSocket follow.
 
 The stack is hardened against an attacker off the path: its initial sequence
 numbers cannot be predicted, a forged RST, SYN or old ACK moves counters and
 nothing else, and by default no ARP frame changes what it knows of its
 neighbours. It is not yet hardened as a server: SYN cookies and a keyed
-flow-table hash come after phase 2. ICMP comes with the next part of step 6.
+flow-table hash come after phase 2.
 
 ## Modules
 

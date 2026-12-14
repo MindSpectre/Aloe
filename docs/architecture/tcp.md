@@ -10,7 +10,8 @@ receive side and loss recovery with SACK. The first part of step 6 hardens it ag
 sequence numbers no observer can predict, and RFC 5961's checks, under which a forged RST, SYN or old ACK moves counters
 and nothing else. The second gives a connection its end: the side that closes first waits in TIME_WAIT, a `release()`
 after `close()` leaves the rest of the close to the stack, and keepalive, off by default, ends a connection whose peer
-is gone. The brick has four verbs: `process` the segments IP sorted out,
+is gone. Matching ICMP reports end a connection with `Unreachable`. Each tick calls `process` for TCP segments
+and `process_errors` for the IPv4 error list, then uses
 `poll_event` to drain notifications, the connections' own non-blocking operations, and `flush` for the resends and
 ACKs that waited. Every connection is a [stream](stream.md): the contract TLS and WebSocket
 reuse later. Everything is reached through the umbrella `#include <aloe/tcp>` (`export/aloe/tcp`), and targets
@@ -147,6 +148,7 @@ while (running) {
     const std::size_t received = queue.receive(burst);
     ip.process(std::span{burst}.first(received), now);
     tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now);
+    tcp.process_errors(ip.errors(), now);
     std::ignore = wheel.advance(now);  // timer events join the receive events before the drain
 
     while (const auto event = tcp.poll_event()) {
@@ -158,7 +160,7 @@ while (running) {
             c.close();
         }
         if (event->events.closed() || event->events.reset() || event->events.timed_out() ||
-            event->events.unresolved()) {
+            event->events.unresolved() || event->events.unreachable()) {
             c.release();
         }
     }
@@ -273,7 +275,42 @@ new on every run, so the tap lines learn it; on a card whose router is known, a 
 it, and a static brick refuses a gateway with no entry at start. The
 client sends one line, prints its echo and closes; the server echoes until interrupted. The kernel's
 listener needs a port the host firewall opens: Fedora's firewalld opens only 1025-65535 on a new interface
-and rejects the SYN with an ICMP message the stack does not read, so the client retries until it times out.
+and can reject the SYN with an ICMP error. A matching report ends the connect with `Unreachable`.
+
+## ICMP errors
+
+Run `tcp.process_errors(ip.errors(), now)` after the local segment pass, before advancing timers. On several
+queues, route the validated values from `Ipv4::errors()` by `tcp.error_queue(error)` and call
+`tcp.apply_error(error, now)` on the owner. A single-queue loop skips errors for other queues. The
+[runtime](runtime.md) handles bounded best-effort forwarding. A UDP quote has no effect on TCP.
+
+`tcp::detail::ErrorProcessor` reverses the quoted tuple to find the queue and the connection. It ignores
+TIME_WAIT. The quoted number must be a submitted segment start in the outstanding sequence interval
+`[SND.UNA, SND.NXT)`. ACKed bytes, SACK-reported entries, unsent control segments, interior bytes, pure
+ACKs and bare probes provide no match. A successful trimmed resend or copy records its new start. Changing
+the retained packet during an unsuccessful attempt leaves the previous evidence intact. Reports are
+correlated with sends. ICMP does not authenticate the reporter.
+
+| Matching state | Result |
+|---|---|
+| Active handshake | End the connect with `Unreachable` and send no reset. |
+| Passive half-open | Free the slot silently and count a failed handshake. |
+| Established or closing, owned | Try a reset, enter `Closed` and raise only `Unreachable` as the terminal event. Earlier unread data stays available. |
+| Closing, released | Try a reset and free the slot without an application event. |
+
+Copy the optional `Connection::icmp_error()` before `release()` to retain the reporter, type, code and
+next-hop MTU. A runtime connect that fails before handover returns `stream::Error::Unreachable`.
+The connection fails promptly even for reports that TCP typically treats as soft errors. This deliberately
+departs from [RFC 9293 §3.9.2.2](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.9.2.2).
+
+Fragmentation needed follows the same policy. The reported MTU can be zero. Check the path and configure
+an appropriate port MTU before reconnecting. The brick keeps its negotiated MSS and performs no live path
+MTU discovery, cached MTU update or resegmentation.
+
+`icmp_errors` counts TCP reports applied on a shard. `icmp_wrong_queue` counts reports skipped by the
+single-queue helper. `icmp_no_connection`, `icmp_time_wait` and `icmp_not_outstanding` distinguish ignored
+reports. `icmp_ends` counts accepted errors, with `icmp_fragmentation_needed` and `released_unreachable`
+counting the corresponding subsets.
 
 ## Congestion control
 
@@ -622,12 +659,12 @@ reported stays, with its packet, until a cumulative ACK frees it: a receiver may
 and Aloe's own does when it needs room for a lower sequence, so the packet may be needed again; and nothing is ever
 unlinked from the middle of the queue. `delivered()` counts each payload byte once, when a block first reports it or
 when a cumulative ACK first covers it. The MSS is fixed at the handshake, so no kept segment is ever larger than what
-may be sent; path MTU discovery, and the split a resend would then need, are step 6's. Pure ACKs, window updates
+may be sent. A reported MTU reduction ends the session. Pure ACKs, window updates
 and zero-window probes occupy no sequence space: they leave in fresh packets through the same path and are
 forgotten. A commit the queue or the device refuses takes no entry: the bytes are not accepted and a retry hint
 follows. A connection keeps at most `send_segments` data entries, the send cap: `writable()` is zero while it is
 at the cap, and the ACK that frees an entry raises `Writable`. The FIN is the stack's own and may take one entry
-beyond the cap. After a terminal event, `Closed`, `Reset`, `TimedOut` or `Unresolved`, nothing is resent: the
+beyond the cap. After a terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` or `Unreachable`, nothing is resent: the
 queue is dropped at once, each packet back now or when the device returns it, exactly once either way.
 
 **One frame template per connection.** The connection keeps the link and network headers `Ipv4::prebuild` built
@@ -1355,7 +1392,7 @@ peer resends, and cuts the released node's SACK block back in the same step, so 
 gone; its end is remembered as a refused segment's is, so in-order data is acknowledged at once until RCV.NXT
 reaches what the peer was told had arrived. A segment above the gap that would itself be the highest is dropped,
 counted in `dropped_out_of_order`, and its end remembered the same way; an in-order segment with nothing held
-above is dropped as on a clean stream. A terminal event (`Closed`, `Reset`, `TimedOut`, `Unresolved`) returns the
+above is dropped as on a clean stream. A terminal event (`Closed`, `Reset`, `TimedOut`, `Unresolved`, `Unreachable`) returns the
 out-of-order packets at once, since nothing can fill the gap any more.
 
 **SACK blocks ride on pure ACKs only.** A connection that negotiated SACK keeps up to four blocks, Linux's
@@ -1461,7 +1498,7 @@ once. From `prepare` to `commit` (with any count, zero discards) or `release`, t
 a `close`, `abort`, received RST or time-out in between leaves the span writable, and the commit that follows drops the
 packet, returns false, counts `commits_refused` and raises no retry hint, since the events already say why. A commit the
 windows no longer cover is refused the same way but with a retry hint: prepare again for what `writable()` allows. After
-`Closed`, `Reset`, `TimedOut` or `Unresolved` the retransmission queue is gone, the segments held above a gap go back to
+`Closed`, `Reset`, `TimedOut`, `Unresolved` or `Unreachable` the retransmission queue is gone, the segments held above a gap go back to
 the pool, and the in-order held segments stay readable until `release`, the owner's last call. The connection leaves the
 flow table when it becomes `Closed`, by whatever path, so a segment for its four-tuple is one for no connection, reset
 as such and counted in `dropped_no_connection`, and a SYN to a listener opens a new connection in a slot of its own
@@ -1526,7 +1563,7 @@ among them. At the release its pending events are cleared and it leaves the even
 dropped, what it holds above a gap goes back to the pool with its SACK blocks, nothing being unread in order, and
 keepalive stops; `connections_released` counts it. After it the connection raises no event and holds no packet of the
 receive pool. Its handle is invalid by contract, so a test or a monitor reads it through `Stack::connection(index)`, and
-`slots_in_use()` counts its slot. There are six outcomes, each counted separately.
+`slots_in_use()` counts its slot. There are seven outcomes, each counted separately.
 
 1. *The close completes*, counted in `connections_closed`. Once both FINs are acknowledged, `LastAck` frees the
    slot, while `FinWait2` and `Closing` enter TIME_WAIT.
@@ -1548,6 +1585,8 @@ receive pool. Its handle is invalid by contract, so a test or a monitor reads it
 5. *The peer resets it*, at one of the exact positions, counted in `released_reset`.
 6. *The final ACK remains blocked* through `tx_timeout`, counted in `released_final_ack_timeouts`. The final ACK
    rule above determines whether to free the slot or enter TIME_WAIT.
+7. *An ICMP error matches an outstanding transmission*. The connection ends silently and the slot is freed,
+   counted in `released_unreachable`.
 
 The retry cap, local send budgets, FIN-WAIT-2 timer and final ACK deadline bound the close. Each ACK of new
 data clears the retry count. Nothing is queued after release, so at most `send_segments` data segments and the

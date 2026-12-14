@@ -74,6 +74,7 @@ for (;;) {
     const std::size_t n = queue.receive(burst);
     ip.process(std::span{burst}.first(n), now);                      // ARP and ping answered; datagrams sorted per transport
     tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now);   // segments in; immediate ACKs queued
+    tcp.process_errors(ip.errors(), now);                         // match ICMP quotes after processing ACKs
     std::ignore = wheel.advance(now);                                // retransmits and probes, before the drain
 
     while (const auto event = tcp.poll_event()) {                    // the explicit drain: a connection and its flags

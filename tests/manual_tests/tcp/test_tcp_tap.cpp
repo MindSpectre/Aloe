@@ -531,6 +531,7 @@ namespace {
                 const std::size_t received = queue.receive(burst);
                 ip.process(std::span<typename Device::Packet>{burst}.first(received), now);
                 tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now);
+                tcp.process_errors(ip.errors(), now);
                 std::ignore = wheel.advance(now);
                 while (const auto event = tcp.poll_event()) {
                     auto& c = *event->connection;
@@ -564,7 +565,7 @@ namespace {
                             std::memory_order_release);
                         ended_.store(true, std::memory_order_release);
                         c.release();
-                    } else if (event->events.reset() || event->events.timed_out()) {
+                    } else if (event->events.reset() || event->events.timed_out() || event->events.unreachable()) {
                         ended_.store(true, std::memory_order_release);
                         c.release();
                     }
@@ -1155,13 +1156,15 @@ namespace {
             const std::size_t received = queue_.receive(burst_);
             ip_.process(std::span<Port::Packet>{burst_}.first(received), now);
             tcp_.process(ip_.received(aloe::wire::Ipv4Protocol::Tcp), now);
+            tcp_.process_errors(ip_.errors(), now);
             std::ignore = wheel_.advance(now);
             while (const auto event = tcp_.poll_event()) {
                 auto& c = *event->connection;
                 if (event->events.connected() || event->events.accepted()) {
                     connection_ = &c;
                 }
-                if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
+                if (event->events.closed() || event->events.reset() || event->events.timed_out() ||
+                    event->events.unreachable()) {
                     clean_close_ = event->events.closed() && !event->events.reset() &&
                                    (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait);
                     ended_       = true;
@@ -1608,13 +1611,15 @@ namespace {
             const std::size_t received = queue_.receive(burst_);
             ip_.process(std::span<Port::Packet>{burst_}.first(received), now);
             tcp_.process(ip_.received(aloe::wire::Ipv4Protocol::Tcp), now);
+            tcp_.process_errors(ip_.errors(), now);
             std::ignore = wheel_.advance(now);
             while (const auto event = tcp_.poll_event()) {
                 auto& c = *event->connection;
                 if (event->events.accepted()) {
                     connection_ = &c;
                 }
-                if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
+                if (event->events.closed() || event->events.reset() || event->events.timed_out() ||
+                    event->events.unreachable()) {
                     clean_close_ = event->events.closed() && !event->events.reset() &&
                                    (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait);
                     ended_       = true;
