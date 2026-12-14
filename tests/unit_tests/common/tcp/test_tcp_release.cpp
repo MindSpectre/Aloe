@@ -512,8 +512,8 @@ TEST_P(TcpRelease, ResendsIntoAnAnsweredClosedWindowDoNotKeepIt) {
         }
         // The RTO runs out 200 ms, 400 ms and 800 ms apart, at 200 ms, 600 ms and 1.4 s. Each expiry marks the data and
         // the FIN lost (no SACK: every entry) and resends the head, the data; the peer answers with the window still
-        // zero, and that ACK's resend pass sends the FIN, which the congestion window allows and the peer's window does
-        // not gate. The answers are no third duplicate: each expiry clears the count. A released connection's every
+        // zero, so the FIN stays marked until the window opens. Each expiry clears the duplicate count.
+        // A released connection's every
         // expiry counts towards its cap, answered or not, so the third finds two and ends it with nothing sent; an
         // owned one counts its expiries at a closed window with the zero-window probes, which every answer clears, so
         // it resends a third time and stays.
@@ -525,9 +525,8 @@ TEST_P(TcpRelease, ResendsIntoAnAnsweredClosedWindowDoNotKeepIt) {
                 EXPECT_FALSE(frames[0].tcp->flags.has(TcpFlag::Fin));
                 EXPECT_EQ(aloe::frames::tcp_payload(frames[0]).size(), 4U);
                 receive(peer.ack());  // answered, the window still zero
-                const auto fin = collect();
-                ASSERT_EQ(fin.size(), 1U) << "the FIN, by the answer's resend pass";
-                EXPECT_EQ(fin[0].tcp->flags, (TcpFlags{TcpFlag::Fin, TcpFlag::Ack}));
+                EXPECT_TRUE(collect().empty()) << "the closed window holds the FIN";
+                EXPECT_EQ(tcp_->connection(index).lost_bytes(), 1U);
             } else {
                 EXPECT_TRUE(frames.empty()) << "nothing at " << step * 100 << " ms";
             }
