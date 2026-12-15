@@ -188,8 +188,7 @@ namespace aloe::tcp::detail {
             if (!sent) {
                 return sent;
             }
-            node.submitted_first = node.first;
-            record_transmission(block, node);
+            record_transmission(block, node, node.packet, node.first);
             if (first) {
                 assert(node.first == block.send.nxt && "first submissions are contiguous in sequence space");
                 block.send.nxt = node.first + node.length;
@@ -512,13 +511,15 @@ namespace aloe::tcp::detail {
 
         /// Only submitted, outstanding sequence space is evidence for a quoted segment. A failed retransmit
         /// may already have trimmed the packet. Its rewritten header is not evidence of a successful send.
-        [[nodiscard]] bool submitted(const ControlBlock& block, const Sequence sequence) const noexcept {
+        [[nodiscard]] bool
+        submitted(const ControlBlock& block, const Sequence sequence, const net::Ipv4Error& error) const noexcept {
             if (sequence.before(block.send.una) || !sequence.before(block.send.nxt)) {
                 return false;
             }
             for (auto index = block.queue.head(); index != no_node;) {
                 const auto& node = send_pool_.node(index);
-                if (node.transmits != 0 && !node.reported && node.submitted_first == sequence) {
+                if (node.transmits != 0 && !node.reported && node.submitted_first == sequence &&
+                    node.submitted_id == error.identification && node.submitted_length == error.total_length) {
                     return true;
                 }
                 index = node.next;
@@ -1208,7 +1209,14 @@ namespace aloe::tcp::detail {
 
         /// A transmission of the entry left, from its packet or as a copy: stamped, on the queue too when it carries
         /// payload (the idle restart's clock), counted as a control segment for a SYN or FIN.
-        void record_transmission(ControlBlock& block, SentNode& node) noexcept {
+        void record_transmission(ControlBlock& block, SentNode& node, Packet& packet, const Sequence first) noexcept {
+            // A pure ACK can share the next data segment's sequence and even the next FIN's length.
+            // Save the successful datagram's identity before a trim or loan reconciliation changes the packet.
+            const std::span<const std::byte> ip =
+                packet.data().subspan(wire::EthernetHeader::size, wire::Ipv4Header::size);
+            node.submitted_first  = first;
+            node.submitted_length = wire::load_be16(ip.subspan(2, 2));
+            node.submitted_id     = wire::load_be16(ip.subspan(4, 2));
             block.queue.sent(node, context_.now);
             if (node.control()) {
                 ++context_.counters.control_segments_sent;
@@ -1266,12 +1274,11 @@ namespace aloe::tcp::detail {
                 !sent) {
                 return sent;  // the copy goes back to the pool
             }
-            node.copy            = std::move(*copy);
-            node.copy_first      = first;
-            node.copy_payload    = payload;
-            node.deferrals       = 0;
-            node.submitted_first = first;
-            record_transmission(block, node);
+            node.copy         = std::move(*copy);
+            node.copy_first   = first;
+            node.copy_payload = payload;
+            node.deferrals    = 0;
+            record_transmission(block, node, node.copy, first);
             ++context_.counters.retransmits_copied;
             return {};
         }

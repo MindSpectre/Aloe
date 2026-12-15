@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <span>
 
 #include <shard_context.hpp>
@@ -95,10 +96,30 @@ namespace aloe::runtime {
         /// flood cannot keep taking another shard's lock while it is saturated.
         class IcmpForwarder {
         public:
+            /// With no known owner, try each sibling once. Every destination spends one attempt.
             void forward(const std::span<ShardContext* const> siblings,
-                         const std::uint16_t destination,
+                         const std::optional<std::uint16_t> destination,
                          const net::Ipv4Error& error,
                          const core::TimePoint now) noexcept {
+                for (ShardContext* sibling : siblings) {
+                    if (!destination || sibling->index() == *destination) {
+                        post(*sibling, error, now);
+                        if (destination) {
+                            return;
+                        }
+                    }
+                }
+                if (destination || siblings.empty()) {
+                    ++counts_.missing;
+                }
+            }
+
+            [[nodiscard]] const IcmpForwardCounts& counts() const noexcept {
+                return counts_;
+            }
+
+        private:
+            void post(ShardContext& sibling, const net::Ipv4Error& error, const core::TimePoint now) noexcept {
                 if (used_ == attempts_.size() && now - attempts_[next_] < std::chrono::seconds{1}) {
                     ++counts_.limited;
                     return;
@@ -108,30 +129,19 @@ namespace aloe::runtime {
                 if (used_ < attempts_.size()) {
                     ++used_;
                 }
-                for (ShardContext* sibling : siblings) {
-                    if (sibling->index() == destination) {
-                        switch (IcmpInbox::post(*sibling, error)) {
-                            case IcmpInbox::Result::Accepted:
-                                ++counts_.forwarded;
-                                break;
-                            case IcmpInbox::Result::Full:
-                                ++counts_.full;
-                                break;
-                            case IcmpInbox::Result::Closed:
-                                ++counts_.closed;
-                                break;
-                        }
-                        return;
-                    }
+                switch (IcmpInbox::post(sibling, error)) {
+                    case IcmpInbox::Result::Accepted:
+                        ++counts_.forwarded;
+                        break;
+                    case IcmpInbox::Result::Full:
+                        ++counts_.full;
+                        break;
+                    case IcmpInbox::Result::Closed:
+                        ++counts_.closed;
+                        break;
                 }
-                ++counts_.missing;
             }
 
-            [[nodiscard]] const IcmpForwardCounts& counts() const noexcept {
-                return counts_;
-            }
-
-        private:
             std::array<core::TimePoint, 64> attempts_{};
             std::size_t next_ = 0;
             std::size_t used_ = 0;

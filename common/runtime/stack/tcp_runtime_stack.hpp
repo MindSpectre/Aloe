@@ -102,10 +102,11 @@ namespace aloe::runtime {
             ip_.process(burst, now);
             tcp_.process(ip_.received(wire::Ipv4Protocol::Tcp), now);
             for (const net::Ipv4Error& error : ip_.errors()) {
-                const std::uint16_t destination = tcp_.error_queue(error);
+                const auto destination = tcp_.error_queue(error);
                 if (destination == context_.index()) {
                     tcp_.apply_error(error, now);
-                } else {
+                } else if (destination || !tcp_.apply_error(error, now)) {
+                    // Without a prediction, look locally first. Only the receiving shard forwards.
                     icmp_forwarder_.forward(context_.siblings(), destination, error, now);
                 }
             }

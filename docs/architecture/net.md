@@ -55,7 +55,8 @@ here names the asynchronous model, logs, or reads a clock.
   the transport moves out to keep, the two addresses, the protocol, the header offsets, the L4 length from
   the IPv4 total length, and the device's L4 checksum verdict. `l4()` is the segment.
 - **`aloe::net::Ipv4Error`** carries the ICMP type, code and next-hop MTU, the reporter's address,
-  and the quoted destination, protocol and first eight transport bytes. The brick copies those values
+  and the quoted destination, protocol, IPv4 identification, total length and first eight transport bytes.
+  The brick copies those values
   and releases the packet. A loop can pass a copy to another queue.
 - **`aloe::net::Ipv4Config`** -- what every brick is built with, whichever its neighbours: the address and prefix,
   an optional gateway, the TTL and the burst capacity the lists are sized to; see [Configuration](#configuration).
@@ -145,7 +146,8 @@ tcp.process_errors(ip.errors(), now);
 
 With several queues, the outer addresses can steer an ICMP report to a different queue from the
 connection. For each TCP error, use `tcp.error_queue(error)` to find the owner and have that shard
-call `tcp.apply_error(error, now)`. The [runtime](runtime.md) handles forwarding for its loops.
+call `tcp.apply_error(error, now)`. An empty queue prediction means the owner is unknown. The
+[runtime](runtime.md) checks the local table first and forwards a miss to siblings within its budget.
 
 A transport sends by appending its segment to a packet from `allocate()`, with the checksum field zero,
 and asking the brick to fill it:

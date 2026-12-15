@@ -133,19 +133,20 @@ namespace aloe::tcp {
             }
         }
 
-        /// Which queue owns the flow quoted by a validated IPv4 error.
-        [[nodiscard]] std::uint16_t error_queue(const net::Ipv4Error& error) const noexcept {
+        /// The queue of the quoted flow, or no prediction when RSS readback is incomplete.
+        [[nodiscard]] std::optional<std::uint16_t> error_queue(const net::Ipv4Error& error) const noexcept {
             return errors_.queue(error);
         }
-        /// Apply one report on the owning shard after its local receive pass.
-        void apply_error(const net::Ipv4Error& error, const core::TimePoint now) noexcept {
+        /// Apply one report after local receive. Returns whether this shard owns the quoted TCP flow.
+        bool apply_error(const net::Ipv4Error& error, const core::TimePoint now) noexcept {
             context_.now = now;
-            errors_.apply(error);
+            return errors_.apply(error);
         }
         /// A single-queue loop can hand the complete error list to TCP.
         void process_errors(const std::span<const net::Ipv4Error> errors, const core::TimePoint now) noexcept {
             for (const auto& error : errors) {
-                if (error_queue(error) == context_.ip.queue().index()) {
+                const auto owner = error_queue(error);
+                if (!owner || *owner == context_.ip.queue().index()) {
                     apply_error(error, now);
                 } else {
                     ++context_.counters.icmp_wrong_queue;

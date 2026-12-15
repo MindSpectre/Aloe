@@ -119,8 +119,9 @@ the column, for anything outside it:
 - **ICMP lines.** The peer can inject an error quoting a TCP segment sent by the stack. For example,
   `+0 < icmp unreachable frag_needed mtu 1200 [1:1449(1448)]` reports a 1200-byte next-hop MTU. The
   bracketed range follows the TCP length rule above and defaults to `[0:0(0)]`. Its first number uses
-  the same base as an inbound `ack`. The runner builds the original IPv4 datagram from the stack to
-  the peer and quotes its header plus the first eight TCP bytes. The peer reports from its own address.
+  the same base as an inbound `ack`. The runner quotes the IPv4 header and first eight TCP bytes of the
+  latest observed transmission with that start and payload length. For an unsent range it builds a
+  synthetic quote. The peer reports from its own address.
   The type is `unreachable`, `time_exceeded`, `parameter_problem`, `source_quench` or `redirect`. Only
   `unreachable` takes an optional code word, defaulting to `net_unreachable`. Only `frag_needed` accepts
   `mtu N`. Outbound ICMP, `id`, raw and UDP quotes and numeric type or code names are parse errors.

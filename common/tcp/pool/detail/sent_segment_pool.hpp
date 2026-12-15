@@ -33,10 +33,12 @@ namespace aloe::tcp::detail {
         core::TimePoint sent{};     ///< The last transmission; the epoch while never transmitted.
         core::TimePoint first_sent{};
         wire::TcpSequence submitted_first{};  ///< Last successful submission, independent of later trims.
-        wire::TcpSequence copy_first{};       ///< The copy's first sequence number while a copy is out.
-        std::uint16_t copy_payload = 0;       ///< The copy's payload bytes: the part not acknowledged when it left.
-        std::uint8_t deferrals     = 0;       ///< Resends deferred since the last one that left.
-        core::TimePoint deferred_at{};        ///< The last deferral: a later resend at the same stamp is the same one.
+        std::uint16_t submitted_id     = 0;
+        std::uint16_t submitted_length = 0;
+        wire::TcpSequence copy_first{};  ///< The copy's first sequence number while a copy is out.
+        std::uint16_t copy_payload = 0;  ///< The copy's payload bytes: the part not acknowledged when it left.
+        std::uint8_t deferrals     = 0;  ///< Resends deferred since the last one that left.
+        core::TimePoint deferred_at{};   ///< The last deferral: a later resend at the same stamp is the same one.
         std::uint8_t transmits          = 0;
         bool framed                     = false;  ///< The packet holds the frame headers in front of the payload.
         std::uint64_t delivered_at_send = 0;

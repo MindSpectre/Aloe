@@ -171,8 +171,11 @@ TEST_P(TcpIcmpRefusing, ARefusedTrimDoesNotPublishANewStart) {
     EXPECT_EQ(tcp_->counters().icmp_not_outstanding, 1U);
     allow();
     advance(1ms);
-    ASSERT_EQ(collect().size(), 1U);
+    const auto retry = collect();
+    ASSERT_EQ(retry.size(), 1U);
     receive(error);
+    EXPECT_EQ(c->state(), State::Established) << "the original quote still names the wrong datagram";
+    receive(icmp_error_frame(unreachable, retry[0]));
     EXPECT_EQ(c->state(), State::Closed);
 }
 
@@ -192,4 +195,49 @@ TEST_P(TcpIcmpHeld, ASubmittedTrimmedCopyCountsAfterItsLoanReturns) {
     EXPECT_EQ(c->state(), State::Closed);
     std::ignore = collect();
     return_loans();
+}
+
+TEST_P(TcpIcmp, ADelayedQuoteOfAPureAckCannotEndTheNextSend) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    receive(peer_.data(pattern(10)));
+    const auto ack = collect();
+    ASSERT_EQ(ack.size(), 1U);
+    ASSERT_TRUE(aloe::testing::is_flags(ack[0], {TcpFlag::Ack}));
+    ASSERT_TRUE(aloe::frames::tcp_payload(ack[0]).empty());
+    const auto report = icmp_error_frame(unreachable, ack[0]);
+
+    ASSERT_EQ(c->send(pattern(100)), 100U);
+    const auto sent = collect();
+    ASSERT_EQ(sent.size(), 1U);
+    ASSERT_EQ(sent[0].tcp->sequence, ack[0].tcp->sequence);
+    ASSERT_NE(sent[0].ipv4->total_length, ack[0].ipv4->total_length);
+    receive(report);
+    ASSERT_EQ(ip_.errors().size(), 1U);
+    auto reused_id           = ip_.errors().front();
+    reused_id.identification = sent[0].ipv4->identification;
+    tcp_->apply_error(reused_id, now_);
+    EXPECT_EQ(tcp_->counters().icmp_not_outstanding, 2U) << "the length still differs if the IPv4 ID wraps";
+    EXPECT_EQ(tcp_->counters().icmp_ends, 0U);
+    EXPECT_EQ(c->state(), State::Established);
+    EXPECT_TRUE(collect().empty());
+}
+
+TEST_P(TcpIcmp, AnAckAndAFinCanHaveTheSameSequenceAndLength) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    receive(peer_.data(pattern(10)));
+    const auto ack = collect();
+    ASSERT_EQ(ack.size(), 1U);
+    c->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    ASSERT_EQ(ack[0].tcp->sequence, fin[0].tcp->sequence);
+    ASSERT_EQ(ack[0].ipv4->total_length, fin[0].ipv4->total_length);
+    ASSERT_NE(ack[0].ipv4->identification, fin[0].ipv4->identification);
+    receive(icmp_error_frame(unreachable, ack[0]));
+    EXPECT_EQ(c->state(), State::FinWait1);
+    receive(icmp_error_frame(unreachable, fin[0]));
+    EXPECT_EQ(c->state(), State::Closed);
+    EXPECT_EQ(tcp_->counters().icmp_not_outstanding, 1U);
 }

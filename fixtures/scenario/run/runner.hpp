@@ -1,6 +1,7 @@
 #pragma once
 
 #include <aloe/core>
+#include <aloe/frames>
 #include <aloe/net>
 #include <aloe/stream>
 #include <chrono>
@@ -14,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <harness.hpp>
@@ -199,6 +201,8 @@ namespace aloe::scenario {
         core::TimePoint now_{};
         core::TimePoint previous_{};  ///< The previous event's actual time.
         std::deque<Seen> queue_{};
+        // Only remember transmissions an ICMP line can quote, indexed by relative sequence and payload length.
+        std::map<std::pair<std::uint32_t, std::uint32_t>, std::optional<frames::ParsedFrame>> quotes_{};
         std::map<std::int64_t, Binding> descriptors_{};
         std::deque<typename HarnessT::Connection*>
             pending_accepts_{};  ///< Accepted, not yet taken by `accept`; oldest first.

@@ -154,6 +154,11 @@ namespace aloe::scenario {
           script_{script},
           config_{config},
           peer_{harness.config().peer_isn, harness.config().peer_port, harness.config().stack_port} {
+        for (const Event& event : script.events) {
+            if (const auto* line = std::get_if<IcmpLine>(&event.action)) {
+                quotes_.try_emplace(std::pair{line->first, line->length});
+            }
+        }
         if (script.tolerance) {
             config_.tolerance = *script.tolerance;
         }
@@ -221,22 +226,27 @@ namespace aloe::scenario {
             return reached;
         }
         const HarnessConfig& config = harness_.config();
-        const auto quoted           = frames::tcp_frame({.destination_mac  = config.peer_mac,
-                                                         .source_mac       = config.stack_mac,
-                                                         .source           = config.stack_address,
-                                                         .destination      = config.peer_address,
-                                                         .source_port      = peer_.stack_port(),
-                                                         .destination_port = peer_.peer_port(),
-                                                         .sequence         = peer_.acknowledgement(line.first)},
-                                                        frames::pattern(line.length));
-        const auto frame            = frames::icmp_error_frame({.destination_mac = config.stack_mac,
-                                                                .source_mac      = config.peer_mac,
-                                                                .source          = config.peer_address,
-                                                                .destination     = config.stack_address,
-                                                                .type            = line.type,
-                                                                .code            = line.code,
-                                                                .mtu             = line.mtu},
-                                                               quoted);
+        const frames::IcmpErrorSpec report{.destination_mac = config.stack_mac,
+                                           .source_mac      = config.peer_mac,
+                                           .source          = config.peer_address,
+                                           .destination     = config.stack_address,
+                                           .type            = line.type,
+                                           .code            = line.code,
+                                           .mtu             = line.mtu};
+        // Preserve the actual IPv4 identification, length and options. A script can also quote an
+        // unsent range to check that the stack ignores it.
+        const auto& sent = quotes_.at({line.first, line.length});
+        const auto frame =
+            sent ? frames::icmp_error_frame(report, *sent)
+                 : frames::icmp_error_frame(report,
+                                            frames::tcp_frame({.destination_mac  = config.peer_mac,
+                                                               .source_mac       = config.stack_mac,
+                                                               .source           = config.stack_address,
+                                                               .destination      = config.peer_address,
+                                                               .source_port      = peer_.stack_port(),
+                                                               .destination_port = peer_.peer_port(),
+                                                               .sequence         = peer_.acknowledgement(line.first)},
+                                                              frames::pattern(line.length)));
         harness_.inject(frame, now_);
         return settle(event);
     }
@@ -392,6 +402,9 @@ namespace aloe::scenario {
             auto segment = peer_.observe(item.frame);
             if (!segment) {
                 return fail(event, "unexpected non-TCP frame");
+            }
+            if (const auto quote = quotes_.find({segment->first, segment->length}); quote != quotes_.end()) {
+                quote->second = item.frame;
             }
             queue_.push_back({.segment      = std::move(*segment),
                               .stamp        = now_,

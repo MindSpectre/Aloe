@@ -11,7 +11,9 @@ namespace aloe::net {
         std::uint16_t mtu   = 0;
         wire::Ipv4Address reporter{};
         wire::Ipv4Address destination{};
-        wire::Ipv4Protocol protocol = wire::Ipv4Protocol::Tcp;
+        wire::Ipv4Protocol protocol  = wire::Ipv4Protocol::Tcp;
+        std::uint16_t identification = 0;  ///< IPv4 identification of the original datagram.
+        std::uint16_t total_length   = 0;  ///< Original datagram length, including its IP header.
         std::array<std::byte, 8> prefix{};
         friend constexpr bool operator==(const Ipv4Error&, const Ipv4Error&) noexcept = default;
     };

@@ -27,19 +27,21 @@ namespace aloe::tcp::detail {
               transmitter_{transmitter} {
         }
 
-        [[nodiscard]] std::uint16_t queue(const net::Ipv4Error& error) const noexcept {
+        [[nodiscard]] std::optional<std::uint16_t> queue(const net::Ipv4Error& error) const noexcept {
             const auto& input = context_.ip.queue();
-            if (error.protocol != wire::Ipv4Protocol::Tcp || input.queue_count() == 1 || !input.steering().enabled ||
-                input.steering().table.empty() || input.steering().key_length < 4 ||
-                (!input.steering().types.ipv4_tcp && !input.steering().types.ipv4)) {
+            if (error.protocol != wire::Ipv4Protocol::Tcp || input.queue_count() == 1) {
                 return input.index();
+            }
+            if (!input.steering().predictable(error.protocol)) {
+                return std::nullopt;
             }
             return device::queue_for(input.steering(), reply(error));
         }
 
-        void apply(const net::Ipv4Error& error) const noexcept {
+        /// True when this shard owns the flow, including a stale quote for it.
+        [[nodiscard]] bool apply(const net::Ipv4Error& error) const noexcept {
             if (error.protocol != wire::Ipv4Protocol::Tcp) {
-                return;
+                return false;
             }
             auto& counters = context_.counters;
             ++counters.icmp_errors;
@@ -51,19 +53,20 @@ namespace aloe::tcp::detail {
                 hash);
             if (!index) {
                 ++counters.icmp_no_connection;
-                return;
+                return false;
             }
             auto& block = context_.blocks[*index];
             if (block.state == State::TimeWait) {
                 ++counters.icmp_time_wait;
-                return;
+                return true;
             }
             const wire::TcpSequence sequence{wire::load_be32(std::span{error.prefix}.subspan(4))};
-            if (!transmitter_.submitted(block, sequence)) {
+            if (!transmitter_.submitted(block, sequence, error)) {
                 ++counters.icmp_not_outstanding;
-                return;
+                return true;
             }
             life_.unreachable(block, error);
+            return true;
         }
 
     private:

@@ -185,13 +185,15 @@ namespace aloe::net::detail {
                     ++counters_.dropped_icmp_error;
                     return;
                 }
-                errors_.push_back(Ipv4Error{.type        = icmp->type,
-                                            .code        = icmp->code,
-                                            .mtu         = error->mtu,
-                                            .reporter    = header.source,
-                                            .destination = error->original.destination,
-                                            .protocol    = error->original.protocol,
-                                            .prefix      = error->prefix});
+                errors_.push_back(Ipv4Error{.type           = icmp->type,
+                                            .code           = icmp->code,
+                                            .mtu            = error->mtu,
+                                            .reporter       = header.source,
+                                            .destination    = error->original.destination,
+                                            .protocol       = error->original.protocol,
+                                            .identification = error->original.identification,
+                                            .total_length   = error->original.total_length,
+                                            .prefix         = error->prefix});
                 ++counters_.icmp_errors;
                 return;
             }

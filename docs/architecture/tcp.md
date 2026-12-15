@@ -281,15 +281,19 @@ and can reject the SYN with an ICMP error. A matching report ends the connect wi
 
 Run `tcp.process_errors(ip.errors(), now)` after the local segment pass, before advancing timers. On several
 queues, route the validated values from `Ipv4::errors()` by `tcp.error_queue(error)` and call
-`tcp.apply_error(error, now)` on the owner. A single-queue loop skips errors for other queues. The
-[runtime](runtime.md) handles bounded best-effort forwarding. A UDP quote has no effect on TCP.
+`tcp.apply_error(error, now)` on the owner. When the RSS description cannot predict the owner,
+`error_queue` returns `std::nullopt`. Try the local table with `apply_error`. It returns true if the flow
+exists here, including when the quote is stale. On a miss, the [runtime](runtime.md) tries the sibling
+queues within its forwarding budget. A UDP quote has no effect on TCP.
 
 `tcp::detail::ErrorProcessor` reverses the quoted tuple to find the queue and the connection. It ignores
 TIME_WAIT. The quoted number must be a submitted segment start in the outstanding sequence interval
-`[SND.UNA, SND.NXT)`. ACKed bytes, SACK-reported entries, unsent control segments, interior bytes, pure
-ACKs and bare probes provide no match. A successful trimmed resend or copy records its new start. Changing
-the retained packet during an unsuccessful attempt leaves the previous evidence intact. Reports are
-correlated with sends. ICMP does not authenticate the reporter.
+`[SND.UNA, SND.NXT)`. The IPv4 identification and total length must match the last successful submission
+of that entry. A delayed quote of a pure ACK can share the next segment's sequence, and even a FIN's
+length. The identification distinguishes those datagrams until the 16-bit counter wraps. A successful
+resend or copy replaces the recorded values. A failed attempt leaves them intact. Reports for an earlier
+transmission or with a rewritten identification may therefore be ignored. ICMP does not authenticate
+the reporter. TCP also ignores ACKed bytes, SACK-reported entries, unsent controls and interior bytes.
 
 | Matching state | Result |
 |---|---|
@@ -1526,9 +1530,11 @@ with no `close()`, resets the connection, which is the truth: something was thro
 connection is raised or delivered again.
 
 **The table hashes on its own; placement chooses ports.** The flow table mixes a base hash into its own
-bucket hash. When the card hashes IPv4 TCP tuples the base hash is the card's RSS hash, so a received segment
-needs no software hash; otherwise it is a software hash of the key. A connection must live on the shard whose
-queue receives its segments. Inbound, the card has already chosen. Outbound, `connect` walks the ephemeral
+bucket hash. When the card hashes IPv4 TCP tuples and its steering is predictable the base hash is the
+card's RSS hash. Otherwise the table hashes the key in software. A connection must live on the shard whose
+queue receives its segments. Inbound, the card has already chosen. When RSS is on and the key, table or a
+hash type covering TCP is missing, `connect` returns `Unplaceable` on every queue, including queue 0.
+With predictable steering, `connect` walks the ephemeral
 range and takes the first free port whose replies the card's hash steers back to this queue. When the card
 hashes addresses only, or steering is off, the port cannot change the queue: `connect` succeeds on the queue
 the addresses select (queue 0 with steering off) and returns `Unplaceable` on every other, rather than open a

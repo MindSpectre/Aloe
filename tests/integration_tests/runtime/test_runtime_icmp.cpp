@@ -276,3 +276,63 @@ TEST_F(RuntimeIcmp, ConcurrentSourcesShareOneDestinationBoundAndShutdownDrainsEv
     EXPECT_TRUE(owner_.context().try_finish());
     EXPECT_EQ(Inbox::post(owner_.context(), {}), Inbox::Result::Closed);
 }
+
+TEST_F(RuntimeIcmp, APassiveOpenGetsItsReportWithIncompleteRssReadback) {
+    // The fabric still steers frames normally. Hide only the readback from the stacks.
+    for (const bool missing_key : {false, true}) {
+        SCOPED_TRACE(missing_key);
+        using Device       = aloe::testing::TcpTestDevice;
+        using WrappedStack = aloe::runtime::TcpStack<Device, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
+        using WrappedShard = aloe::runtime::Shard<Device, WrappedStack>;
+        Device device{port_};
+        device.steering_override = port_.steering();
+        if (missing_key) {
+            device.steering_override->key_length = 0;
+        } else {
+            device.steering_override->table.clear();
+        }
+        WrappedShard source{{}, device, 0, start, ip_, aloe::tcp::TcpConfig{}, table_};
+        WrappedShard owner{{}, device, 1, start, ip_, aloe::tcp::TcpConfig{}, table_};
+        source.context().set_siblings(std::array{&owner.context()});
+        owner.context().set_siblings(std::array{&source.context()});
+        ASSERT_TRUE(owner.stack().tcp().listen(7));
+
+        auto spec             = aloe::testing::peer_spec();
+        spec.destination_port = 7;
+        while (aloe::device::queue_for(port_.steering(),
+                                       {.source           = harness_ip,
+                                        .destination      = stack_ip,
+                                        .source_port      = spec.source_port,
+                                        .destination_port = 7,
+                                        .protocol         = aloe::wire::Ipv4Protocol::Tcp}) != 1) {
+            ASSERT_LT(spec.source_port, 40100U);
+            ++spec.source_port;
+        }
+        aloe::frames::TcpPeer remote{spec, aloe::wire::TcpSequence{1000}};
+        inject(remote.syn());
+        ASSERT_TRUE(owner.step(start + 1ms));
+        const auto syn_ack = receive();
+        ASSERT_FALSE(syn_ack.empty());
+        ASSERT_EQ(owner.stack().tcp().slots_in_use(), 1U);
+
+        inject(report(syn_ack, 0));
+        ASSERT_TRUE(source.step(start + 2ms));
+        std::ignore = owner.step(start + 3ms);
+        EXPECT_EQ(owner.stack().tcp().counters().icmp_ends, 1U);
+        EXPECT_EQ(owner.stack().tcp().slots_in_use(), 0U);
+        EXPECT_EQ(source.stack().icmp_forwards().forwarded, 1U);
+        EXPECT_EQ(owner.stack().icmp_forwards().forwarded, 0U);
+    }
+}
+
+TEST_F(RuntimeIcmp, AnUnknownOwnerSpendsOneForwardPerSibling) {
+    aloe::runtime::detail::IcmpForwarder forwarder;
+    const std::array targets{&source_.context(), &owner_.context()};
+    for (int report_index = 0; report_index < 33; ++report_index) {
+        forwarder.forward(targets, std::nullopt, {}, start);
+    }
+    EXPECT_EQ(forwarder.counts().forwarded, 64U);
+    EXPECT_EQ(forwarder.counts().limited, 2U);
+    EXPECT_EQ(forwarder.counts().full, 0U);
+    EXPECT_EQ(forwarder.counts().missing, 0U);
+}

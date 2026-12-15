@@ -26,7 +26,8 @@ leaves the packet with its caller. A lent packet stays read-only until the loan 
 The [brick echo example](../../examples/tcp_echo/tcp_echo.cpp) uses one stamp per tick. Receive a burst,
 pass it to IP, call TCP's `process` and `process_errors`, advance timers, drain `poll_event()`, then flush TCP
 and the queue. IP's lists expire at the next IP `process`. With several queues, use `error_queue` to route
-a copied report to its owner for `apply_error`. The runtime handles forwarding on a best-effort basis.
+a copied report to its owner for `apply_error`. An empty prediction calls for a local lookup, then
+bounded forwarding to siblings on a miss. The runtime handles this on a best-effort basis.
 
 - Setup can throw. Nonblocking `listen` and `connect` report immediate failures through `std::expected`.
   A successful `connect` gives ownership immediately. Wait for `Connected` before writing. Passive ownership
