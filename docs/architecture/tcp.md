@@ -850,8 +850,8 @@ order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 596
    `dropped_out_of_window` and answered at once with the edge restated. A FIN behind it is not taken.
 7. FIN.
 
-**The challenge ACK and the limiter.** A challenge is the connection's pure ACK with the edge restated: SND.NXT,
-RCV.NXT, the window, the timestamps and whatever SACK blocks it holds, counted in `challenge_acks_sent`. A real peer
+**The challenge ACK and the limiter.** A challenge is the connection's pure ACK with the edge restated. It carries
+the pure ACK sequence, RCV.NXT, the window, the timestamps and whatever SACK blocks it holds, counted in `challenge_acks_sent`. A real peer
 that restarted answers it with a RST at our acknowledgement number, RCV.NXT, which resets the connection at step 3; a
 forger off the path never sees it. Between two Aloe stacks, an abort whose RST leaves from an SND.NXT ahead of what the
 peer has, after a loss, is challenged the same way and resets the connection one round trip later. Each challenge goes
@@ -1532,9 +1532,13 @@ the slot immediately. Neither expiry counts as a successful close.
 
 **A queued control segment has a number before it goes.** `committed()` includes sequence space assigned to a
 SYN or FIN, and `unacknowledged()` measures from SND.UNA to that committed edge. SND.NXT advances on successful
-submission to the TX ring. The ACK ceiling, the bounds for ordinary SACK blocks, flight accounting, and the
-sequence on a pure ACK or RST use the submitted edge. A SYN waiting for ARP or a FIN waiting for the peer's
-window leaves that edge where it was.
+submission to the TX ring. The ACK ceiling, the bounds for ordinary SACK blocks, flight accounting and the
+sequence on a RST use the submitted edge. A SYN waiting for ARP or a FIN waiting for the peer's window
+leaves that edge where it was.
+
+A pure ACK uses SND.NXT unless the peer has retracted its window behind data already sent. In that case
+the ACK uses the peer's right edge, SND.UNA + SND.WND. At a zero window this is exactly the sequence the
+peer expects. The peer can acknowledge replies while its reader stalls. SND.NXT and the flight stay intact.
 
 **A released connection finishes its close.** A connection `release()` handed to the stack during its close is the same
 block in the same slot, `owned()` false again, and it goes on as a full connection: its FIN and whatever data is

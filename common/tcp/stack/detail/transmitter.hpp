@@ -526,9 +526,12 @@ namespace aloe::tcp::detail {
         }
 
         // The sends that keep nothing.
-        /// A pure ACK at `snd_nxt`, stating the edge `edge` names.
+        /// A peer can retract its window behind SND.NXT while data is in flight. Keep the pure ACK
+        /// at its right edge in that case, at SND.UNA for a closed window. No send state moves.
         [[nodiscard]] bool send_pure_ack(ControlBlock& block, const Edge edge = Edge::Offer) noexcept {
-            if (!send_bare_ack(block, block.send.nxt, edge, /*pure=*/true)) {
+            const Sequence sequence =
+                block.send.covers(block.send.nxt) ? block.send.nxt : block.send.una + block.send.wnd;
+            if (!send_bare_ack(block, sequence, edge, /*pure=*/true)) {
                 return false;
             }
             ++context_.counters.pure_acks_sent;

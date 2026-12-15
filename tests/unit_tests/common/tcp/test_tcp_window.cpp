@@ -2,6 +2,7 @@
 #include <aloe/frames>
 #include <aloe/tcp>
 #include <aloe/wire>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -724,4 +725,21 @@ TEST_P(TcpWindow, TheEdgeTestsHoldAcrossTheTopOfTheSequenceSpace) {
     TcpPeer empty{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 3), TcpSequence{0xfffff9ffU}};
     ASSERT_NO_FATAL_FAILURE(expect_an_empty_segment_at_the_edge_accepted(empty));
     EXPECT_EQ(empty.snd_nxt().value, 0xfffffa00U);
+}
+
+TEST_P(TcpWindow, PureAcksStayWithinThePeersRetractedWindowWithoutMovingTheSendEdge) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto first = c->committed();
+    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(collect().size(), 1U);
+    for (const auto window : std::array<std::uint16_t, 4>{0, 25, 100, 200}) {
+        peer_.set_window(window);
+        receive(peer_.data(aloe::frames::pattern(1)));
+        const auto ack = collect();
+        ASSERT_EQ(ack.size(), 1U);
+        EXPECT_EQ(ack[0].tcp->sequence, first + std::min<std::uint32_t>(window, 100U));
+        EXPECT_EQ(c->committed(), first + 100U);
+        EXPECT_EQ(c->unacknowledged(), 100U);
+    }
 }

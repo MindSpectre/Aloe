@@ -1284,3 +1284,40 @@ TEST_P(TcpTwoStacksFourSlots, AReceiverThatReleasesForRoomDoesNotStallTheSender)
     ASSERT_TRUE(echoed_at_.has_value());
     EXPECT_LT(*echoed_at_ - *dropped_at_, 100ms) << "by the short timer, not the RTO";
 }
+
+namespace {
+    class TcpStalledReader : public TcpTwoStacks {
+    protected:
+        TcpStalledReader()
+            : TcpTwoStacks({.receive_segments = 4, .user_timeout = 100ms}) {
+        }
+    };
+    INSTANTIATE_TEST_SUITE_P(Offloads,
+                             TcpStalledReader,
+                             ::testing::Values(aloe::fabric::EmulatedOffloads::None,
+                                               aloe::fabric::EmulatedOffloads::Checksums),
+                             aloe::testing::offloads_name);
+}  // namespace
+
+TEST_P(TcpStalledReader, AFullReceiveQueueStillAllowsAcknowledgementsOfReplies) {
+    Tcp::ConnectionType* c = nullptr;
+    Tcp::ConnectionType* s = establish(c);
+    ASSERT_NE(s, nullptr);
+    // The last two segments leave before the client sees the zero window.
+    for (int i = 0; i < 6; ++i) {
+        ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
+    }
+    exchange();
+    ASSERT_EQ(s->unread().size(), 4U);
+    ASSERT_EQ(s->send(aloe::frames::pattern(10)), 10U);
+    exchange();
+    ASSERT_EQ(c->unread().size(), 10U);
+    exchange();
+    EXPECT_EQ(s->unacknowledged(), 0U);
+    // Keep the application from reading through the server's user timeout.
+    for (int i = 0; i < 60; ++i) {
+        exchange();
+    }
+    EXPECT_EQ(s->state(), State::Established);
+    EXPECT_EQ(server_.tcp.counters().tail_probes, 0U);
+}
