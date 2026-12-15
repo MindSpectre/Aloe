@@ -692,65 +692,96 @@ TEST_P(TcpTimeWait, AnOwnedWaitBecomesClosedAndKeepsItsBytes) {
     EXPECT_EQ(opened->unread().size(), 3U) << "the new connection takes its peer's data";
 }
 
-TEST_P(TcpTimeWait, ARefusedOpenEndsTheWaitAllTheSame) {
-    configure_tcp({.connections = 1});
+TEST_P(TcpTimeWait, AFullTableLeavesTheOwnedWaitInPlace) {
+    configure_tcp({.connections = 1, .time_wait = 50ms});
     auto* c = wait(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_TRUE(poll().has_value()) << "PeerClosed and Closed";
+    ASSERT_TRUE(poll());
+    advance(30ms);
     TcpPeer fresh{aloe::testing::peer_spec(), peer_.snd_nxt() + 1U};
     receive(fresh.syn());
-    EXPECT_TRUE(collect().empty()) << "no SYN-ACK: the owner holds the one slot";
+    EXPECT_TRUE(collect().empty());
     EXPECT_EQ(counters().dropped_table_full, 1U);
-    EXPECT_EQ(counters().time_wait_reopened, 1U);
-    EXPECT_EQ(counters().dropped_time_wait, 0U);
-    EXPECT_EQ(aloe::testing::drops(counters()), counters().dropped_table_full);
-    EXPECT_EQ(c->state(), State::Closed) << "the wait is over all the same";
-    EXPECT_FALSE(poll().has_value()) << "no second event";
-    EXPECT_EQ(tcp_->table_size(), 0U);
-    EXPECT_EQ(tcp_->slots_in_use(), 1U) << "the owner's until release";
-    EXPECT_EQ(wheel_.pending(), 0U);
+    EXPECT_EQ(counters().time_wait_reopened, 0U);
+    EXPECT_EQ(c->state(), State::TimeWait);
+    EXPECT_FALSE(poll());
+    EXPECT_EQ(tcp_->table_size(), 1U);
+    EXPECT_EQ(wheel_.pending(), 1U);
+    advance(20ms);
+    EXPECT_EQ(c->state(), State::Closed) << "admission failure did not restart the wait";
 }
 
-TEST_P(TcpTimeWait, AnOpenRefusedForThePeersMssEndsTheWaitAllTheSame) {
-    // A SYN that ends the wait, above RCV.NXT, whose MSS, 40, is below `min_peer_mss`, 48: the open refuses it with RFC
-    // 793's reset, and the wait is over all the same, owned or released.
+TEST_P(TcpTimeWait, ARefusedMssPreservesTheWaitUntilAdmission) {
     std::uint16_t peer_port = aloe::testing::tcp_peer_port;
-    std::uint64_t refused   = 0;
     for (const bool released : {false, true}) {
-        SCOPED_TRACE(released ? "a released wait" : "an owned wait");
+        SCOPED_TRACE(released);
         TcpPeer peer{aloe::testing::peer_spec(++peer_port), TcpSequence{5000U}};
         auto* c = wait(peer);
         ASSERT_NE(c, nullptr);
-        ASSERT_TRUE(poll().has_value()) << "PeerClosed and Closed";
-        const std::uint32_t index = c->index();
+        ASSERT_TRUE(poll());
+        const auto index = c->index();
+        const auto floor = c->committed();
         if (released) {
             c->release();
         }
+        const auto reopened = counters().time_wait_reopened;
+        TcpPeer bad{aloe::testing::peer_spec(peer_port), peer.snd_nxt() + 1U};
+        bad.spec().mss = 40;
+        receive(bad.syn());
+        const auto refused = collect();
+        ASSERT_EQ(refused.size(), 1U);
+        EXPECT_EQ(refused[0].tcp->flags, (TcpFlags{TcpFlag::Rst, TcpFlag::Ack}));
+        EXPECT_EQ(refused[0].tcp->acknowledgement, bad.snd_nxt());
+        EXPECT_EQ(counters().time_wait_reopened, reopened);
+        ASSERT_TRUE(tcp_->in_use(index));
+        EXPECT_EQ(tcp_->connection(index).state(), State::TimeWait);
+        EXPECT_EQ(tcp_->released_in_time_wait(), released ? 1U : 0U);
         TcpPeer fresh{aloe::testing::peer_spec(peer_port), peer.snd_nxt() + 1U};
-        fresh.spec().mss = 40;
         receive(fresh.syn());
-        ++refused;
         const auto frames = collect();
-        ASSERT_EQ(frames.size(), 1U) << "the RST, and no SYN-ACK";
-        EXPECT_EQ(frames[0].tcp->flags, (TcpFlags{TcpFlag::Rst, TcpFlag::Ack}));
-        EXPECT_EQ(frames[0].tcp->acknowledgement, fresh.snd_nxt()) << "the SYN acknowledged";
-        EXPECT_EQ(counters().handshakes_refused_mss, refused);
-        EXPECT_EQ(counters().time_wait_reopened, refused);
-        EXPECT_EQ(counters().dropped_time_wait, 0U);
-        EXPECT_FALSE(poll().has_value()) << "no second event";
-        EXPECT_EQ(tcp_->table_size(), 0U);
-        if (released) {
-            EXPECT_FALSE(tcp_->in_use(index)) << "the released wait's slot is free";
-            EXPECT_EQ(tcp_->released_in_time_wait(), 0U);
-        } else {
-            EXPECT_EQ(c->state(), State::Closed) << "the wait is over all the same";
-            EXPECT_TRUE(c->owned());
+        ASSERT_EQ(frames.size(), 1U);
+        expect_reopening_syn_ack(frames[0], floor, fresh.snd_nxt());
+        EXPECT_EQ(counters().time_wait_reopened, reopened + 1);
+        fresh.see(frames[0]);
+        receive(fresh.ack());
+        const auto event = poll();
+        ASSERT_TRUE(event && event->events.accepted());
+        event->connection->release();
+        std::ignore = collect();
+        if (!released) {
             c->release();
-            EXPECT_TRUE(collect().empty()) << "no RST: the old connection was Closed";
         }
-        EXPECT_EQ(tcp_->slots_in_use(), 0U);
-        EXPECT_EQ(wheel_.pending(), 0U);
     }
+    EXPECT_EQ(counters().handshakes_refused_mss, 2U);
+}
+
+TEST_P(TcpTimeWait, NoSendNodeKeepsTheReleasedWaitAndItsSequenceFloor) {
+    configure_tcp({.connections = 2, .send_pool = 3});
+    auto* c = wait(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto floor = c->committed();
+    c->release();
+    TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+    auto* busy = open_passive(other);
+    ASSERT_NE(busy, nullptr);
+    ASSERT_EQ(busy->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(busy->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(collect().size(), 2U);
+    ASSERT_EQ(tcp_->send_nodes_available(), 0U);
+    TcpPeer fresh{aloe::testing::peer_spec(), peer_.snd_nxt() + 1U};
+    const auto syn = fresh.syn();
+    receive(syn);
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(counters().dropped_no_node, 1U);
+    EXPECT_EQ(counters().time_wait_reopened, 0U);
+    EXPECT_EQ(tcp_->released_in_time_wait(), 1U);
+    busy->release();
+    std::ignore = collect();
+    receive(syn);
+    const auto reply = collect();
+    ASSERT_EQ(reply.size(), 1U);
+    expect_reopening_syn_ack(reply[0], floor, fresh.snd_nxt());
+    EXPECT_EQ(counters().time_wait_reopened, 1U);
 }
 
 // The end of the wait.

@@ -1574,11 +1574,11 @@ Linux's `tcp_timewait_state_process` takes it:
 1. A segment that passed PAWS, exactly at RCV.NXT, empty or a RST: a RST ends the wait, counted in `time_wait_reset`;
    anything else restarts the wait, moves TS.Recent and draws no answer.
 2. A SYN with neither RST nor ACK that passed PAWS, whose sequence number is above RCV.NXT or, on a connection that uses
-   timestamps, whose value is strictly newer than TS.Recent, to a port with a listener (RFC 6191): the wait ends,
-   counted in `time_wait_reopened`, and the SYN is taken as any SYN to that listener is, except that the new
-   connection's initial sequence number is the old SND.NXT + 65535 + 2, or one when that is zero, above every number
-   the old connection used. Should the open then refuse the SYN, for want of a route, a node or a slot, or for the
-   peer's MSS, the wait is over all the same.
+   timestamps, whose value is strictly newer than TS.Recent, may reopen the tuple at a listener (RFC 6191).
+   The route, peer MSS, send node and slot must all pass admission first. A released wait can supply its own
+   slot. An owned wait needs a separate slot for the new connection. Refusal leaves the old flow and deadline
+   intact. On admission `time_wait_reopened` counts one and the new initial sequence number is the old SND.NXT
+   plus 65537, or one if that sum wraps to zero.
 3. Any other RST is dropped in silence.
 4. Everything else, a FIN that comes again, data, an ACK out of place, a SYN that is not newer or found no listener,
    restarts the wait when it carries an ACK or failed PAWS, and is answered with `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>`,
