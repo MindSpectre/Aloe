@@ -1504,6 +1504,8 @@ and with every port of the range in use or waiting `connect` answers `NoPort`.
 **The terminal ACK goes before `Closed`.** If the last ACK of a close cannot reach the TX ring, the connection
 keeps its state and `flush` retries the ACK. TX can also accept an ACK prompted by a duplicate FIN. On success
 `connections_closed` counts the close. An owned connection raises `Closed` once. It has no final ACK deadline.
+The first FIN closes the receive stream even while the connection stays in `FinWait2`. A second FIN cannot
+advance RCV.NXT or raise `PeerClosed` again. A retransmission of the original FIN still draws an ACK.
 
 **After release the final ACK has a deadline.** The life-cycle timer starts a one-shot grace period of
 `tx_timeout` (1 s by default) once the connection is released, the peer's FIN is in, our FIN is acknowledged

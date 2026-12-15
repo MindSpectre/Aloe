@@ -733,3 +733,32 @@ TEST_P(TcpCloseRefusing, DataAfterThePeersFinIsDroppedWhileTheTerminalAckWaits) 
     EXPECT_FALSE(poll().has_value()) << "no Readable";
     EXPECT_EQ(c->state(), State::FinWait2) << "still waiting for the terminal ACK to leave";
 }
+
+TEST_P(TcpCloseRefusing, ASecondFinCannotAdvanceTheClosedStreamWhileTheFinalAckWaits) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->close();
+    const auto fin = collect();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer_.ack(fin[0]));
+    std::ignore = poll();
+    refuse();
+    const auto original = peer_.fin();
+    receive(original);
+    const auto first = poll();
+    ASSERT_TRUE(first && first->events.peer_closed());
+    ASSERT_EQ(c->state(), State::FinWait2);
+    const auto end = peer_.snd_nxt();
+    receive(peer_.fin());
+    EXPECT_FALSE(poll());
+    EXPECT_EQ(tcp_->counters().dropped_unexpected, 1U);
+    allow();
+    receive(original);
+    const auto answer = collect();
+    ASSERT_EQ(answer.size(), 1U);
+    EXPECT_EQ(answer[0].tcp->acknowledgement, end);
+    EXPECT_EQ(c->state(), State::TimeWait);
+    const auto closed = poll();
+    ASSERT_TRUE(closed && closed->events.closed());
+    EXPECT_FALSE(closed->events.peer_closed());
+}
