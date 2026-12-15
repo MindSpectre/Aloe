@@ -3,6 +3,7 @@
 #include <aloe/ethdev>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <tuple>
@@ -126,4 +127,31 @@ TEST(EthdevNull, FastFreeStaysOff) {
     ASSERT_EQ(rte_eth_dev_conf_get(port.port_id(), &conf), 0);
     EXPECT_EQ(conf.txmode.offloads & RTE_ETH_TX_OFFLOAD_MBUF_FAST_FREE, 0U)
         << "fast-free assumes one reference per transmitted mbuf; a lent packet has two";
+}
+
+TEST(EthdevOffloads, NeitherVirtioDriverNegotiatesGuestChecksums) {
+    constexpr std::uint64_t tcp = RTE_ETH_RX_OFFLOAD_TCP_CKSUM;
+    constexpr std::uint64_t udp = RTE_ETH_RX_OFFLOAD_UDP_CKSUM;
+    for (const auto* driver : {"net_virtio", "net_virtio_user"}) {
+        for (const auto offered : {tcp, udp, tcp | udp}) {
+            rte_eth_dev_info info{};
+            info.driver_name     = driver;
+            info.rx_offload_capa = RTE_ETH_RX_OFFLOAD_IPV4_CKSUM | offered;
+            info.tx_offload_capa = RTE_ETH_TX_OFFLOAD_TCP_CKSUM | RTE_ETH_TX_OFFLOAD_UDP_CKSUM;
+            EXPECT_EQ(aloe::ethdev::detail::receive_offloads_of(info), RTE_ETH_RX_OFFLOAD_IPV4_CKSUM)
+                << driver << " offered " << offered;
+            const auto capabilities = aloe::ethdev::detail::capabilities_of(info);
+            EXPECT_FALSE(capabilities.rx_l4_checksum);
+            EXPECT_TRUE(capabilities.rx_ipv4_checksum);
+            EXPECT_TRUE(capabilities.tx_l4_checksum);
+        }
+    }
+}
+
+TEST(EthdevOffloads, OtherDriversKeepTheirReceiveChecksums) {
+    rte_eth_dev_info info{};
+    info.driver_name     = "net_ice";
+    info.rx_offload_capa = RTE_ETH_RX_OFFLOAD_TCP_CKSUM | RTE_ETH_RX_OFFLOAD_UDP_CKSUM;
+    EXPECT_EQ(aloe::ethdev::detail::receive_offloads_of(info), info.rx_offload_capa);
+    EXPECT_TRUE(aloe::ethdev::detail::capabilities_of(info).rx_l4_checksum);
 }
