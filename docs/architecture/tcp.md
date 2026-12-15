@@ -367,7 +367,7 @@ the cause even when the connection ends without an application event.
 |             | `data_segments_sent`              | Committed data segments queued.                                                                                                                                                                                 |
 |             | `pure_acks_sent`                  | ACKs without data, from `flush`, the immediate-ACK exceptions, the challenges and the delay timer; probes are counted apart.                                                                                    |
 |             | `control_segments_sent`           | SYN, SYN-ACK and FIN transmissions: first sends, resends and copies alike.                                                                                                                                      |
-|             | `resets_sent`                     | RSTs: from `abort`, `release` and keepalive's end, and the replies to a segment with no connection, to a bad ACK or a new SYN in `SynReceived`, to an MSS below the floor and to data on a released connection. |
+|             | `resets_sent`                     | RSTs sent on abort, release, keepalive failure or a rejected segment, including an unacceptable non-RST ACK in either handshake state.                                                                          |
 |             | `challenge_acks_sent`             | Challenge ACKs the limiter let go (RFC 5961): sent at once, or left for the flush when the device refused them. Each is also one of `pure_acks_sent` once it leaves.                                            |
 |             | `acks_rate_limited`               | Answers the limiter held back: challenge ACKs, ACKs for a refused segment that occupies no sequence space or carries a SYN, and the SYN-ACK again for the peer's SYN again in `SynReceived`.                    |
 |             | `window_updates`                  | Segments that extended the advertised right edge; a restating ACK too, when rounding its field up moved it.                                                                                                     |
@@ -1201,6 +1201,10 @@ its share for about fifteen minutes, the
 `data_retries` backoff, while the shard's other connections can send no data and open none. A program that talks
 to peers it does not trust sets `user_timeout`, which bounds that hold to the timeout, or sizes `send_pool` for the
 connections it expects to stall.
+
+**An unacceptable ACK during an active open.** In `SynSent`, an ACK that does not acknowledge the submitted
+SYN draws a reset at the incoming ACK number unless it already carries RST (RFC 9293 §3.10.7.3). Either way
+the attempt stays pending with its original timer.
 
 **The handshake's options.** Window scaling (RFC 7323) and SACK-permitted (RFC 2018) are negotiated as the timestamps
 are: with `window_scaling` and `sack` on, the defaults, every SYN offers both, a SYN-ACK answers each option the peer's

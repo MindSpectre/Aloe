@@ -297,7 +297,11 @@ namespace aloe::tcp::detail {
         void receive_syn_sent(ControlBlock& block, Datagram& datagram, Segment segment) noexcept {
             const wire::TcpHeader& header = segment.header;
             if (header.flags.has(wire::TcpFlag::Ack) && !block.send.acknowledges_syn(header.acknowledgement)) {
-                ++context_.counters.dropped_unexpected;  // not an answer to our SYN
+                // RFC 9293 section 3.10.7.3. Leave the active open pending, even if the reset cannot leave.
+                if (!header.flags.has(wire::TcpFlag::Rst)) {
+                    transmitter_.reply_reset(datagram.source, header, segment.length());
+                }
+                ++context_.counters.dropped_unexpected;
                 return;
             }
             if (header.flags.has(wire::TcpFlag::Rst)) {
