@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
+#include <tuple>
 
 #include <gtest/gtest.h>
 #include <tcp_fixture.hpp>
@@ -21,7 +23,7 @@ namespace {
     class TcpSendPoolExhausted : public aloe::testing::TcpFixture {
     protected:
         TcpSendPoolExhausted() {
-            configure_tcp({.send_pool = 3});
+            configure_tcp({.connections = 2, .send_pool = 3});
         }
     };
 
@@ -462,4 +464,30 @@ TEST_P(TcpSendQueue, AnAbortReturnsTheNodeSetAsideForTheFin) {
     ASSERT_EQ(tcp_->send_nodes_available(), pool - 1);
     c->abort();
     EXPECT_EQ(tcp_->send_nodes_available(), pool) << "no FIN will come: the reservation is returned";
+}
+
+TEST_P(TcpSendQueue, IdleFinReservationsLeaveRoomForPayload) {
+    EXPECT_THROW(configure_tcp({.connections = 2, .send_pool = 2}), std::invalid_argument);
+    EXPECT_THROW(configure_tcp({.connections = 2, .send_pool = 1}), std::invalid_argument);
+    configure_tcp({.connections = 2, .send_pool = 3});
+    auto* first = open_passive(peer_);
+    ASSERT_NE(first, nullptr);
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), aloe::wire::TcpSequence{2000}};
+    auto* second = open_passive(other);
+    ASSERT_NE(second, nullptr);
+    ASSERT_EQ(tcp_->send_nodes_available(), 1U);
+    ASSERT_EQ(first->send(aloe::frames::pattern(1)), 1U);
+    const auto sent = collect();
+    ASSERT_EQ(sent.size(), 1U);
+    receive(peer_.ack(sent[0]));
+    EXPECT_EQ(second->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(collect().size(), 1U);
+    ASSERT_EQ(tcp_->send_nodes_available(), 0U);
+    first->close();
+    second->close();
+    const auto fins = collect();
+    ASSERT_EQ(fins.size(), 2U);
+    for (const auto& frame : fins) {
+        ASSERT_TRUE(frame.tcp && frame.tcp->flags.has(aloe::wire::TcpFlag::Fin));
+    }
 }

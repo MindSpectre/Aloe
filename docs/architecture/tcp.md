@@ -463,7 +463,7 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 | `receive_pool`                      | 2048         | Shared nodes for in-order overflow and packets held above gaps.                                                                                                      | zero, or `receive_pool + connections * receive_reserved` above 2^32 - 2                                               |
 | `receive_reserved`                  | 1            | Nodes per connection slot for in-order data, used first. Zero shares all receive nodes.                                                                              | above `receive_segments`                                                                                              |
 | `send_segments`                     | 32           | Data segments one connection may keep in its retransmission queue: the send cap. The FIN's entry, set aside at Established, is beyond it.                            | zero                                                                                                                  |
-| `send_pool`                         | 2048         | Retransmission-queue nodes shared by every connection of the shard; each synchronized connection has one set aside for its FIN.                                      | zero                                                                                                                  |
+| `send_pool`                         | 2048         | Retransmission-queue nodes shared by every connection of the shard; each synchronized connection has one set aside for its FIN.                                      | at most `connections`                                                                                                 |
 | `ephemeral_first`, `ephemeral_last` | 32768, 60999 | `connect`'s local ports, inclusive.                                                                                                                                  | empty, or containing port 0                                                                                           |
 | `rto_initial`                       | 1 s          | The RTO before the first round-trip sample, Linux's `TCP_TIMEOUT_INIT`; the SYN and SYN-ACK back off from it.                                                        | not positive, outside `rto_min..rto_max`, or too large to double `retries` times within a quarter of `core::Duration` |
 | `rto_min`                           | 200 ms       | The floor of the RTO's deviation term, so the RTO is at least `srtt + rto_min`; Linux's `TCP_RTO_MIN`.                                                               | not positive, or below the wheel's resolution                                                                         |
@@ -1189,6 +1189,10 @@ that raises every event. The dispatch by state tests two states before the synch
 `TimeWait`, and none for `Closed`, since a `Closed` connection is not in the flow table; no wheel timer is armed or
 cancelled for keepalive but at `Established` and at its own expiry. A send adds nothing: the `Transmitter` reads `owned`
 only on its timer paths. The benchmark's rerun for these is owed, as its page says.
+
+**FIN reservations leave room for data.** Each connection holds at most one SYN, SYN-ACK or FIN node or a
+reservation for its eventual FIN. The stack requires `send_pool > connections` so even with all slots occupied
+and idle, at least one node remains available for payload. Outstanding data can still fill that headroom.
 
 **A silent peer holds what the caps allow.** A peer that never acknowledges keeps a connection's entries, and
 their packets, until `data_retries` or the user timeout ends the connection. `send_segments` bounds what one
