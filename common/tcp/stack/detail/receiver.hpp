@@ -916,7 +916,7 @@ namespace aloe::tcp::detail {
                 block.reassembly.remember_fin(data_end);
                 block.sack.held(data_end, data_end + 1);
             }
-            if (block.ack_policy.on_out_of_order(block.receive.next(), block.sack.in_use()) == AckPolicy::Ack::Now) {
+            if (block.ack_policy.on_out_of_order(block.sack.in_use()) == AckPolicy::Ack::Now) {
                 ack_now(block, Edge::Restate);
             } else {
                 transmitter_.queue_ack(block);  // an ordinary ACK, with the blocks as they stand at the flush

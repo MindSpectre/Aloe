@@ -1437,7 +1437,8 @@ connection is closing on. A refused immediate ACK stays queued for the next `flu
 
 On a connection that uses SACK, three duplicates start the peer's fast retransmit and the blocks carry everything
 else, so from the fourth segment above a gap on, until RCV.NXT moves, the answer is owed to the `flush` of the same
-tick: one pure ACK per connection, with the blocks as they then stand. A burst of thirty segments behind one loss
+tick: one pure ACK per connection, with the blocks as they then stand. In-order progress resets the quota,
+including progress through a joined run. This also covers a full sequence wrap between gaps. A burst of thirty segments behind one loss
 costs four ACKs, not thirty, and the peer still learns everything within the tick. Linux sends three and batches
 the rest on a timer of at most a millisecond (`__tcp_ack_snd_check`); the `flush` is the boundary a polling stack
 already has. An answer that also acknowledges in-order data not yet acknowledged goes at once and is not one of
