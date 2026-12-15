@@ -42,6 +42,7 @@ TEST(EthdevRss, TheKeyAloneDoesNotEstablishARoundRobinTable) {
     std::array<std::uint8_t, addresses.rss_key_size> key{};
     key[0] = 0x42;
     rte_eth_rss_conf hash{};
+    hash.algorithm                = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
     hash.rss_key                  = key.data();
     hash.rss_key_len              = addresses.rss_key_size;
     hash.rss_hf                   = RTE_ETH_RSS_IPV4;
@@ -67,6 +68,7 @@ TEST(EthdevRss, AShortKeyOrADifferentHashAlgorithmCannotPredictToeplitzSteering)
     hash.rss_key = key.data();
     hash.rss_hf  = RTE_ETH_RSS_IPV4;
     std::array<rte_eth_rss_reta_entry64, 1> groups{};
+    hash.algorithm   = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
     hash.rss_key_len = 8;
     EXPECT_FALSE(describe_rss(addresses, 2, &hash, groups).predictable(Ipv4Protocol::Tcp));
     hash.rss_key_len = addresses.rss_key_size;
@@ -74,4 +76,34 @@ TEST(EthdevRss, AShortKeyOrADifferentHashAlgorithmCannotPredictToeplitzSteering)
     EXPECT_FALSE(describe_rss(addresses, 2, &hash, groups).predictable(Ipv4Protocol::Tcp));
     hash.algorithm = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
     EXPECT_TRUE(describe_rss(addresses, 2, &hash, groups).predictable(Ipv4Protocol::Tcp));
+}
+
+TEST(EthdevRss, AKeyAndTableDoNotEstablishTheHashFunctionOrInputFields) {
+    auto configured               = addresses;
+    configured.rss_types.ipv4_tcp = true;
+    std::array<std::uint8_t, addresses.rss_key_size> key{};
+    key[0] = 0x42;
+    rte_eth_rss_conf hash{};
+    hash.rss_key     = key.data();
+    hash.rss_key_len = addresses.rss_key_size;
+    hash.rss_hf      = RTE_ETH_RSS_NONFRAG_IPV4_TCP;
+    std::array<rte_eth_rss_reta_entry64, 1> groups{};
+    groups[0].reta[1]      = 1;
+    groups[0].reta[3]      = 1;
+    const auto predictable = [&] { return describe_rss(configured, 2, &hash, groups).predictable(Ipv4Protocol::Tcp); };
+
+    hash.algorithm = RTE_ETH_HASH_FUNCTION_DEFAULT;
+    EXPECT_FALSE(predictable()) << "the driver has not specified which algorithm it uses";
+    hash.algorithm = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
+    ASSERT_TRUE(predictable());
+    for (const auto field : {RTE_ETH_RSS_L3_SRC_ONLY,
+                             RTE_ETH_RSS_L3_DST_ONLY,
+                             RTE_ETH_RSS_L4_SRC_ONLY,
+                             RTE_ETH_RSS_L4_DST_ONLY,
+                             RTE_ETH_RSS_L4_CHKSUM}) {
+        hash.rss_hf = RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_NONFRAG_IPV4_TCP | field;
+        EXPECT_FALSE(predictable()) << "the driver hashes different fields: " << field;
+    }
+    hash.rss_hf = RTE_ETH_RSS_NONFRAG_IPV4_TCP | RTE_ETH_RSS_L4_SRC_ONLY | RTE_ETH_RSS_L4_DST_ONLY;
+    EXPECT_TRUE(predictable()) << "both selectors together include both ports";
 }

@@ -67,6 +67,11 @@ namespace aloe::ethdev {
                    (types.ipv4_udp ? RTE_ETH_RSS_NONFRAG_IPV4_UDP : 0);
         }
 
+        [[nodiscard]] rte_eth_hash_function rss_algorithm(const rte_eth_dev_info& info) noexcept {
+            return (info.rss_algo_capa & RTE_ETH_HASH_ALGO_CAPA_MASK(TOEPLITZ)) != 0 ? RTE_ETH_HASH_FUNCTION_TOEPLITZ
+                                                                                     : RTE_ETH_HASH_FUNCTION_DEFAULT;
+        }
+
         /// The transmit offloads Aloe may use on this driver. The tap driver completes a requested checksum by copying
         /// the headers into a new segment and trimming them off the original mbuf, which moves a lender's offsets;
         /// the loan promises they stay, so no transmit checksum offload is requested from it.
@@ -173,6 +178,7 @@ namespace aloe::ethdev {
         conf.rxmode.offloads = info.rx_offload_capa & rx_checksum_offloads;
         conf.txmode.offloads = transmit_offloads_of(info) & tx_checksum_offloads;
         if (rss) {
+            conf.rx_adv_conf.rss_conf.algorithm   = rss_algorithm(info);
             conf.rx_adv_conf.rss_conf.rss_key     = key.data();
             conf.rx_adv_conf.rss_conf.rss_key_len = capabilities_.rss_key_size;
             conf.rx_adv_conf.rss_conf.rss_hf      = hash_functions_of(capabilities_.rss_types);
@@ -207,10 +213,15 @@ namespace aloe::ethdev {
         rss.enabled = true;
         rss.types   = configured.rss_types;
         if (hash != nullptr) {
-            rss.types = types_of(hash->rss_hf & wanted_rss_types);
-            const bool toeplitz =
-                hash->algorithm == RTE_ETH_HASH_FUNCTION_DEFAULT || hash->algorithm == RTE_ETH_HASH_FUNCTION_TOEPLITZ;
-            if (toeplitz && hash->rss_key != nullptr && hash->rss_key_len >= smallest_usable_key &&
+            rss.types                                  = types_of(hash->rss_hf & wanted_rss_types);
+            // DEFAULT leaves the algorithm to the driver. Only expose a usable key for the exact
+            // Toeplitz inputs flow_hash implements. Paired SRC_ONLY and DST_ONLY selectors cancel.
+            constexpr std::uint64_t unsupported_fields = RTE_ETH_RSS_L3_SRC_ONLY | RTE_ETH_RSS_L3_DST_ONLY |
+                                                         RTE_ETH_RSS_L4_SRC_ONLY | RTE_ETH_RSS_L4_DST_ONLY |
+                                                         RTE_ETH_RSS_L4_CHKSUM | RTE_ETH_RSS_IPV4_CHKSUM;
+            const bool predictable = hash->algorithm == RTE_ETH_HASH_FUNCTION_TOEPLITZ &&
+                                     (rte_eth_rss_hf_refine(hash->rss_hf) & unsupported_fields) == 0;
+            if (predictable && hash->rss_key != nullptr && hash->rss_key_len >= smallest_usable_key &&
                 hash->rss_key_len <= configured.rss_key_size && hash->rss_key_len <= rss.key.size()) {
                 rss.key_length = hash->rss_key_len;
                 for (std::size_t index = 0; index < rss.key_length; ++index) {
@@ -236,6 +247,7 @@ namespace aloe::ethdev {
         // Some drivers take the key only through this call, not through configure.
         auto key = key_bytes();
         rte_eth_rss_conf wanted{};
+        wanted.algorithm   = rss_algorithm(info);
         wanted.rss_key     = key.data();
         wanted.rss_key_len = capabilities_.rss_key_size;
         wanted.rss_hf      = hash_functions_of(capabilities_.rss_types);
