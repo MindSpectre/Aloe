@@ -33,8 +33,8 @@ namespace aloe::net::detail {
      * the table holds and creates none (`ArpCache::update`), except a request for our address from a host on our
      * subnet, which creates a provisional entry (`ArpCache::admit`) that the brick's own lookups may displace; a lookup
      * and the program's seed create one too, and a request for our address is answered in every case. With
-     * `report_unsolicited_replies` a reply to us about an address the table does not hold is reported and not stored,
-     * for a sibling shard that asked; a resolution a sibling reported is applied as a frame's mapping is.
+     * `report_unsolicited_replies` the brick also reports replies to us and gratuitous requests for a sibling
+     * that holds the mapping, even if its own table has no entry. A forwarded resolution updates existing entries.
      */
     template <device::IsDevice Device>
     class LearnedArp {
@@ -192,7 +192,7 @@ namespace aloe::net::detail {
         }
 
         /// The mappings reported since `begin_burst`: those frames gave entries the table holds, and with
-        /// `report_unsolicited_replies` the replies to us about addresses it does not hold, which were not stored.
+        /// `report_unsolicited_replies` also replies to us and gratuitous requests about addresses it does not hold.
         [[nodiscard]] std::span<const ArpResolution> resolved() const noexcept {
             return resolved_;
         }
@@ -204,14 +204,19 @@ namespace aloe::net::detail {
                    !arp.sender_ip.is_limited_broadcast() && !arp.sender_mac.is_multicast();
         }
 
-        /**
-         * The frame's sender mapping, for the entry the table holds: filled, refreshed or changed. A frame creates no
-         * entry, and extends an entry's life only when it answers the brick's own request. A mapping the entry took is
-         * reported, the same MAC included and whether or not it answered this shard's request, so a sibling shard that
-         * asked hears the answer. An address the table does not hold stored nothing and is not reported.
-         */
+        /// A gratuitous request from a plausible sender announces its own address on this link.
+        [[nodiscard]] bool announcement(const wire::ArpPacket& arp) const noexcept {
+            const wire::Ipv4Subnet subnet{config_.address, config_.prefix};
+            return arp.operation == wire::ArpOperation::Request && arp.sender_ip == arp.target_ip &&
+                   arp.sender_mac != wire::MacAddress{} && subnet.contains(arp.sender_ip) &&
+                   is_unicast_host(arp.sender_ip, subnet);
+        }
+
+        /// Report a mapping the entry took, even the same MAC, so a sibling that asked hears the answer.
+        /// Queue zero may have no entry for a gateway whose announcement a sibling needs after failover.
         void update_sender(const wire::ArpPacket& arp, const core::TimePoint now) noexcept {
-            if (cache_.update(arp.sender_ip, arp.sender_mac, now) == ArpCache::Taught::Updated) {
+            if (cache_.update(arp.sender_ip, arp.sender_mac, now) == ArpCache::Taught::Updated ||
+                (report_unsolicited_replies_ && announcement(arp))) {
                 report(arp.sender_ip, arp.sender_mac);
             }
         }
