@@ -28,7 +28,7 @@ namespace aloe::tcp::detail {
      * round-trip sample and the retransmission timer; RACK's state, from the entries both newly report; what the ACK
      * says of a tail probe that is out; the undo of a reduction a needless resend caused; detection, by RACK on a
      * connection that uses SACK and by the duplicate count on one that does not; the recovery state, which begins, goes
-     * on or ends, with the window in recovery; the resends, as far as that window allows; the peer's window, the
+     * on or ends, with the window in recovery; the resends within both windows; the
      * zero-window probes and the FIN that waited for the window; and the send timer. It owns no state; it drives the
      * block's send side through the Transmitter, in place, and tells the Receiver what moved. It names neither the
      * Receiver nor the Lifecycle: an ACK ends a connection only through what the Receiver does with the outcome.
@@ -113,9 +113,8 @@ namespace aloe::tcp::detail {
          *    step.
          * 9. The recovery state (`update_recovery`): on an ACK that ended an episode, by covering `recover` or by an
          *    undo, a new one when something is marked lost; on any other, by the state the ACK found. Then the resend
-         *    pass, which sends what is marked lost as far as the window allows.
-         * 10. The peer's window: RFC 793 updates it only when SND.UNA <= SEG.ACK <= SND.NXT, a stale ACK carrying a
-         *    stale window; then the zero-window probes and the FIN that waited for the window.
+         *    pass, bounded by congestion credit and the peer's window as updated after duplicate classification.
+         * 10. The zero-window probes and the FIN that waited for the window.
          * 11. The send timer (`Transmitter::set_timer`), after an ACK that ran detection or moved SND.UNA: the
          *    reordering timer, the tail probe or the RTO. The cumulative part recorded the RTO's moment without arming,
          *    so an ACK that moved SND.UNA arms the wheel here, and before only for a resend of the head
@@ -168,6 +167,11 @@ namespace aloe::tcp::detail {
             if (block.probe_state.verdict_open()) {
                 on_probe_ack(block, ack, probe_report, repeated && sack.empty());
             }
+            // Classify a duplicate against the previous offer, then apply the accepted window before any resend.
+            const bool current = !ack.before(block.send.una);
+            if (current) {
+                block.send.update_window(header);
+            }
             const bool reneged = outcome.advanced && transmitter_.head_reported(block);
             Rack::Detected detected{};
             bool detecting = false;
@@ -192,8 +196,7 @@ namespace aloe::tcp::detail {
                     transmitter_.resend_lost(block);
                 }
             }
-            if (!ack.before(block.send.una)) {
-                block.send.update_window(header);
+            if (current) {
                 update_probing(block);  // a window that opened ends probing, and the comparison below sees it
                 send_unsent(block);     // and sends the FIN a close left waiting for it
             }
