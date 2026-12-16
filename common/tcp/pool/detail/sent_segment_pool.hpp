@@ -50,7 +50,15 @@ namespace aloe::tcp::detail {
         /// A resend some lost mark owed left, at any time: an episode resent it, and a marking since does not undo
         /// that. Linux's `TCPCB_EVER_RETRANS` but for a tail probe's resend, which is no episode's.
         bool mark_resent = false;
+        /// The first byte the last marked resend carried. A copy can omit an acknowledged prefix even if the
+        /// original packet later returns intact. The end stays at `first + length`.
+        wire::TcpSequence resend_first{};
         std::uint32_t next = no_node;
+
+        /// The range just transmitted, before either packet can be reconciled.
+        [[nodiscard]] wire::TcpSackBlock transmitted_range() const noexcept {
+            return {.first = copy.empty() ? first : copy_first, .end = first + length};
+        }
 
         /// The SYN or the FIN: a control segment.
         [[nodiscard]] bool control() const noexcept {

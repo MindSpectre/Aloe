@@ -38,6 +38,7 @@ add_library(${TCP}.Stack INTERFACE
         connection/detail/reassembly_queue.hpp
         connection/detail/receive_queue.hpp
         connection/detail/receive_window.hpp
+        connection/detail/resend_ranges.hpp
         connection/detail/retransmission_queue.hpp
         connection/detail/rtt_estimator.hpp
         connection/detail/sack_blocks.hpp

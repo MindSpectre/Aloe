@@ -72,13 +72,10 @@ namespace aloe::tcp::detail {
          *
          * 1. The SACK option's blocks, `sack`, eight bytes each and empty without one, read into the scoreboard
          *    (`read_blocks`), on an ACK below SND.UNA too; each entry they newly report advances RACK. A believed
-         *    duplicate report that is not the tail probe's and reports resent data (`reports_resend`) is one resend
-         *    fewer for the undo to wait for (`LossRecovery::on_duplicate_report`), whatever else this ACK does. The
-         *    probe's own report, while its verdict is open, settles that verdict and takes nothing off the undo's
-         *    count, which is an earlier episode's: a departure from Linux, whose `tcp_check_dsack` takes it off
-         *    `undo_retrans` as any other. A probe an episode forgot has no verdict open, and its report counts as any
-         *    other against that episode's count, which counted the probe if it was still in flight
-         *    (`LossRecovery::count_probe`).
+         *    duplicate report that matches a resend of the episode answers for that transmission once
+         *    (`LossRecovery::on_duplicate_report`). A probe's own report while its verdict is open settles that
+         *    verdict alone. A probe still in flight when an episode began has no verdict open and its range belongs
+         *    to the episode (`LossRecovery::count_probe`).
          * 2. An ACK of new data frees what it covers, advancing RACK by each entry no block had reported, and samples
          *    the round trip (`acknowledge_data`). A duplicate ACK, of something in flight, is judged against the
          *    window as it stands, before this segment updates it, the field scaled by the peer's shift, and counted.
@@ -143,8 +140,8 @@ namespace aloe::tcp::detail {
                                       block.send.scaled(header.window) == block.send.wnd;
             const bool duplicate    = repeated && transmitter_.in_flight(block);
             const bool probe_report = reports_probe(block, blocks);
-            if (blocks.duplicate && !probe_report && reports_resend(block, *blocks.duplicate)) {
-                block.recovery.on_duplicate_report(blocks.duplicate->end);
+            if (blocks.duplicate && !probe_report) {
+                block.recovery.on_duplicate_report(*blocks.duplicate);
             }
             Outcome outcome{};
             std::optional<AckInfo> info{};
@@ -334,18 +331,6 @@ namespace aloe::tcp::detail {
                 blocks.reordering  = blocks.reordering || reported.reordering;
             }
             return blocks;
-        }
-
-        /**
-         * A duplicate report is of resent data, the spec's condition for the undo's count, read before the cumulative
-         * part moves SND.UNA. Above SND.UNA the data is still queued: the report must name an entry that was resent
-         * (`RetransmissionQueue::names_resend`), as Linux's `tcp_sacktag_one` counts down only a buffer with
-         * `TCPCB_RETRANS`, so a report of an original the network duplicated counts nothing. At or below it the queue
-         * no longer holds the data, and the report counts as it is, as `tcp_check_dsack` counts data it has forgotten;
-         * the belief in the report, no more duplicates reported than segments ever resent, is all that guards it there.
-         */
-        [[nodiscard]] bool reports_resend(const ControlBlock& block, const wire::TcpSackBlock& report) const noexcept {
-            return !report.end.after(block.send.una) || transmitter_.names_resend(block, report);
         }
 
         /**
@@ -610,6 +595,7 @@ namespace aloe::tcp::detail {
             const std::uint32_t flight_before = block.send.flight();
             const auto acked                  = static_cast<std::uint32_t>(ack - block.send.una);
             const Cumulative cumulative       = acknowledge(block, ack, echo, highest);
+            block.recovery.on_advance(ack);
             return Acknowledged{
                 .info       = AckInfo{.acked             = acked,
                                       .flight            = flight_before,

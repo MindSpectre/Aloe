@@ -60,7 +60,7 @@ namespace {
     [[nodiscard]] TailProbe probed() {
         TailProbe probe;
         probe.sampled();
-        probe.sent(TcpSequence{2000});
+        probe.sent({.first = TcpSequence{1000}, .end = TcpSequence{2000}});
         return probe;
     }
 
@@ -143,7 +143,7 @@ TEST(TcpTailProbe, ForgetClearsBoth) {
 TEST(TcpTailProbe, WrapsAcrossTheTopOfTheSequenceSpace) {
     TailProbe probe;
     probe.sampled();
-    probe.sent(TcpSequence{0x00000040U});
+    probe.sent({.first = TcpSequence{0xffffffc0U}, .end = TcpSequence{0x00000040U}});
     EXPECT_EQ(probe.on_ack(TcpSequence{0xffffffc0U}, false, false), Verdict::Open);
     EXPECT_TRUE(probe.in_flight()) << "0xffffffc0 is before 0x40 across the wrap";
     EXPECT_TRUE(probe.verdict_open());
