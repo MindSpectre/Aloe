@@ -41,8 +41,8 @@ TEST(EthdevNull, ReportsCapabilitiesAndRoundRobinSteering) {
         EXPECT_EQ(std::byte{key[index]}, aloe::device::aloe_rss_key[index]) << "key byte " << index;
     }
     EXPECT_EQ(hash.algorithm, RTE_ETH_HASH_FUNCTION_DEFAULT);
-    EXPECT_EQ(steering.key_length, ALOE_EXPECTED_RSS_HASHING_DEFAULT ? key.size() : 0U);
-    EXPECT_EQ(steering.predictable(aloe::wire::Ipv4Protocol::Tcp), ALOE_EXPECTED_RSS_HASHING_DEFAULT != 0);
+    EXPECT_EQ(steering.key_length, ALOE_EXPECTED_DEFAULT_TOEPLITZ ? key.size() : 0U);
+    EXPECT_EQ(steering.predictable(aloe::wire::Ipv4Protocol::Tcp), ALOE_EXPECTED_DEFAULT_TOEPLITZ != 0);
     EXPECT_EQ(steering.types, capabilities.rss_types);
     ASSERT_EQ(steering.table.size(), 128);
     for (std::size_t index = 0; index < steering.table.size(); ++index) {

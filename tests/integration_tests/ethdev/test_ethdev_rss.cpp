@@ -91,8 +91,8 @@ TEST(EthdevRss, DefaultRequiresOptInAndCompleteReadback) {
     std::array<rte_eth_rss_reta_entry64, 1> groups{};
     groups[0].reta[1] = 1;
     const auto rss    = describe_rss(configured, 2, &hash, groups);
-    EXPECT_EQ(rss.predictable(Ipv4Protocol::Tcp), ALOE_EXPECTED_RSS_HASHING_DEFAULT != 0);
-    if constexpr (ALOE_EXPECTED_RSS_HASHING_DEFAULT != 0) {
+    EXPECT_EQ(rss.predictable(Ipv4Protocol::Tcp), ALOE_EXPECTED_DEFAULT_TOEPLITZ != 0);
+    if constexpr (ALOE_EXPECTED_DEFAULT_TOEPLITZ != 0) {
         EXPECT_EQ(rss.key_length, key.size());
         EXPECT_EQ(rss.key[0], std::byte{0x42});
     }

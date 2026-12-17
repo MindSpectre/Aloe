@@ -43,7 +43,7 @@ target_include_directories(${ETHDEV}.Port PUBLIC
 )
 target_compile_definitions(${ETHDEV}.Port
         PRIVATE
-        ALOE_ETHDEV_ASSUME_DEFAULT_TOEPLITZ=$<BOOL:${ENABLE_RSS_HASHING_DEFAULT}>
+        ALOE_ETHDEV_ASSUME_DEFAULT_TOEPLITZ=$<STREQUAL:${ASSUME_RSS_DEFAULT_ALGORITHM},TOEPLITZ>
 )
 target_link_libraries(${ETHDEV}.Port PUBLIC
         ${ETHDEV}.Eal

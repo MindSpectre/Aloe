@@ -167,10 +167,11 @@ see the [fixtures page](fixtures.md).
 **Ethdev reports what is in effect.** A driver that cannot set the MTU keeps its own. With RSS
 enabled, `steering()` starts with the configured hash types and replaces them with the types the
 driver reports on readback. Ethdev requests Toeplitz when the driver advertises it. By default the driver
-must explicitly report Toeplitz for Aloe to predict the queue. If every port reporting
-`RTE_ETH_HASH_FUNCTION_DEFAULT` uses ordinary Toeplitz, the build can opt in with
-[`ENABLE_RSS_HASHING_DEFAULT`](../guides/getting-started.md#options). This changes only how ethdev
-interprets a successful readback. Other algorithms, one-sided input fields and checksum hashing still
+must explicitly report Toeplitz for Aloe to predict the queue. The build option
+[`ASSUME_RSS_DEFAULT_ALGORITHM`](../guides/getting-started.md#options) defaults to `UNKNOWN`.
+Set it to `TOEPLITZ` only if every port reporting `RTE_ETH_HASH_FUNCTION_DEFAULT` uses ordinary
+Toeplitz. This assumption applies only to a successful readback reporting `DEFAULT`. An explicit
+algorithm always takes precedence. Other algorithms, one-sided input fields and checksum hashing still
 leave the key unavailable. Both modes require a usable key and a complete indirection table from the
 driver. An unknown key has length zero and an unknown or incomplete table is empty. Either makes outbound placement
 unavailable, including on queue 0. With RSS off, every flow reaches queue 0. Ethdev uses only
