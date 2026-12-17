@@ -213,14 +213,16 @@ namespace aloe::ethdev {
         rss.enabled = true;
         rss.types   = configured.rss_types;
         if (hash != nullptr) {
-            rss.types                                  = types_of(hash->rss_hf & wanted_rss_types);
-            // DEFAULT leaves the algorithm to the driver. Only expose a usable key for the exact
-            // Toeplitz inputs flow_hash implements. Paired SRC_ONLY and DST_ONLY selectors cancel.
+            rss.types = types_of(hash->rss_hf & wanted_rss_types);
+            // DEFAULT leaves the choice to the driver. A deployment can vouch for Toeplitz on these ports.
+            const bool toeplitz =
+                hash->algorithm == RTE_ETH_HASH_FUNCTION_TOEPLITZ ||
+                (ALOE_ETHDEV_ASSUME_DEFAULT_TOEPLITZ != 0 && hash->algorithm == RTE_ETH_HASH_FUNCTION_DEFAULT);
+            // Paired SRC_ONLY and DST_ONLY selectors cancel. The same input checks apply in both modes.
             constexpr std::uint64_t unsupported_fields = RTE_ETH_RSS_L3_SRC_ONLY | RTE_ETH_RSS_L3_DST_ONLY |
                                                          RTE_ETH_RSS_L4_SRC_ONLY | RTE_ETH_RSS_L4_DST_ONLY |
                                                          RTE_ETH_RSS_L4_CHKSUM | RTE_ETH_RSS_IPV4_CHKSUM;
-            const bool predictable = hash->algorithm == RTE_ETH_HASH_FUNCTION_TOEPLITZ &&
-                                     (rte_eth_rss_hf_refine(hash->rss_hf) & unsupported_fields) == 0;
+            const bool predictable = toeplitz && (rte_eth_rss_hf_refine(hash->rss_hf) & unsupported_fields) == 0;
             if (predictable && hash->rss_key != nullptr && hash->rss_key_len >= smallest_usable_key &&
                 hash->rss_key_len <= configured.rss_key_size && hash->rss_key_len <= rss.key.size()) {
                 rss.key_length = hash->rss_key_len;

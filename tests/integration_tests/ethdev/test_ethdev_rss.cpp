@@ -78,7 +78,34 @@ TEST(EthdevRss, AShortKeyOrADifferentHashAlgorithmCannotPredictToeplitzSteering)
     EXPECT_TRUE(describe_rss(addresses, 2, &hash, groups).predictable(Ipv4Protocol::Tcp));
 }
 
-TEST(EthdevRss, AKeyAndTableDoNotEstablishTheHashFunctionOrInputFields) {
+TEST(EthdevRss, DefaultRequiresOptInAndCompleteReadback) {
+    auto configured               = addresses;
+    configured.rss_types.ipv4_tcp = true;
+    std::array<std::uint8_t, addresses.rss_key_size> key{};
+    key[0] = 0x42;
+    rte_eth_rss_conf hash{};
+    hash.algorithm   = RTE_ETH_HASH_FUNCTION_DEFAULT;
+    hash.rss_key     = key.data();
+    hash.rss_key_len = addresses.rss_key_size;
+    hash.rss_hf      = RTE_ETH_RSS_NONFRAG_IPV4_TCP;
+    std::array<rte_eth_rss_reta_entry64, 1> groups{};
+    groups[0].reta[1] = 1;
+    const auto rss    = describe_rss(configured, 2, &hash, groups);
+    EXPECT_EQ(rss.predictable(Ipv4Protocol::Tcp), ALOE_EXPECTED_RSS_HASHING_DEFAULT != 0);
+    if constexpr (ALOE_EXPECTED_RSS_HASHING_DEFAULT != 0) {
+        EXPECT_EQ(rss.key_length, key.size());
+        EXPECT_EQ(rss.key[0], std::byte{0x42});
+    }
+
+    EXPECT_FALSE(describe_rss(configured, 2, &hash, {}).predictable(Ipv4Protocol::Tcp));
+    hash.rss_key_len = 8;
+    EXPECT_FALSE(describe_rss(configured, 2, &hash, groups).predictable(Ipv4Protocol::Tcp));
+    hash.rss_key_len = addresses.rss_key_size;
+    hash.rss_key     = nullptr;
+    EXPECT_FALSE(describe_rss(configured, 2, &hash, groups).predictable(Ipv4Protocol::Tcp));
+}
+
+TEST(EthdevRss, UnsupportedInputFieldsPreventPredictionEvenWithAKeyAndTable) {
     auto configured               = addresses;
     configured.rss_types.ipv4_tcp = true;
     std::array<std::uint8_t, addresses.rss_key_size> key{};
@@ -92,18 +119,21 @@ TEST(EthdevRss, AKeyAndTableDoNotEstablishTheHashFunctionOrInputFields) {
     groups[0].reta[3]      = 1;
     const auto predictable = [&] { return describe_rss(configured, 2, &hash, groups).predictable(Ipv4Protocol::Tcp); };
 
-    hash.algorithm = RTE_ETH_HASH_FUNCTION_DEFAULT;
-    EXPECT_FALSE(predictable()) << "the driver has not specified which algorithm it uses";
     hash.algorithm = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
     ASSERT_TRUE(predictable());
-    for (const auto field : {RTE_ETH_RSS_L3_SRC_ONLY,
-                             RTE_ETH_RSS_L3_DST_ONLY,
-                             RTE_ETH_RSS_L4_SRC_ONLY,
-                             RTE_ETH_RSS_L4_DST_ONLY,
-                             RTE_ETH_RSS_L4_CHKSUM}) {
-        hash.rss_hf = RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_NONFRAG_IPV4_TCP | field;
-        EXPECT_FALSE(predictable()) << "the driver hashes different fields: " << field;
+    for (const auto algorithm : {RTE_ETH_HASH_FUNCTION_TOEPLITZ, RTE_ETH_HASH_FUNCTION_DEFAULT}) {
+        hash.algorithm = algorithm;
+        for (const auto field : {RTE_ETH_RSS_L3_SRC_ONLY,
+                                 RTE_ETH_RSS_L3_DST_ONLY,
+                                 RTE_ETH_RSS_L4_SRC_ONLY,
+                                 RTE_ETH_RSS_L4_DST_ONLY,
+                                 RTE_ETH_RSS_L4_CHKSUM,
+                                 RTE_ETH_RSS_IPV4_CHKSUM}) {
+            hash.rss_hf = RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_NONFRAG_IPV4_TCP | field;
+            EXPECT_FALSE(predictable()) << "the driver hashes different fields: " << field;
+        }
     }
-    hash.rss_hf = RTE_ETH_RSS_NONFRAG_IPV4_TCP | RTE_ETH_RSS_L4_SRC_ONLY | RTE_ETH_RSS_L4_DST_ONLY;
+    hash.algorithm = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
+    hash.rss_hf    = RTE_ETH_RSS_NONFRAG_IPV4_TCP | RTE_ETH_RSS_L4_SRC_ONLY | RTE_ETH_RSS_L4_DST_ONLY;
     EXPECT_TRUE(predictable()) << "both selectors together include both ports";
 }

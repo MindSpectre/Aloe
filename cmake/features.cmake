@@ -4,6 +4,7 @@ option(BUILD_EXAMPLES "Build example apps" ON)
 option(KEEP_FRAME_POINTERS "Keep frame pointers in Release (perf call graphs)" OFF)
 option(USE_TSC_CLOCK "core::Clock reads the TSC (x86-64, invariant TSC, kernel clocksource tsc)" ON)
 option(USE_STATIC_ARP "net::Ipv4's default neighbour policy is the static table; OFF: learned on the wire" ON)
+option(ENABLE_RSS_HASHING_DEFAULT "Assume Toeplitz when a DPDK port reports the DEFAULT RSS algorithm" OFF)
 option(BUILD_DOCS "Generate API documentation with Doxygen (target: docs)" OFF)
 
 # Build-wide flags the code reads, set for every target so that every

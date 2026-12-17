@@ -166,11 +166,13 @@ see the [fixtures page](fixtures.md).
 
 **Ethdev reports what is in effect.** A driver that cannot set the MTU keeps its own. With RSS
 enabled, `steering()` starts with the configured hash types and replaces them with the types the
-driver reports on readback. Ethdev requests Toeplitz when the driver advertises it. A usable key requires
-explicit Toeplitz readback with the address and port inputs Aloe implements. A driver-selected algorithm,
-one-sided input fields or checksum hashing leave the key unavailable. Only readback establishes the key
-and indirection table. An unknown key
-has length zero and an unknown or incomplete table is empty. Either makes outbound placement
+driver reports on readback. Ethdev requests Toeplitz when the driver advertises it. By default the driver
+must explicitly report Toeplitz for Aloe to predict the queue. If every port reporting
+`RTE_ETH_HASH_FUNCTION_DEFAULT` uses ordinary Toeplitz, the build can opt in with
+[`ENABLE_RSS_HASHING_DEFAULT`](../guides/getting-started.md#options). This changes only how ethdev
+interprets a successful readback. Other algorithms, one-sided input fields and checksum hashing still
+leave the key unavailable. Both modes require a usable key and a complete indirection table from the
+driver. An unknown key has length zero and an unknown or incomplete table is empty. Either makes outbound placement
 unavailable, including on queue 0. With RSS off, every flow reaches queue 0. Ethdev uses only
 power-of-two table sizes because `queue_for` masks the hash, as cards do. Of the two
 drivers the CI tests use, the ring driver has no RSS and sets no MTU, and the null driver implements

@@ -341,6 +341,12 @@ Feature toggles live in `cmake/features.cmake` and are set with `-D<NAME>=ON|OFF
   their type names none, is `net::StaticNeighbours`; ON by default. OFF makes it `net::LearnedNeighbours`. It moves
   that alias and nothing else: every test, fixture, example and the benchmark names its policy, so both bricks are
   built and tested either way, and a build with it off passes the same tests
+- `ENABLE_RSS_HASHING_DEFAULT` - OFF by default. Configure with
+  `cmake --preset release -DENABLE_RSS_HASHING_DEFAULT=1` and rebuild to treat DPDK's
+  `RTE_ETH_HASH_FUNCTION_DEFAULT` readback as ordinary Toeplitz. Enable this only if you have verified
+  that behavior for every port reporting `DEFAULT` in this build. A wrong assumption can send TCP
+  replies to another shard. [Ethdev](../architecture/device.md) still checks the key, hash inputs
+  and indirection table. Set the option to `OFF` and rebuild to restore the strict check.
 - `BUILD_DOCS` - generate the Doxygen API site (target `docs`); OFF by default so a normal
   build does not require Doxygen
 
