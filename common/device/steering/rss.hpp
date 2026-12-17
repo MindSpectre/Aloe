@@ -27,9 +27,8 @@ namespace aloe::device {
     /**
      * @brief The receive-side scaling a device has in effect.
      *
-     * Every field describes what is programmed, not what was requested: a card may truncate the key
-     * or use its own table size. `flow_hash` and `queue_for` evaluate it, so anyone can predict
-     * which queue a flow lands on.
+     * A card may truncate the key or use its own table. With RSS enabled an unknown key has zero
+     * length and an unknown table is empty. Check `predictable` before relying on `queue_for`.
      */
     struct RssDescription {
         bool enabled = false;
@@ -37,6 +36,13 @@ namespace aloe::device {
         std::uint8_t key_length = 0;  ///< Bytes of `key` in use, 40 or 52 on real cards.
         RssHashTypes types{};
         std::vector<std::uint16_t> table;  ///< Indirection table; a power-of-two size on real cards.
+
+        /// With RSS off every flow lands on queue zero. Otherwise the key, table and matching hash type are needed.
+        [[nodiscard]] constexpr bool predictable(const std::optional<wire::Ipv4Protocol> protocol) const noexcept {
+            return !enabled || (key_length >= 4 && !table.empty() &&
+                                (types.ipv4 || (protocol == wire::Ipv4Protocol::Tcp && types.ipv4_tcp) ||
+                                 (protocol == wire::Ipv4Protocol::Udp && types.ipv4_udp)));
+        }
     };
 
     /// The IPv4 fields a hash is computed over.
@@ -105,7 +111,7 @@ namespace aloe::device {
      * source address, destination address, source port, destination port.
      */
     [[nodiscard]] constexpr std::uint32_t flow_hash(const RssDescription& rss, const FlowTuple& flow) noexcept {
-        if (!rss.enabled) {
+        if (!rss.enabled || rss.key_length < 4) {
             return 0;
         }
         std::array<std::byte, 12> input{};
@@ -128,13 +134,15 @@ namespace aloe::device {
     }
 
     /**
-     * @brief The queue a flow lands on: the table entry its hash selects, or 0 when steering is off.
+     * @brief The table entry a flow's hash selects, or 0 with steering off or the prediction unavailable.
+     *
+     * Only a prediction when `rss.predictable(flow.protocol)` holds.
      *
      * The hash is masked with the table size less one, as cards index their table; the size is a
      * power of two on real cards.
      */
     [[nodiscard]] constexpr std::uint16_t queue_for(const RssDescription& rss, const FlowTuple& flow) noexcept {
-        if (!rss.enabled || rss.table.empty()) {
+        if (!rss.enabled || !rss.predictable(flow.protocol)) {
             return 0;
         }
         return rss.table[flow_hash(rss, flow) & (rss.table.size() - 1)];
@@ -143,9 +151,8 @@ namespace aloe::device {
     /**
      * @brief A description that spreads `queues` round robin over a table, under Aloe's key.
      *
-     * The fabric programs its ports with this, and ethdev assumes it for a card that accepts RSS
-     * but cannot report its table. Throws std::invalid_argument for zero queues or a key length
-     * outside 4 to 52 bytes.
+     * The fabric programs its ports with this. Throws std::invalid_argument for zero queues
+     * or a key length outside 4 to 52 bytes.
      */
     [[nodiscard]] inline RssDescription round_robin_rss(const std::uint16_t queues,
                                                         const std::uint16_t table_size = 128,

@@ -37,7 +37,8 @@ namespace aloe::tcp::detail {
               first_port_{config.ephemeral_first},
               last_port_{config.ephemeral_last},
               cursor_{config.ephemeral_first},
-              hardware_hash_{steering.enabled && !steering.table.empty() && steering.types.ipv4_tcp} {
+              hardware_hash_{steering.enabled && steering.types.ipv4_tcp &&
+                             steering.predictable(wire::Ipv4Protocol::Tcp)} {
             listeners_.reserve(config.listeners);
             free_.reserve(config.connections);
             for (std::size_t index = config.connections; index > 0; --index) {
@@ -121,12 +122,15 @@ namespace aloe::tcp::detail {
          * The next ephemeral port, from a cursor that wraps over the range, whose flow to `peer` is free, is no
          * listener's, and lands on `queue` under `steering`. With the card steering on addresses only, or not at all,
          * the queue does not depend on the port: a peer this queue does not receive from is `Unplaceable` whatever
-         * the port. `NoPort` when the whole range is taken.
+         * the port. Unknown steering is `Unplaceable` on every queue. `NoPort` when the whole range is taken.
          */
         [[nodiscard]] std::expected<Placement, ConnectError> place(const Endpoint peer,
                                                                    const wire::Ipv4Address local,
                                                                    const device::RssDescription& steering,
                                                                    const std::uint16_t queue) noexcept {
+            if (!steering.predictable(wire::Ipv4Protocol::Tcp)) {
+                return std::unexpected{ConnectError::Unplaceable};
+            }
             device::FlowTuple tuple{.source           = peer.address,  // received orientation: the peer is the source
                                     .destination      = local,
                                     .source_port      = peer.port,

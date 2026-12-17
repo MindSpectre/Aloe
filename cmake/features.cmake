@@ -6,6 +6,16 @@ option(USE_TSC_CLOCK "core::Clock reads the TSC (x86-64, invariant TSC, kernel c
 option(USE_STATIC_ARP "net::Ipv4's default neighbour policy is the static table; OFF: learned on the wire" ON)
 option(BUILD_DOCS "Generate API documentation with Doxygen (target: docs)" OFF)
 
+set(ASSUME_RSS_DEFAULT_ALGORITHM "UNKNOWN" CACHE STRING
+        "RSS algorithm to assume when a DPDK port reports DEFAULT")
+set(_rss_algorithms UNKNOWN TOEPLITZ)
+set_property(CACHE ASSUME_RSS_DEFAULT_ALGORITHM PROPERTY STRINGS ${_rss_algorithms})
+if (NOT "${ASSUME_RSS_DEFAULT_ALGORITHM}" IN_LIST _rss_algorithms)
+    list(JOIN _rss_algorithms ", " _rss_choices)
+    message(FATAL_ERROR "Invalid ASSUME_RSS_DEFAULT_ALGORITHM='${ASSUME_RSS_DEFAULT_ALGORITHM}'. "
+            "Choose one of ${_rss_choices}.")
+endif ()
+
 # Build-wide flags the code reads, set for every target so that every
 # translation unit sees the same choice.
 if (USE_TSC_CLOCK)

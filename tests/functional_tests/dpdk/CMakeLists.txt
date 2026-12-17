@@ -10,3 +10,12 @@ add_test(
 )
 set_tests_properties(${FUNCTIONAL_TESTING_TARGET}.Dpdk.target_guards PROPERTIES LABELS "functional")
 ##############################################################################
+
+add_test(
+        NAME ${FUNCTIONAL_TESTING_TARGET}.Dpdk.rss_default_algorithm
+        COMMAND ${CMAKE_COMMAND}
+        -DFEATURES=${CMAKE_SOURCE_DIR}/cmake/features.cmake
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/rss_default_algorithm
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/rss_default_algorithm.cmake
+)
+set_tests_properties(${FUNCTIONAL_TESTING_TARGET}.Dpdk.rss_default_algorithm PROPERTIES LABELS "functional")

@@ -31,10 +31,18 @@ TEST(EthdevNull, ReportsCapabilitiesAndRoundRobinSteering) {
 
     const aloe::device::RssDescription& steering = port.steering();
     EXPECT_TRUE(steering.enabled);
-    EXPECT_EQ(steering.key_length, 40);
-    for (std::size_t index = 0; index < 40; ++index) {
-        EXPECT_EQ(steering.key[index], aloe::device::aloe_rss_key[index]) << "key byte " << index;
+    // The null driver returns the configured bytes but leaves the algorithm unspecified.
+    std::array<std::uint8_t, 40> key{};
+    rte_eth_rss_conf hash{};
+    hash.rss_key     = key.data();
+    hash.rss_key_len = key.size();
+    ASSERT_EQ(rte_eth_dev_rss_hash_conf_get(port.port_id(), &hash), 0);
+    for (std::size_t index = 0; index < key.size(); ++index) {
+        EXPECT_EQ(std::byte{key[index]}, aloe::device::aloe_rss_key[index]) << "key byte " << index;
     }
+    EXPECT_EQ(hash.algorithm, RTE_ETH_HASH_FUNCTION_DEFAULT);
+    EXPECT_EQ(steering.key_length, ALOE_EXPECTED_DEFAULT_TOEPLITZ ? key.size() : 0U);
+    EXPECT_EQ(steering.predictable(aloe::wire::Ipv4Protocol::Tcp), ALOE_EXPECTED_DEFAULT_TOEPLITZ != 0);
     EXPECT_EQ(steering.types, capabilities.rss_types);
     ASSERT_EQ(steering.table.size(), 128);
     for (std::size_t index = 0; index < steering.table.size(); ++index) {

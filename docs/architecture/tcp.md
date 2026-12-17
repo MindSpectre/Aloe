@@ -1507,9 +1507,11 @@ with no `close()`, resets the connection, which is the truth: something was thro
 connection is raised or delivered again.
 
 **The table hashes on its own; placement chooses ports.** The flow table mixes a base hash into its own
-bucket hash. When the card hashes IPv4 TCP tuples the base hash is the card's RSS hash, so a received segment
-needs no software hash; otherwise it is a software hash of the key. A connection must live on the shard whose
-queue receives its segments. Inbound, the card has already chosen. Outbound, `connect` walks the ephemeral
+bucket hash. When the card hashes IPv4 TCP tuples and its steering is predictable the base hash is the
+card's RSS hash. Otherwise the table hashes the key in software. A connection must live on the shard whose
+queue receives its segments. Inbound, the card has already chosen. When RSS is on and the key, table or a
+hash type covering TCP is missing, `connect` returns `Unplaceable` on every queue, including queue 0.
+With predictable steering, `connect` walks the ephemeral
 range and takes the first free port whose replies the card's hash steers back to this queue. When the card
 hashes addresses only, or steering is off, the port cannot change the queue: `connect` succeeds on the queue
 the addresses select (queue 0 with steering off) and returns `Unplaceable` on every other, rather than open a

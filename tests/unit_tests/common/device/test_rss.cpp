@@ -103,6 +103,25 @@ TEST(Rss, QueueForIsZeroWhenSteeringIsOff) {
     EXPECT_EQ(aloe::device::queue_for(no_table, tuple(vectors[0], aloe::wire::Ipv4Protocol::Tcp)), 0);
 }
 
+TEST(Rss, AQueuePredictionNeedsTheKeyTableAndMatchingTypeOnlyWhenEnabled) {
+    using aloe::wire::Ipv4Protocol;
+    aloe::device::RssDescription off;
+    EXPECT_TRUE(off.predictable(Ipv4Protocol::Tcp));
+    auto rss = microsoft_key_rss();
+    EXPECT_TRUE(rss.predictable(Ipv4Protocol::Tcp));
+    rss.types = {.ipv4_udp = true};
+    EXPECT_FALSE(rss.predictable(Ipv4Protocol::Tcp));
+    EXPECT_TRUE(rss.predictable(Ipv4Protocol::Udp));
+    rss.types = {.ipv4 = true};
+    EXPECT_TRUE(rss.predictable(Ipv4Protocol::Tcp));
+    rss.key_length = 0;
+    EXPECT_FALSE(rss.predictable(Ipv4Protocol::Tcp));
+    EXPECT_EQ(aloe::device::flow_hash(rss, tuple(vectors[0], Ipv4Protocol::Tcp)), 0U);
+    rss.key_length = 40;
+    rss.table.clear();
+    EXPECT_FALSE(rss.predictable(Ipv4Protocol::Tcp));
+}
+
 TEST(Rss, RoundRobinDescriptionSpreadsQueuesOverTheTable) {
     const auto rss = aloe::device::round_robin_rss(3, 8);
     EXPECT_TRUE(rss.enabled);

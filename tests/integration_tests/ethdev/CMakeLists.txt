@@ -20,6 +20,11 @@ add_integration_test(${INTEGRATION_TESTING_TARGET}.Ethdev.Null
         test_ethdev_eal.cpp
         test_ethdev_null.cpp
         test_ethdev_packet.cpp
+        test_ethdev_rss.cpp
+)
+target_compile_definitions(${INTEGRATION_TESTING_TARGET}.Ethdev.Null
+        PRIVATE
+        ALOE_EXPECTED_DEFAULT_TOEPLITZ=$<STREQUAL:${ASSUME_RSS_DEFAULT_ALGORITHM},TOEPLITZ>
 )
 target_link_libraries(${INTEGRATION_TESTING_TARGET}.Ethdev.Null
         PRIVATE
