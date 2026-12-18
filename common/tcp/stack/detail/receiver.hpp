@@ -756,8 +756,9 @@ namespace aloe::tcp::detail {
 
         /**
          * In-order payload, held for the application and acknowledged by the ACK policy. Refused, with an immediate
-         * ACK that reports the last byte accepted and restates the edge, past the peer's FIN, past the per-connection
-         * cap of held packets or with both the reserve and shared pool exhausted. The FIN behind refused data is not
+         * ACK that reports the last byte accepted, past the peer's FIN, past the per-connection cap of held packets
+         * or with both the reserve and shared pool exhausted. At the cap that ACK closes the window even when
+         * restating the edge (`Transmitter::offer_of`). The FIN behind refused data is not
          * consumed. A connection that holds something above a gap takes `receive_below_held` instead. False when
          * refused.
          */

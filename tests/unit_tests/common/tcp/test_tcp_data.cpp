@@ -352,14 +352,16 @@ TEST_P(TcpReceive, SlotCapDropsWithoutAdvancingAndRecovers) {
     auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U) << "a refused segment is acknowledged at once";
     EXPECT_EQ(frames[0].tcp->acknowledgement, TcpSequence{aloe::testing::tcp_peer_isn + 3}) << "the last accepted byte";
-    EXPECT_EQ(frames[0].tcp->window, aloe::testing::tcp_fabric_mss - 2U)
-        << "half of two slots, less two bytes: credit is not retracted to zero";
+    EXPECT_EQ(frames[0].tcp->window, 0U);
     receive(peer_.data(text("d")));  // a gap now: `c` was never accepted
-    EXPECT_EQ(tcp_->counters().dropped_out_of_order, 1U);
+    EXPECT_EQ(tcp_->counters().dropped_out_of_window, 1U) << "the old offer no longer admits data above a gap";
     frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->acknowledgement, TcpSequence{aloe::testing::tcp_peer_isn + 3});
     c->consume(1);
+    frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames[0].tcp->window, aloe::testing::tcp_fabric_mss - 1U);
     peer_.rewind(2);
     receive(peer_.data(text("c")));
     EXPECT_EQ(c->unread().size(), 2U);
@@ -489,6 +491,8 @@ TEST_P(TcpReceive, APartialReadKeepsTheReserveAndRefusedDataDoesNotAdvanceRcvNxt
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->acknowledgement, TcpSequence{2003U}) << "only xy was accepted";
     EXPECT_EQ(frames[0].tcp->destination_port, 40001U);
+    EXPECT_EQ(frames[0].tcp->window, aloe::testing::tcp_fabric_mss - 2U)
+        << "shared pool exhaustion alone leaves the offer intact";
     EXPECT_EQ(unread_of(*second), text("y"));
     receive(active.data(text("third")));
     EXPECT_EQ(unread_of(*third), text("third"));

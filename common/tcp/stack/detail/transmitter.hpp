@@ -522,9 +522,12 @@ namespace aloe::tcp::detail {
         }
 
         // The sends that keep nothing.
-        /// A pure ACK at `snd_nxt`, stating the edge `edge` names.
+        /// A peer can retract its window behind SND.NXT while data is in flight. Keep the pure ACK
+        /// at its right edge in that case, at SND.UNA for a closed window. No send state moves.
         [[nodiscard]] bool send_pure_ack(ControlBlock& block, const Edge edge = Edge::Offer) noexcept {
-            if (!send_bare_ack(block, block.send.nxt, edge, /*pure=*/true)) {
+            const Sequence sequence =
+                block.send.covers(block.send.nxt) ? block.send.nxt : block.send.una + block.send.wnd;
+            if (!send_bare_ack(block, sequence, edge, /*pure=*/true)) {
                 return false;
             }
             ++context_.counters.pure_acks_sent;
@@ -873,13 +876,18 @@ namespace aloe::tcp::detail {
             return true;
         }
 
-        /// What a segment with an ACK states now.
+        /// Every ACK states zero when in-order packets occupy every slot. A packet above a gap can still give
+        /// way to one below it. Shared pool pressure alone leaves the edge intact since another flow may free a node.
         [[nodiscard]] ReceiveWindow::Offer offer_of(const ControlBlock& block, const Edge edge) const noexcept {
-            const Sequence next = block.receive.next();
+            const Sequence next  = block.receive.next();
+            const bool slot_free = context_.slot_free(block);
+            if (!slot_free && block.reassembly.segments() == 0) {
+                return ReceiveWindow::Offer{.edge = next};
+            }
             if (edge == Edge::Restate) {
                 return block.window.restate(next);
             }
-            return block.window.offer(next, block.receive.unread(), context_.slot_free(block));
+            return block.window.offer(next, block.receive.unread(), slot_free);
         }
 
     private:
@@ -1046,8 +1054,13 @@ namespace aloe::tcp::detail {
                           const ReceiveWindow::Offer& offer,
                           const Edge edge,
                           const bool pure) noexcept {
+            const Sequence previous = block.window.edge();
             if (block.window.record(offer)) {
-                ++context_.counters.window_updates;
+                if (offer.edge.before(previous)) {
+                    ++context_.counters.window_retractions;
+                } else {
+                    ++context_.counters.window_updates;
+                }
             }
             block.ack_policy.acknowledged();
             const bool delayed = block.ack_timer.armed();
