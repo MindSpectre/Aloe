@@ -6,6 +6,7 @@
 #include <aloe/net>
 #include <aloe/stream>
 #include <aloe/wire>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -24,6 +25,7 @@
 #include <detail/sent_segment_pool.hpp>
 #include <detail/stack_context.hpp>
 #include <detail/transmitter.hpp>
+#include <fixed_mtu.hpp>
 #include <read_view.hpp>
 #include <tcp_config.hpp>
 #include <tcp_connection.hpp>
@@ -52,15 +54,17 @@ namespace aloe::tcp {
      * They share the `detail::StackContext` (the IP brick, the pool, the counters, the stamp) and work on
      * the connections' `detail::ControlBlock`s, which the `Connection` handles name.
      */
-    template <typename IpT, typename CongestionControl, typename IcmpErrors>
+    template <typename IpT, typename CongestionControl, typename IcmpErrors, typename Mtu>
     class Stack {
     public:
         using Ip                                  = IpT;
         using Policy                              = CongestionControl;
         using IcmpPolicy                          = IcmpErrors;
+        using MtuPolicy                           = Mtu;
         static constexpr bool handles_icmp_errors = IcmpErrors::enabled;
 
     private:
+        static_assert(std::same_as<Mtu, FixedMtu>, "tcp::Stack currently supports tcp::FixedMtu only");
         static_assert(IsIcmpErrorPolicy<IcmpErrors>, "tcp::Stack needs an ICMP error policy");
         static_assert(IsIp<Ip>, "tcp::Stack needs net::Ipv4<Device, Neighbours>, or an IP brick with the same members");
         static_assert(IsCongestionControl<CongestionControl>,
@@ -69,14 +73,14 @@ namespace aloe::tcp {
                       "every frame's headers, with any option block, fit in front of the payload of a packet from "
                       "allocate()");
         // The connection and its view are templates over the IP brick: checked here, where they first have one.
-        static_assert(stream::IsStream<Connection<Ip, CongestionControl, IcmpErrors>>);
+        static_assert(stream::IsStream<Connection<Ip, CongestionControl, IcmpErrors, Mtu>>);
         static_assert(stream::IsReadView<ReadView<typename Ip::Packet>>);
 
     public:
         using Device         = Ip::Device;
         using Packet         = Ip::Packet;
-        using ConnectionType = Connection<Ip, CongestionControl, IcmpErrors>;
-        using EventType      = ConnectionEvent<Ip, CongestionControl, IcmpErrors>;
+        using ConnectionType = Connection<Ip, CongestionControl, IcmpErrors, Mtu>;
+        using EventType      = ConnectionEvent<Ip, CongestionControl, IcmpErrors, Mtu>;
         using Sequence       = wire::TcpSequence;
 
         /// Validates and throws std::invalid_argument, for the config and for an IP brick that can resolve no
@@ -299,7 +303,7 @@ namespace aloe::tcp {
         }
 
     private:
-        friend class Connection<Ip, CongestionControl, IcmpErrors>;
+        friend class Connection<Ip, CongestionControl, IcmpErrors, Mtu>;
 
         using ControlBlock = detail::ControlBlock<Stack>;
         using Datagram     = net::Ipv4Datagram<Packet>;

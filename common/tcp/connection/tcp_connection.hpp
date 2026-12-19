@@ -25,7 +25,7 @@ namespace aloe::tcp {
      * the TCP queries, and each verb forwards to the stack. Construction takes the stack's private tag: handles exist
      * only inside a `Stack`.
      */
-    template <typename Ip, typename CongestionControl, typename IcmpErrors>
+    template <typename Ip, typename CongestionControl, typename IcmpErrors, typename Mtu>
     class Connection {
     public:
         using Packet   = Ip::Packet;
@@ -34,7 +34,7 @@ namespace aloe::tcp {
 
     private:
         struct PrivateTag {};
-        using ControlBlock = detail::ControlBlock<Stack<Ip, CongestionControl, IcmpErrors>>;
+        using ControlBlock = detail::ControlBlock<Stack<Ip, CongestionControl, IcmpErrors, Mtu>>;
 
     public:
         Connection(PrivateTag, ControlBlock& block) noexcept
@@ -265,15 +265,16 @@ namespace aloe::tcp {
         }
 
     private:
-        friend class Stack<Ip, CongestionControl, IcmpErrors>;  // names PrivateTag, reads block_
+        friend class Stack<Ip, CongestionControl, IcmpErrors, Mtu>;  // names PrivateTag, reads block_
 
         ControlBlock& block_;
     };
 
     /// One notification from `poll_event`: the connection and the flags taken from it.
-    template <typename Ip, typename CongestionControl, typename IcmpErrors>
+    template <typename Ip, typename CongestionControl, typename IcmpErrors, typename Mtu>
     struct ConnectionEvent {
-        Connection<Ip, CongestionControl, IcmpErrors>* connection = nullptr;  ///< Valid until the owner releases it.
+        Connection<Ip, CongestionControl, IcmpErrors, Mtu>* connection =
+            nullptr;  ///< Valid until the owner releases it.
         stream::Events events{};
     };
 
