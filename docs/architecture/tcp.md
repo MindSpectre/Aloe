@@ -21,9 +21,9 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
 
 ## Key types
 
-- **`aloe::tcp::Stack<Ip, CongestionControl = NewReno, IcmpErrors = FailFastIcmpErrors>`** -- the brick, templated on the IP brick below it
+- **`aloe::tcp::Stack<Ip, CongestionControl = NewReno, IcmpErrors = FailFastIcmpErrors, Mtu = FixedMtu>`** -- the brick, templated on the IP brick below it
   (`net::Ipv4<Device, NeighboursT>`, of either neighbour policy) with [congestion control](#congestion-control)
-  and an [ICMP policy](#icmp-errors). Constructed from the IP brick, a `loop::TimerWheel&` and a `TcpConfig`, which it
+  and policies for [ICMP errors](#icmp-errors) and [MTU](#fixed-mtu). Constructed from the IP brick, a `loop::TimerWheel&` and a `TcpConfig`, which it
   validates (throwing `std::invalid_argument`); it refuses the same way an IP brick that can resolve no neighbour, a
   static brick with an empty table, whose message says to give `net::StaticNeighbours` its entries or build the brick
   with `net::LearnedNeighbours`. Every slot, node and list is allocated there
@@ -43,9 +43,9 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   retransmission queue with its scoreboard marks, `reported` and `lost`, are for tests and monitoring;
   `force_next_isn(isn)` and `force_recover(connection, recover)` are for tests. The stack keeps the stamp of the last
   `process`, `flush` or `connect` and uses it for everything a connection does in between. It names its types
-  `ConnectionType` and `EventType` for handles and events, `Policy` for congestion control and `IcmpPolicy`
-  for ICMP errors. The connection and event types default to the same ICMP policy.
-- **`aloe::tcp::Connection<Ip, CongestionControl, IcmpErrors>`** -- one connection, a slot of its stack with a stable `index()` and
+  `ConnectionType` and `EventType` for handles and events, `Policy` for congestion control,
+  `IcmpPolicy` for ICMP errors and `MtuPolicy` for segment sizing. Connection and event types use the same defaults.
+- **`aloe::tcp::Connection<Ip, CongestionControl, IcmpErrors, Mtu>`** -- one connection, a slot of its stack with a stable `index()` and
   address until `release`. It models `stream::IsStream`: `unread()` and `consume(n)` on the receive side; `writable()`,
   `prepare(n)`, `commit(n)` and the copying convenience `send(bytes)` on the transmit side; `close()`, `abort()` and
   `release()`. `close()` sends a FIN in `Established` and `CloseWait` and does nothing elsewhere; `abort()` closes the
@@ -73,7 +73,7 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   new data does not clear the count, and without SACK it takes off the duplicates its advance accounts for),
   `reordering_window()` (RACK's, as the connection stands), `tail_probe_in_flight()` and `tail_probe_verdict_open()`
   (the tail loss probe's two facts), and `probing()` (zero-window probes running).
-- **`aloe::tcp::ConnectionEvent<Ip, CongestionControl, IcmpErrors>`** -- what `poll_event` returns: the connection and the
+- **`aloe::tcp::ConnectionEvent<Ip, CongestionControl, IcmpErrors, Mtu>`** -- what `poll_event` returns: the connection and the
   `stream::Events` taken from it. The flags are edges; `poll_event` and `release` are the only things that
   clear them.
 - **`aloe::tcp::ReadView<Packet>`** -- `unread()`: a forward range of `std::span<const std::byte>`, one span
@@ -215,7 +215,8 @@ forward: each knows its neighbours from its own table.
 
 The [runtime](runtime.md) writes this loop for you. `runtime::TcpStack` composes the IP brick,
 TCP brick and stream owner for each shard. Its third argument selects the neighbours and its fourth
-selects ICMP handling. A task per connection awaits the senders on the [stream page](stream.md).
+selects ICMP handling. The fifth selects the [MTU policy](#fixed-mtu), which defaults to `tcp::FixedMtu`.
+A task per connection awaits the senders on the [stream page](stream.md).
 
 ```cpp
 using Stack = aloe::runtime::TcpStack<aloe::ethdev::Port, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
@@ -277,15 +278,31 @@ client sends one line, prints its echo and closes; the server echoes until inter
 listener needs a port the host firewall opens: Fedora's firewalld opens only 1025-65535 on a new interface
 and can reject the SYN with an ICMP error. A matching report ends the connect with `Unreachable`.
 
+## Fixed MTU
+
+`tcp::FixedMtu` is the default and only supported fourth argument of `tcp::Stack`. It computes the
+advertised MSS from the IP payload limit at construction, subtracting the fixed TCP header. Data uses
+the smaller of the local and peer MSS, less the timestamp option when negotiated. For example, an
+IPv4 MTU of 1500 gives an advertised MSS of 1460 and allows 1448 data bytes with timestamps when the
+peer offers at least 1460.
+
+A fragmentation-needed report never changes these limits. With `FailFastIcmpErrors` a matched report
+ends the connection with `Unreachable`. The owner can read the reported MTU, which may be zero, before
+release. With `IgnoreIcmpErrors`, ordinary retransmission and timeout rules continue. Neither mode
+splits retained packets or caches a smaller MTU for the next connection. Check the path and configure
+an appropriate port MTU before reconnecting.
+
 ## ICMP errors
 
 The third template argument specifies what happens when TCP matches a report. Existing
 `tcp::Stack<Ip>` and `tcp::Stack<Ip, tcp::NewReno>` declarations select `FailFastIcmpErrors`.
 
 ```cpp
-using Tcp = aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
+using Tcp = aloe::tcp::Stack<Ip, aloe::tcp::NewReno,
+                             aloe::tcp::FailFastIcmpErrors, aloe::tcp::FixedMtu>;
 using QuietIp = aloe::net::Ipv4<Device, aloe::net::StaticNeighbours, false>;
-using QuietTcp = aloe::tcp::Stack<QuietIp, aloe::tcp::NewReno, aloe::tcp::IgnoreIcmpErrors>;
+using QuietTcp = aloe::tcp::Stack<QuietIp, aloe::tcp::NewReno,
+                                  aloe::tcp::IgnoreIcmpErrors, aloe::tcp::FixedMtu>;
 ```
 
 `IgnoreIcmpErrors` omits TCP's per-send correlation fields, per-connection report and error processor.
@@ -325,10 +342,6 @@ Copy the optional `Connection::icmp_error()` before `release()` to retain the re
 next-hop MTU. A runtime connect that fails before handover returns `stream::Error::Unreachable`.
 The connection fails promptly even for reports that TCP typically treats as soft errors. This deliberately
 departs from [RFC 9293 §3.9.2.2](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.9.2.2).
-
-Fragmentation needed follows the same policy. The reported MTU can be zero. Check the path and configure
-an appropriate port MTU before reconnecting. The brick keeps its negotiated MSS and performs no live path
-MTU discovery, cached MTU update or resegmentation.
 
 `icmp_errors` counts TCP reports applied on a shard. `icmp_wrong_queue` counts reports skipped by the
 single-queue helper. `icmp_no_connection`, `icmp_time_wait` and `icmp_not_outstanding` distinguish ignored

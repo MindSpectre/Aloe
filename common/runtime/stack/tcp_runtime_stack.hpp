@@ -49,13 +49,14 @@ namespace aloe::runtime {
     template <device::IsDevice Device,
               typename CongestionControl        = tcp::NewReno,
               net::IsNeighbours NeighboursT     = net::Neighbours,
-              tcp::IsIcmpErrorPolicy IcmpErrors = tcp::FailFastIcmpErrors>
+              tcp::IsIcmpErrorPolicy IcmpErrors = tcp::FailFastIcmpErrors,
+              typename Mtu                      = tcp::FixedMtu>
     class TcpStack {
     public:
         using Packet                              = Device::Packet;
         static constexpr bool handles_icmp_errors = IcmpErrors::enabled;
         using Ip                                  = net::Ipv4<Device, NeighboursT, handles_icmp_errors>;
-        using Tcp                                 = tcp::Stack<Ip, CongestionControl, IcmpErrors>;
+        using Tcp                                 = tcp::Stack<Ip, CongestionControl, IcmpErrors, Mtu>;
         using StreamsType                         = Streams<Tcp>;
         using StreamType                          = Stream<Tcp>;
 

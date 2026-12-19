@@ -38,7 +38,7 @@ namespace aloe::tcp::detail {
                      const loop::Timer::Function fire_life)
             : ip{ip_brick},
               config{validated},
-              mss{static_cast<std::uint16_t>(ip_brick.max_l4_size() - wire::TcpHeader::size)},
+              mss{StackT::MtuPolicy::advertised_mss(ip_brick.max_l4_size())},
               window_shift{
                   config.window_scaling
                       ? ReceiveWindow::shift_for(ReceiveWindow::budget_of(

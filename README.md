@@ -50,6 +50,7 @@ is cut. The stack makes no deployment or latency claim yet.
 - **Step 6, ICMP errors.** The default `tcp::FailFastIcmpErrors` ends the
   connection with `Unreachable` and reports the MTU for fragmentation needed.
   [`tcp::IgnoreIcmpErrors`](docs/architecture/tcp.md#icmp-errors) compiles out TCP error handling.
+  Both modes use [`tcp::FixedMtu`](docs/architecture/tcp.md#fixed-mtu) to keep the negotiated MSS fixed.
 - **Next:** finish the phase checks and review the [proposed v1 contract](docs/architecture/v1-contract.md).
   TLS and HTTP/1.1 with WebSocket follow.
 

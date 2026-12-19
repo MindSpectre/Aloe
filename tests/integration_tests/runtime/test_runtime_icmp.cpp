@@ -33,8 +33,12 @@ namespace {
     using aloe::testing::harness_mac;
     using aloe::testing::stack_ip;
     using aloe::testing::stack_mac;
-    using Stack = aloe::runtime::
-        TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours, aloe::tcp::FailFastIcmpErrors>;
+    using Stack = aloe::runtime::TcpStack<aloe::fabric::Port,
+                                          aloe::tcp::NewReno,
+                                          aloe::net::StaticNeighbours,
+                                          aloe::tcp::FailFastIcmpErrors,
+                                          aloe::tcp::FixedMtu>;
+    static_assert(std::same_as<Stack::Tcp::MtuPolicy, aloe::tcp::FixedMtu>);
     static_assert(
         std::same_as<Stack,
                      aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>>);
