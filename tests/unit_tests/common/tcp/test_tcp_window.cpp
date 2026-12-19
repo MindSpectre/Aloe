@@ -2,6 +2,7 @@
 #include <aloe/frames>
 #include <aloe/tcp>
 #include <aloe/wire>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -251,31 +252,68 @@ TEST_P(TcpWindow, ZeroWindowAcceptsPureAcksAndReopensOnConsume) {
     EXPECT_EQ(c->unread().size(), mss + 1U);
 }
 
-TEST_P(TcpWindow, TinySegmentsExhaustSlotsWithCreditLeft) {
+TEST_P(TcpWindow, TheLastInOrderSlotClosesTheWindowUntilAWholePacketIsRead) {
     configure_tcp({.receive_segments = 4});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     for (int i = 0; i < 4; ++i) {
-        receive(peer_.data(aloe::frames::pattern(1)));
+        receive(peer_.data(aloe::frames::pattern(2)));
     }
     auto frames = collect();
     ASSERT_EQ(frames.size(), 1U);
-    const std::uint32_t credit = 2U * aloe::testing::tcp_fabric_mss - 4U;  // half of four slots, less four bytes
-    EXPECT_EQ(frames[0].tcp->window, credit);
-    receive(peer_.data(aloe::frames::pattern(1)));
-    EXPECT_EQ(tcp_->counters().dropped_no_slot, 1U);
+    EXPECT_EQ(frames[0].tcp->window, 0U);
+    EXPECT_EQ(c->receive_window(), 0U);
+    EXPECT_EQ(tcp_->counters().window_updates, 0U);
+    c->consume(1);
+    EXPECT_TRUE(collect().empty()) << "the first packet still holds one byte";
+    receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt() + 0xffffffffU, peer_.rcv_nxt()));
     frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
-    EXPECT_EQ(frames[0].tcp->window, credit) << "neither extended nor retracted while every slot is held";
-    EXPECT_EQ(frames[0].tcp->acknowledgement, TcpSequence{aloe::testing::tcp_peer_isn + 5});
+    EXPECT_EQ(frames[0].tcp->window, 0U) << "the probe sees the closed window";
+    EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
     c->consume(1);
-    EXPECT_TRUE(collect().empty()) << "a slot came back, but a byte moves no edge";
-    peer_.rewind(1);
-    receive(peer_.data(aloe::frames::pattern(1)));
-    EXPECT_EQ(tcp_->counters().dropped_no_slot, 1U) << "the freed slot takes the segment";
     frames = collect();
     ASSERT_EQ(frames.size(), 1U);
-    EXPECT_EQ(frames[0].tcp->window, credit - 1U) << "the edge stood";
+    EXPECT_EQ(frames[0].tcp->window, c->receive_budget() - 6U);
+    EXPECT_EQ(tcp_->counters().window_updates, 1U);
+    EXPECT_EQ(tcp_->counters().window_retractions, 1U) << "the probe restated the zero";
+    EXPECT_TRUE(collect().empty());
+}
+
+TEST_P(TcpWindowRefusing, ARefusedCapAckOnlyClosesTheWindowOnceItLeaves) {
+    configure_tcp({.receive_segments = 2});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    receive(peer_.data(aloe::frames::pattern(10)));
+    receive(peer_.data(aloe::frames::pattern(10)));
+    refuse();
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(c->receive_window(), c->receive_budget() - 20U);
+    EXPECT_EQ(tcp_->counters().window_retractions, 0U);
+    allow();
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames[0].tcp->window, 0U);
+    EXPECT_EQ(c->receive_window(), 0U);
+    EXPECT_EQ(tcp_->counters().window_retractions, 1U);
+}
+
+TEST_P(TcpWindow, ReopeningAfterTheCapStillWaitsForAFullSegmentOfCredit) {
+    configure_tcp({.receive_segments = 4});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    for (const auto length : {100U, 1000U, 1000U, 500U}) {
+        receive(peer_.data(aloe::frames::pattern(length)));
+    }
+    const auto closed = collect();
+    ASSERT_EQ(closed.size(), 1U);
+    EXPECT_EQ(closed[0].tcp->window, 0U);
+    c->consume(1100);
+    EXPECT_TRUE(collect().empty()) << "two slots free but only 1420 bytes fit";
+    c->consume(40);
+    const auto opened = collect();
+    ASSERT_EQ(opened.size(), 1U);
+    EXPECT_EQ(opened[0].tcp->window, full_segment);
 }
 
 TEST_P(TcpWindow, BudgetIsCappedAtTheWireMaximum) {
@@ -687,4 +725,21 @@ TEST_P(TcpWindow, TheEdgeTestsHoldAcrossTheTopOfTheSequenceSpace) {
     TcpPeer empty{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 3), TcpSequence{0xfffff9ffU}};
     ASSERT_NO_FATAL_FAILURE(expect_an_empty_segment_at_the_edge_accepted(empty));
     EXPECT_EQ(empty.snd_nxt().value, 0xfffffa00U);
+}
+
+TEST_P(TcpWindow, PureAcksStayWithinThePeersRetractedWindowWithoutMovingTheSendEdge) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto first = c->committed();
+    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(collect().size(), 1U);
+    for (const auto window : std::array<std::uint16_t, 4>{0, 25, 100, 200}) {
+        peer_.set_window(window);
+        receive(peer_.data(aloe::frames::pattern(1)));
+        const auto ack = collect();
+        ASSERT_EQ(ack.size(), 1U);
+        EXPECT_EQ(ack[0].tcp->sequence, first + std::min<std::uint32_t>(window, 100U));
+        EXPECT_EQ(c->committed(), first + 100U);
+        EXPECT_EQ(c->unacknowledged(), 100U);
+    }
 }

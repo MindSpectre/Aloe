@@ -239,6 +239,50 @@ TEST_F(TcpPlacement, AddressesOnlyRssIsUnplaceableOffItsQueue) {
         << "on the picked queue any port does";
 }
 
+TEST_F(TcpPlacement, IncompleteSteeringCannotPlaceEvenOnQueueZero) {
+    auto no_table = aloe::device::round_robin_rss(queues);
+    no_table.table.clear();
+    auto no_key       = aloe::device::round_robin_rss(queues);
+    no_key.key_length = 0;
+    auto udp_only     = aloe::device::round_robin_rss(queues);
+    udp_only.types    = {.ipv4_udp = true};
+    for (const auto& steering : {no_table, no_key, udp_only}) {
+        aloe::testing::TcpTestDevice device{port_};
+        device.steering_override = steering;
+        for (std::uint16_t index = 0; index < queues; ++index) {
+            aloe::loop::ShardQueueCounters counters;
+            aloe::loop::ShardQueue<aloe::testing::TcpTestDevice> queue{device, index, 16, counters};
+            using Ip = aloe::net::Ipv4<aloe::testing::TcpTestDevice, aloe::net::LearnedNeighbours>;
+            Ip ip{
+                queue, {.address = stack_ip, .prefix = 24}
+            };
+            ASSERT_EQ(ip.learn(peer_ip, peer_mac, now_), Taught::Created);
+            aloe::loop::TimerWheel wheel{1ms, TimePoint{}};
+            aloe::tcp::Stack<Ip> tcp{ip, wheel, {}};
+            const auto failed = tcp.connect({.address = peer_ip, .port = 7}, now_);
+            ASSERT_FALSE(failed.has_value()) << "queue " << index;
+            EXPECT_EQ(failed.error(), aloe::tcp::ConnectError::Unplaceable);
+            EXPECT_EQ(tcp.slots_in_use(), 0U);
+            EXPECT_EQ(tcp.table_size(), 0U);
+        }
+    }
+    EXPECT_TRUE(peer_received().empty());
+}
+
+TEST(TcpPlacementHash, AnUnknownKeyKeepsInboundLookupsOnTheSoftwareHash) {
+    auto steering       = aloe::device::round_robin_rss(queues);
+    steering.key_length = 0;
+    const aloe::tcp::detail::ConnectionTable table{{}, steering};
+    const aloe::device::FlowTuple flow{.source           = peer_ip,
+                                       .destination      = stack_ip,
+                                       .source_port      = 40000,
+                                       .destination_port = 7,
+                                       .protocol         = aloe::wire::Ipv4Protocol::Tcp};
+    const auto hash = table.base_hash(steering, flow, std::nullopt);
+    EXPECT_EQ(table.base_hash(steering, flow, hash + 1U), hash)
+        << "a segment carrying the card's hash and one without must find the same connection";
+}
+
 TEST_F(TcpPlacement, DisabledSteeringCannotReachNonzeroQueue) {
     aloe::testing::TcpTestDevice device{port_};
     device.steering_override = aloe::device::RssDescription{};  // off: every frame lands on queue 0

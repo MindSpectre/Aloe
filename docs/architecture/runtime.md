@@ -136,7 +136,8 @@ per packet.
   the reverse order.
   **Over a learning brick** (`net::LearnedNeighbours`) it registers the ARP sink in its constructor and its destructor
   removes it before any member goes; on a device with more than one queue it copies the `net::LearnedNeighboursConfig`
-  and sets `report_unsolicited_replies`, so queue 0 reports, without storing them, the replies its siblings solicited;
+  and sets `report_unsolicited_replies`. Queue 0 can then forward replies its siblings solicited and gratuitous ARP
+  requests from local hosts even for addresses absent from its own table.
   `forwards_dropped()` counts the forwards that arrived while the destination's slots were all in use.
   `forwards_rejected()` counts the forwards that arrived after the destination closed admission.
   **Over a static brick** (`net::StaticNeighbours`) every shard knows its neighbours from its own table: the stack

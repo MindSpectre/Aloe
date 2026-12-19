@@ -1,0 +1,29 @@
+// Two short packets fill both receive slots with 1332 bytes of credit left. The ACK of the second closes
+// the window. The next packet in flight and a probe at RCV.NXT - 1 both draw zero. Only consuming the last
+// byte of the first packet frees a slot. The update lets the peer resend the refused packet.
+--tcp_receive_segments=2
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460>
++0 > S. 0:0(0) ack 1 win 1460 <mss 1460>
++0 < . 1:1(0) ack 1 win 65535
++0 accept(3, ..., ...) = 4
+
++0 < P. 1:65(64) ack 1 win 65535
++0 > . 1:1(0) ack 65 win 1396
++0 < P. 65:129(64) ack 1 win 65535
++0 > . 1:1(0) ack 129 win 0
++0 < P. 129:193(64) ack 1 win 65535
++0 > . 1:1(0) ack 129 win 0
++0 read(4, ..., 63) = 63
++0.2 < . 128:128(0) ack 1 win 65535
++0 > . 1:1(0) ack 129 win 0
+
++0 read(4, ..., 1) = 1
++0 > . 1:1(0) ack 129 win 1396
++0 < P. 129:193(64) ack 1 win 65535
++0 > . 1:1(0) ack 193 win 0
++0 read(4, ..., 256) = 128
++0 > . 1:1(0) ack 193 win 1460

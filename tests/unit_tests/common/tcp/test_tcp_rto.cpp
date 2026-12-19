@@ -732,3 +732,53 @@ TEST_P(TcpRtoClosedWindow, TheBackoffMovesAtAClosedWindow) {
     EXPECT_EQ(tcp_->counters().retransmits, 3U);
     EXPECT_EQ(c_->retransmit_count(), 0U);
 }
+
+TEST_P(TcpRto, AClosedWindowProbeDoesNotReleaseTheOtherLostSegments) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    }
+    const auto sent = collect();
+    ASSERT_EQ(sent.size(), 3U);
+    peer_.set_window(0);
+    receive(peer_.ack());
+    advance(200ms);
+    const auto probe = collect();
+    ASSERT_EQ(probe.size(), 1U);
+    EXPECT_EQ(probe[0].tcp->sequence, sent[0].tcp->sequence);
+    ASSERT_EQ(c->lost_bytes(), 200U);
+    receive(peer_.ack());
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(c->lost_bytes(), 200U);
+    peer_.set_window(250);
+    receive(peer_.ack());
+    const auto second = collect();
+    ASSERT_EQ(second.size(), 1U);
+    EXPECT_EQ(second[0].tcp->sequence, sent[1].tcp->sequence);
+    EXPECT_EQ(c->lost_bytes(), 100U);
+    peer_.set_window(300);
+    receive(peer_.ack());
+    const auto third = collect();
+    ASSERT_EQ(third.size(), 1U);
+    EXPECT_EQ(third[0].tcp->sequence, sent[2].tcp->sequence);
+    EXPECT_EQ(c->lost_bytes(), 0U);
+}
+
+TEST_P(TcpRto, AnAdvancingAckClosesTheWindowBeforeTheResendPass) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(aloe::frames::pattern(2000)), 2000U);
+    const auto sent = collect();
+    ASSERT_EQ(sent.size(), 2U);
+    advance(200ms);
+    ASSERT_EQ(collect().size(), 1U);
+    peer_.set_window(0);
+    receive(peer_.ack(sent[0]));
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(c->lost_bytes(), 540U);
+    peer_.set_window(540);
+    receive(peer_.ack());
+    ASSERT_EQ(collect().size(), 1U);
+    EXPECT_EQ(c->lost_bytes(), 0U);
+}

@@ -42,8 +42,8 @@ them on top of it.
   checksum offloads it verifies on receive or fills on transmit, and `tx_reclaim`, whether `reclaim` does
   anything. Anything absent gets its software fallback in the stack above, never inside the device.
 - **`aloe::device::RssDescription`**, **`aloe::device::FlowTuple`**, **`aloe::device::queue_for`** -- the steering rule.
-  `queue_for(description, flow)` is a pure function of what the device reports, so the runtime can
-  predict which queue any flow lands on. `aloe::device::toeplitz_hash` is the hash cards compute.
+  When `description.predictable(flow.protocol)` holds, `queue_for(description, flow)` predicts the queue
+  the flow lands on. Otherwise its zero result is a fallback. `aloe::device::toeplitz_hash` is the hash cards compute.
 - The addresses, protocol numbers and checksums a device speaks in -- `wire::MacAddress`,
   `wire::Ipv4Address`, `wire::Ipv4Protocol`, `wire::ipv4_pseudo_header_sum` -- come from the
   [wire](wire.md) module, which the device layer links. A `FlowTuple` carries the protocol as
@@ -64,9 +64,11 @@ them on top of it.
   go. `loans_outstanding(queue)` counts what is still held. Impairment and the clock are on the
   [fixtures page](fixtures.md).
 - **`aloe::ethdev::Eal`** starts DPDK once per process. **`aloe::ethdev::Port`** wraps one DPDK
-  port: it configures the queues, the MTU, every checksum offload the driver has but the tap driver's
-  transmit checksums (see the loan below), and receive-side scaling under Aloe's key when the driver has
-  that. A physical card, `net_tap`, `net_ring` and `net_null` are all just ports. A port claims its
+  port. It configures the queues, the MTU, checksum offloads and receive-side scaling under Aloe's key
+  when available. It skips transmit checksums on tap (see the loan below) and receive TCP and UDP
+  checksums on `net_virtio` and `net_virtio_user`. Either receive offload lets the host deliver verified TCP
+  segments with unfinished checksums. With both off, TCP can validate the bytes in software.
+  A physical card, `net_tap`, `net_ring` and `net_null` are all just ports. A port claims its
   device through DPDK's ownership API, so a second `Port` on the same name fails without disturbing the
   first. The loan is the mbuf's reference count, raised by `lend` and read by `lent`; `reclaim` is
   `rte_eth_tx_done_cleanup`, probed once after the start, which the ring, null and tap drivers lack and
@@ -164,10 +166,18 @@ transmit and on receive, so a packet pool is only ever touched by its queue's th
 wins over speed. Scripted impairment, loss, duplication, reordering and delay, sits on a port's egress;
 see the [fixtures page](fixtures.md).
 
-**Ethdev reports what is in effect.** A driver that cannot set the MTU keeps its own, one that
-cannot update or read the indirection table is assumed to hold DPDK's default round-robin table,
-and one that cannot report its key is assumed to hold Aloe's key truncated to its size. A table
-whose size is not a power of two is not used: `queue_for` masks the hash, as cards do. Of the two
+**Ethdev reports what is in effect.** A driver that cannot set the MTU keeps its own. With RSS
+enabled, `steering()` starts with the configured hash types and replaces them with the types the
+driver reports on readback. Ethdev requests Toeplitz when the driver advertises it. By default the driver
+must explicitly report Toeplitz for Aloe to predict the queue. The build option
+[`ASSUME_RSS_DEFAULT_ALGORITHM`](../guides/getting-started.md#options) defaults to `UNKNOWN`.
+Set it to `TOEPLITZ` only if every port reporting `RTE_ETH_HASH_FUNCTION_DEFAULT` uses ordinary
+Toeplitz. This assumption applies only to a successful readback reporting `DEFAULT`. An explicit
+algorithm always takes precedence. Other algorithms, one-sided input fields and checksum hashing still
+leave the key unavailable. Both modes require a usable key and a complete indirection table from the
+driver. An unknown key has length zero and an unknown or incomplete table is empty. Either makes outbound placement
+unavailable, including on queue 0. With RSS off, every flow reaches queue 0. Ethdev uses only
+power-of-two table sizes because `queue_for` masks the hash, as cards do. Of the two
 drivers the CI tests use, the ring driver has no RSS and sets no MTU, and the null driver implements
 every RSS call. A port's MTU is at most what one mbuf of its pools carries.
 

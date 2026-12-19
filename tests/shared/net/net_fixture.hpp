@@ -118,13 +118,15 @@ namespace aloe::testing {
 
         /// The brick built with `config` and the neighbour configuration `neighbours`.
         explicit BasicNetFixture(const net::Ipv4Config& config                  = stack_config(),
-                                 const typename NeighboursT::Config& neighbours = {})
-            : ip_{queue_, config, neighbours} {
+                                 const typename NeighboursT::Config& neighbours = {},
+                                 const std::uint16_t queues                     = 1)
+            : port_{fabric_.add_port({.mac = stack_mac, .queues = queues, .pool_size = 64, .offloads = GetParam()})},
+              ip_{queue_, config, neighbours} {
         }
 
         fabric::Fabric fabric_;
         fabric::Port& harness_ = fabric_.add_port({.mac = harness_mac, .pool_size = 64, .offloads = GetParam()});
-        fabric::Port& port_    = fabric_.add_port({.mac = stack_mac, .pool_size = 64, .offloads = GetParam()});
+        fabric::Port& port_;
         loop::ShardQueueCounters counters_;
         loop::ShardQueue<fabric::Port> queue_{port_, 0, ring_capacity, counters_};
         Ipv4 ip_;

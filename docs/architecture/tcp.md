@@ -408,10 +408,11 @@ the cause even when the connection ends without an application event.
 |             | `data_segments_sent`              | Committed data segments queued.                                                                                                                                                                                 |
 |             | `pure_acks_sent`                  | ACKs without data, from `flush`, the immediate-ACK exceptions, the challenges and the delay timer; probes are counted apart.                                                                                    |
 |             | `control_segments_sent`           | SYN, SYN-ACK and FIN transmissions: first sends, resends and copies alike.                                                                                                                                      |
-|             | `resets_sent`                     | RSTs: from `abort`, `release` and keepalive's end, and the replies to a segment with no connection, to a bad ACK or a new SYN in `SynReceived`, to an MSS below the floor and to data on a released connection. |
+|             | `resets_sent`                     | RSTs sent on abort, release, keepalive failure or a rejected segment, including an unacceptable non-RST ACK in either handshake state.                                                                          |
 |             | `challenge_acks_sent`             | Challenge ACKs the limiter let go (RFC 5961): sent at once, or left for the flush when the device refused them. Each is also one of `pure_acks_sent` once it leaves.                                            |
 |             | `acks_rate_limited`               | Answers the limiter held back: challenge ACKs, ACKs for a refused segment that occupies no sequence space or carries a SYN, and the SYN-ACK again for the peer's SYN again in `SynReceived`.                    |
 |             | `window_updates`                  | Segments that extended the advertised right edge; a restating ACK too, when rounding its field up moved it.                                                                                                     |
+|             | `window_retractions`              | Segments that moved the right edge back to RCV.NXT because every packet slot held in-order data.                                                                                                                |
 |             | `out_of_order_held`               | Segments held above a gap.                                                                                                                                                                                      |
 |             | `out_of_order_released`           | Held out-of-order segments released to make room for a lower sequence.                                                                                                                                          |
 |             | `sack_acks_sent`                  | Pure ACKs that carried SACK blocks.                                                                                                                                                                             |
@@ -504,7 +505,7 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 | `receive_pool`                      | 2048         | Shared nodes for in-order overflow and packets held above gaps.                                                                                                      | zero, or `receive_pool + connections * receive_reserved` above 2^32 - 2                                               |
 | `receive_reserved`                  | 1            | Nodes per connection slot for in-order data, used first. Zero shares all receive nodes.                                                                              | above `receive_segments`                                                                                              |
 | `send_segments`                     | 32           | Data segments one connection may keep in its retransmission queue: the send cap. The FIN's entry, set aside at Established, is beyond it.                            | zero                                                                                                                  |
-| `send_pool`                         | 2048         | Retransmission-queue nodes shared by every connection of the shard; each synchronized connection has one set aside for its FIN.                                      | zero                                                                                                                  |
+| `send_pool`                         | 2048         | Retransmission-queue nodes shared by every connection of the shard; each synchronized connection has one set aside for its FIN.                                      | at most `connections`                                                                                                 |
 | `ephemeral_first`, `ephemeral_last` | 32768, 60999 | `connect`'s local ports, inclusive.                                                                                                                                  | empty, or containing port 0                                                                                           |
 | `rto_initial`                       | 1 s          | The RTO before the first round-trip sample, Linux's `TCP_TIMEOUT_INIT`; the SYN and SYN-ACK back off from it.                                                        | not positive, outside `rto_min..rto_max`, or too large to double `retries` times within a quarter of `core::Duration` |
 | `rto_min`                           | 200 ms       | The floor of the RTO's deviation term, so the RTO is at least `srtt + rto_min`; Linux's `TCP_RTO_MIN`.                                                               | not positive, or below the wheel's resolution                                                                         |
@@ -615,7 +616,7 @@ and what the ACKs delivered; `LossRecovery` the recovery state, open, recovery o
 for a peer without SACK, the policy's state and the undo's record; `RateReduction` the rate reduction's counts, what the
 ACKs of an episode delivered and what it sent, the flight on entry and the window in recovery; `Rack` RACK's segment and
 round trip, the minimum round trip, whether reordering was seen and the reordering window's multiplier and its
-persistence; `TailProbe` whether a probe is in flight and where it ends, whether its verdict is open and whether a
+persistence; `TailProbe` whether a probe is in flight, its range, whether its verdict is open and whether a
 round-trip sample was taken since; and `WindowUse` whether the window limited a send of the round and the most in flight
 in it. The parts an in-order segment and an in-order ACK touch sit together at the front of the block, `Keepalive`
 beside the timestamps, which the same step writes, the window's use, the blocks, the limiter's stamp and the delayed
@@ -705,6 +706,10 @@ other. With the default a driver without reclaim costs a resend one tick; a depl
 sets the bound to zero. An RTO resend backs off only once TX accepts it. None of the drivers CI runs on holds a
 transmitted mbuf once its frame has gone (see the [device layer](device.md)), so on CI the deferral and the copy are
 reached only on a fabric port with `Held` loans, in unit tests.
+
+The ordinary resend pass leaves a marked segment pending until the peer's advertised window covers its end.
+The RTO can still send the head as a zero-window probe. An ACK that keeps the window closed releases no
+ordinary resends. A later update can let them go immediately.
 
 The resend pass, Linux's `tcp_xmit_retransmit_queue`, sends the entries marked lost, lowest sequence first, each through
 that resend, and stops when the congestion window allows no more (RFC 8985 9.3 holds a resend to the window as it holds
@@ -852,7 +857,8 @@ order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 596
    The half-open connection stays as it was and its SYN-ACK's timer runs on, as Linux's `tcp_check_req` hands such a
    segment back to the listener before it checks the window, and the listener discards a RST.
 1. PAWS, as the note above says.
-2. The sequence check against RCV.NXT and the offered edge, with four outcomes. *Refused*: entirely before RCV.NXT,
+2. The sequence check uses RCV.NXT and the last edge sent, including a zero window at the packet cap.
+   There are four outcomes. *Refused*: entirely before RCV.NXT,
    starting past the edge, or above a gap with payload that ends past the edge. A RST here is dropped in silence,
    except at RCV.NXT - 1 after the peer's FIN. A SYN past `SynReceived` is challenged; in `SynReceived` the peer's SYN
    again draws the SYN-ACK again and any other SYN an ACK, both through the limiter. Anything else is counted and
@@ -891,8 +897,8 @@ order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 596
    `dropped_out_of_window` and answered at once with the edge restated. A FIN behind it is not taken.
 7. FIN.
 
-**The challenge ACK and the limiter.** A challenge is the connection's pure ACK with the edge restated: SND.NXT,
-RCV.NXT, the window, the timestamps and whatever SACK blocks it holds, counted in `challenge_acks_sent`. A real peer
+**The challenge ACK and the limiter.** A challenge is the connection's pure ACK with the edge restated. It carries
+the pure ACK sequence, RCV.NXT, the window, the timestamps and whatever SACK blocks it holds, counted in `challenge_acks_sent`. A real peer
 that restarted answers it with a RST at our acknowledgement number, RCV.NXT, which resets the connection at step 3; a
 forger off the path never sees it. Between two Aloe stacks, an abort whose RST leaves from an SND.NXT ahead of what the
 peer has, after a loss, is challenged the same way and resets the connection one round trip later. Each challenge goes
@@ -993,15 +999,15 @@ runs these steps in order, the order of Linux's `tcp_ack` and `tcp_fastretrans_a
    its window left alone, since one below the bound on old ACKs never gets this far (see the first checks above);
 2. the cumulative part: the entries it covers freed from the head, `acknowledged()` moved, the round-trip sample;
 3. RACK's state, from the entries the blocks and the cumulative part newly report, and whether reordering showed;
-4. what the ACK says of a tail probe whose verdict is open;
+4. what the ACK says of a tail probe whose verdict is open, then the accepted peer window update before any resend;
 5. reneging: an ACK that leaves at the head an entry the peer had reported received arms the RTO short, at
    `max(srtt / 2, 10 ms)` (Linux's `tcp_check_sack_reneging`), and does nothing more until step 10;
 6. the undo's checks, which may end the episode the ACK found, before anything more is marked;
 7. the end of an episode the ACK covers;
 8. detection: RACK's on a connection that uses SACK, the duplicate count's on one that does not;
 9. the recovery state, which begins, goes on or ends, with the window in recovery; then the resend pass, as far as
-   that window allows, unless the undo held back a partial ACK;
-10. the peer's window, the zero-window probes and the FIN that waited for the window;
+   both windows allow, unless the undo held back a partial ACK;
+10. the zero-window probes and the FIN that waited for the window;
 11. after an ACK that ran detection or moved `acknowledged()`, the send timer: the reordering timer, the tail probe or
     the RTO, at the moment the cumulative part recorded. The wheel is armed here, and before only for a resend of the
     head or for a FIN that waited for the window and that step 10 sends, armed as every first send is. Any other ACK
@@ -1160,12 +1166,19 @@ segment where a stack that counts packets lets out one segment every second ACK:
 less than `mss()`, and a sender that writes only whole messages waits for room for one. A policy whose target is
 unbounded, `NoCongestionControl`, has no rate reduction: what is marked lost goes again as soon as it is marked.
 
-**The undo gives a needless reduction back.** An episode that set a target, a recovery or a timeout, keeps a record from
-its start, as Linux's `tcp_init_undo` does: `acknowledged()` then, the policy's state then, the stamp of its first
-resend, and how many resends may still be reported as duplicates, starting from earlier resends still out and a tail
-probe still in flight. Two signs say the reduction was needless (Linux's `tcp_may_undo`). Every resend of the episode
-was reported as a duplicate (`tcp_try_undo_dsack`); that sign holds after the episode ended too, until the next one
-begins, since the reports trail the resends. Or an ACK that moves `acknowledged()` answers an original: it echoes a
+**The undo gives a needless reduction back.** When a recovery or timeout sets a target, it records `acknowledged()`,
+the policy's state, the stamp of the first resend and the ranges still to be reported as duplicates. Those include
+earlier resends still out and a tail probe still in flight. Two signs say the reduction was needless.
+
+The first sign is a duplicate report for every resend (`tcp_try_undo_dsack`). Each believed D-SACK must match both
+ends of one range in the record. It removes that transmission alone, so a repeated report can count twice only if
+the same bytes were resent twice. A copy that omitted an acknowledged prefix leaves only its suffix in the record.
+The record survives a cumulative ACK freeing the packets and the end of the episode, since reports can arrive late.
+A new reduction, including one for a loss repaired by a tail probe, supersedes it. An idle restart also retires it,
+as does advancing half the sequence space from its start, before those numbers can recur. The record holds up to
+eight unreported ranges per connection (`ResendRanges`). Overflow rules out this sign for the episode.
+
+The second sign is an ACK that moves `acknowledged()` and answers an original. It echoes a
 timestamp older than the episode's first resend, or nothing of the episode has been resent yet, which the busy rule
 makes possible (`tcp_packet_delayed`); that sign is read on a partial ACK in recovery, on the ACK that ends recovery,
 and on an ACK in the loss state, where it recognises a needless timeout. An undo hands the policy its state from the
@@ -1233,6 +1246,10 @@ that raises every event. The dispatch by state tests two states before the synch
 cancelled for keepalive but at `Established` and at its own expiry. A send adds nothing: the `Transmitter` reads `owned`
 only on its timer paths. The benchmark's rerun for these is owed, as its page says.
 
+**FIN reservations leave room for data.** Each connection holds at most one SYN, SYN-ACK or FIN node or a
+reservation for its eventual FIN. The stack requires `send_pool > connections` so even with all slots occupied
+and idle, at least one node remains available for payload. Outstanding data can still fill that headroom.
+
 **A silent peer holds what the caps allow.** A peer that never acknowledges keeps a connection's entries, and
 their packets, until `data_retries` or the user timeout ends the connection. `send_segments` bounds what one
 connection holds and `send_pool` what the shard's connections hold together. When the pool is empty a `connect`
@@ -1244,6 +1261,10 @@ its share for about fifteen minutes, the
 `data_retries` backoff, while the shard's other connections can send no data and open none. A program that talks
 to peers it does not trust sets `user_timeout`, which bounds that hold to the timeout, or sizes `send_pool` for the
 connections it expects to stall.
+
+**An unacceptable ACK during an active open.** In `SynSent`, an ACK that does not acknowledge the submitted
+SYN draws a reset at the incoming ACK number unless it already carries RST (RFC 9293 §3.10.7.3). Either way
+the attempt stays pending with its original timer.
 
 **The handshake's options.** Window scaling (RFC 7323) and SACK-permitted (RFC 2018) are negotiated as the timestamps
 are: with `window_scaling` and `sack` on, the defaults, every SYN offers both, a SYN-ACK answers each option the peer's
@@ -1285,12 +1306,11 @@ slots outlast the window for any stream whose segments average half a full one o
 full-sized segment wherever the receive side asks, so a peer with a small MSS is acknowledged every second
 segment too.
 
-**The offer moves by full segments, and never back.** A segment that carries an ACK offers the edge
-`rcv_nxt + (budget - unread)`, with `unread` the in-order bytes; what is held above a gap sits between RCV.NXT
-and the edge and changes nothing. That edge replaces the one already offered only while a packet slot is free,
-counting both chains, so a connection at its cap stops offering more, and only when it lies at least
-`min(budget / 2, mss())` beyond it, RFC 1122's rule against silly windows (4.2.3.3), which also keeps a closed
-window closed until a full segment fits. A read queues a window update of its own only when the window it could
+**The offer grows by full segments.** A segment that carries an ACK normally offers the edge
+`rcv_nxt + (budget - unread)`, with `unread` the in-order bytes. What is held above a gap sits between RCV.NXT
+and the edge and changes nothing. The offer grows only while a packet slot is free across both chains and the
+new edge lies at least `min(budget / 2, mss())` beyond the previous one. This is RFC 1122's rule against silly
+windows (4.2.3.3). A read queues a window update of its own only when the window it could
 offer is at least twice the one on offer, Linux's rule in `__tcp_cleanup_rbuf`: that covers a window that had
 closed or nearly closed, and leaves every other movement of the edge to the segments that leave anyway, so a
 small read costs nothing.
@@ -1306,7 +1326,7 @@ handshake makes the first offer from the connection's budget, scaled: 370688 >> 
 small cap or against a small MSS that can be less than the handshake's field said, which no data has relied on yet. The
 field is the distance from RCV.NXT to the edge shifted right by the scale and rounded up to the unit, as Linux's
 `tcp_select_window` and `__tcp_select_window` round, and the connection records the edge the peer reconstructs from the
-field, never the one it computed, so the edge never moves left as the peer sees it. It can move right with nothing
+field. Rounding can only move the edge right. It can do so with nothing
 consumed: each segment that leaves after RCV.NXT moved rounds again from the new RCV.NXT and can add up to a unit less a
 byte, so over many segments the edge can stand ahead of the budget by more than a unit, and a stream of segments no
 larger than the unit, each acknowledged alone, never closes the byte window. Linux's edge creeps the same way. It is
@@ -1353,22 +1373,39 @@ blocks. An in-order segment that carries data and the peer's FIN while something
 step releases what is held, so no hole is reported filled, and its ACK goes as an in-order FIN's does, at the `flush` in
 `Established`. That ACK is the segment's only one: none leaves for its data before the FIN step has dropped the blocks.
 
-**Two limits on what is held, independent of each other.** The byte window is the limit the peer obeys: when
-unread bytes fill it the peer stops and nothing is lost. Separately, a connection holds at most
-`receive_segments` packets, in order and above a gap together. A stream of short unread segments can reach this cap
-first. A window of W bytes over S slots fits while the segments average W / S bytes or more, half a full segment
-with the default window. When the receiver cannot make room, it counts the drop (`dropped_no_slot` or
-`dropped_no_node`, or `dropped_out_of_order` above a gap) and immediately restates the offered edge. The peer's
-retransmission recovers the data.
-`receive_window` and `receive_segments` are the controls for a feed of small segments: more slots under the same
-window. Where a backlog sits depends on who has stopped. When one thread runs the loop and the application is
-busy, the loop does not run, so the backlog waits in the device's receive ring and the peer can send no more than
-the window it was last offered; the slots fill when the stack runs and the application does not read, across
-ticks or beside a stalled reader on another core. Linux answers an in-order segment it cannot queue for memory
-with a zero window, the one case where its edge moves left (`tcp_select_window`), and collapses small buffers into
-fewer under memory pressure, as TCPDirect and Onload copy theirs; whether Aloe closes the window at the cap, or
-copies there, is open as issue #39, and the rule lives in one function of the `Receiver` so the answer changes
-one place.
+**The packet cap can close the window.** A connection holds at most `receive_segments` packets across both
+chains. A stalled reader can fill every slot with short packets while the byte window still has room. When
+every slot holds in-order data, the next ACK advertises zero, including a piggybacked ACK or an immediate answer
+to a refused segment. Even the ACK of the last packet can stop the peer before a drop. This is the only case
+where Aloe retracts the edge. RFC 9293 discourages shrinking the window and requires senders to cope with it.
+Linux also advertises zero on a receive allocation failure (`ICSK_ACK_NOMEM` in `tcp_select_window`).
+
+Only a successful send records the new edge at RCV.NXT and counts a retraction in `window_retractions`.
+Subsequent probes see zero. A packet already in flight can still be lost, counted in `dropped_no_slot` before
+the ACK leaves or `dropped_out_of_window` afterwards. Once `consume` frees a slot and the byte threshold above
+is met, the ordinary window update reopens the window at the next flush or on an outgoing segment. The
+application sees the usual `Readable` event and can inspect `receive_window()`. There is no new event.
+
+While a packet above a gap can give way, the window stays open for the missing data. Running out of shared nodes
+alone also leaves the edge intact. Another connection may return those nodes, with no read on this one to
+trigger a window update. Refusals still count in `dropped_no_node` or, above a gap, `dropped_out_of_order`.
+
+**Keep the packets intact.** In the [two-stack test](../../tests/unit_tests/common/tcp/test_tcp_two_stacks.cpp)
+`AStalledReaderStopsAShortSegmentFloodAndRestartsItWithoutATimeout`, two fabric ports run with TCP defaults
+and 64-byte payloads like the tick-to-trade benchmark. The client sends batches of 32 every 2 ms of simulated
+time. Reading every batch saw no retractions in 512 packets. With the loop still running but the reader
+stalled, the next 512 filled the slots in 32 ms with 32768 bytes unread. During another 300 ms the client
+sent one probe. One exchange after the read it could send again. No data was dropped and no RTO fired.
+
+For comparison, a local experiment on the same 332 ms stall packed adjacent packets whenever the queue
+reached 512. Each pass walked from the head, appending the next packet's whole payload whenever it fit in
+the current packet's tailroom (2048-byte fabric buffers). This accepted all 339968 bytes in 355 packets,
+at the cost of 12 walks and 317248 payload bytes copied on the shard. Both checksum modes gave the same
+counts. This synthetic run measures buffering during a stall. The frequency of stalls in production depends
+on the reader. Copying let the sender queue more data while the reader made no progress. With a single
+exchange needed to restart the sender, Aloe keeps the zero-copy receive path and applies backpressure.
+For a feed of short segments, increase `receive_segments` under the
+same `receive_window` to buffer more packets.
 
 **Progress when other readers stall.** Each connection slot has `receive_reserved` nodes for in-order data.
 The first packets in the readable queue use that allowance. Further packets borrow from `receive_pool`.
@@ -1379,8 +1416,7 @@ even when other connections hold every shared node. Setting the allowance to zer
 The shard uses one fixed array and a free list. Reservations are counts. Joining a run of packets charges as
 many as fit to the connection's unused allowance and frees the same amount of shared capacity. Consuming a
 whole packet returns shared capacity first. A partial read keeps the node until the last byte is consumed.
-Releasing a connection returns all its nodes. These changes move no payload and leave the advertised window
-policy unchanged.
+Releasing a connection returns all its nodes. These changes move no payload.
 
 For example, `TcpConfig{.receive_reserved = 32}` protects 32 in-order packets per slot, with 2048 shared
 nodes and the same 512-packet cap per connection. With 1024 slots the shard allocates 34816 nodes. At 24 bytes
@@ -1476,7 +1512,8 @@ connection is closing on. A refused immediate ACK stays queued for the next `flu
 
 On a connection that uses SACK, three duplicates start the peer's fast retransmit and the blocks carry everything
 else, so from the fourth segment above a gap on, until RCV.NXT moves, the answer is owed to the `flush` of the same
-tick: one pure ACK per connection, with the blocks as they then stand. A burst of thirty segments behind one loss
+tick: one pure ACK per connection, with the blocks as they then stand. In-order progress resets the quota,
+including progress through a joined run. This also covers a full sequence wrap between gaps. A burst of thirty segments behind one loss
 costs four ACKs, not thirty, and the peer still learns everything within the tick. Linux sends three and batches
 the rest on a timer of at most a millisecond (`__tcp_ack_snd_check`); the `flush` is the boundary a polling stack
 already has. An answer that also acknowledges in-order data not yet acknowledged goes at once and is not one of
@@ -1487,9 +1524,10 @@ them (`__tcp_ack_snd_check` sends at once when SACK is off): such a sender reads
 third starting fast retransmit and each one, whether it inflates the window by a segment (RFC 5681 3.2) or, as Aloe's
 and Linux's do, takes a segment out of what it counts in flight, letting it send new data while it recovers.
 
-A duplicate ACK stays a duplicate. The ACK sent at once for a segment above a gap, a duplicate or any refused segment
-restates the edge already offered, whatever `consume` has freed since: RFC 5681 counts an ACK as a duplicate only when
-its window equals the last one's, and Onload freezes the edge the same way. The ACK owed to the `flush` is an ordinary
+Except when the packet cap closes the window, the ACK sent at once for a segment above a gap, a duplicate
+or any refused segment restates the edge already offered, whatever `consume` has freed since. RFC 5681 counts
+an ACK as a duplicate only when its window equals the last one's, and Onload freezes the edge the same way.
+The ACK owed to the `flush` is an ordinary
 one and may move the edge. A restating ACK that leaves never puts a connection on the ACK list. When the connection was
 already queued for the flush and its ordinary offer would move the edge, it stays queued and the flush sends that
 update; otherwise the restating ACK does the queued ACK's work and nothing more leaves, so the peer is not handed an
@@ -1545,6 +1583,8 @@ and with every port of the range in use or waiting `connect` answers `NoPort`.
 **The terminal ACK goes before `Closed`.** If the last ACK of a close cannot reach the TX ring, the connection
 keeps its state and `flush` retries the ACK. TX can also accept an ACK prompted by a duplicate FIN. On success
 `connections_closed` counts the close. An owned connection raises `Closed` once. It has no final ACK deadline.
+The first FIN closes the receive stream even while the connection stays in `FinWait2`. A second FIN cannot
+advance RCV.NXT or raise `PeerClosed` again. A retransmission of the original FIN still draws an ACK.
 
 **After release the final ACK has a deadline.** The life-cycle timer starts a one-shot grace period of
 `tx_timeout` (1 s by default) once the connection is released, the peer's FIN is in, our FIN is acknowledged
@@ -1559,9 +1599,13 @@ the slot immediately. Neither expiry counts as a successful close.
 
 **A queued control segment has a number before it goes.** `committed()` includes sequence space assigned to a
 SYN or FIN, and `unacknowledged()` measures from SND.UNA to that committed edge. SND.NXT advances on successful
-submission to the TX ring. The ACK ceiling, the bounds for ordinary SACK blocks, flight accounting, and the
-sequence on a pure ACK or RST use the submitted edge. A SYN waiting for ARP or a FIN waiting for the peer's
-window leaves that edge where it was.
+submission to the TX ring. The ACK ceiling, the bounds for ordinary SACK blocks, flight accounting and the
+sequence on a RST use the submitted edge. A SYN waiting for ARP or a FIN waiting for the peer's window
+leaves that edge where it was.
+
+A pure ACK uses SND.NXT unless the peer has retracted its window behind data already sent. In that case
+the ACK uses the peer's right edge, SND.UNA + SND.WND. At a zero window this is exactly the sequence the
+peer expects. The peer can acknowledge replies while its reader stalls. SND.NXT and the flight stay intact.
 
 **A released connection finishes its close.** A connection `release()` handed to the stack during its close is the same
 block in the same slot, `owned()` false again, and it goes on as a full connection: its FIN and whatever data is
@@ -1621,11 +1665,11 @@ Linux's `tcp_timewait_state_process` takes it:
 1. A segment that passed PAWS, exactly at RCV.NXT, empty or a RST: a RST ends the wait, counted in `time_wait_reset`;
    anything else restarts the wait, moves TS.Recent and draws no answer.
 2. A SYN with neither RST nor ACK that passed PAWS, whose sequence number is above RCV.NXT or, on a connection that uses
-   timestamps, whose value is strictly newer than TS.Recent, to a port with a listener (RFC 6191): the wait ends,
-   counted in `time_wait_reopened`, and the SYN is taken as any SYN to that listener is, except that the new
-   connection's initial sequence number is the old SND.NXT + 65535 + 2, or one when that is zero, above every number
-   the old connection used. Should the open then refuse the SYN, for want of a route, a node or a slot, or for the
-   peer's MSS, the wait is over all the same.
+   timestamps, whose value is strictly newer than TS.Recent, may reopen the tuple at a listener (RFC 6191).
+   The route, peer MSS, send node and slot must all pass admission first. A released wait can supply its own
+   slot. An owned wait needs a separate slot for the new connection. Refusal leaves the old flow and deadline
+   intact. On admission `time_wait_reopened` counts one and the new initial sequence number is the old SND.NXT
+   plus 65537, or one if that sum wraps to zero.
 3. Any other RST is dropped in silence.
 4. Everything else, a FIN that comes again, data, an ACK out of place, a SYN that is not newer or found no listener,
    restarts the wait when it carries an ACK or failed PAWS, and is answered with `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>`,
@@ -1672,8 +1716,8 @@ not copied: the undo gives the policy back its state as the episode began, and `
 it has and the one it had, and of the two targets. Not built and not planned: receive-window auto-tuning, since the
 window is what the configuration says from the handshake on; and Linux's timer for compressing the ACKs of out-of-order
 arrivals and its adaptive delayed ACK, since the `flush` of the tick does the first job and the delay is one fixed
-duration. Not built yet: copying small held segments into fewer packets, as Linux's `tcp_collapse` does under memory
-pressure, which waits on the question of the window at the cap above, issue #39. The life cycle leaves out, on purpose:
+duration. Aloe closes the window at the packet cap instead of copying small held segments into fewer packets
+as Linux's `tcp_collapse` does under memory pressure. The life cycle leaves out, on purpose:
 a table of its own for TIME_WAIT, as Linux's `inet_timewait_sock`, since the wait lives in the connection's slot and a
 client holds few connections, so a server whose closes fill the table is after phase 2; reusing a four-tuple in
 `TimeWait` for `connect`, Linux's `tcp_tw_reuse`, which Linux allows on loopback alone by default; a FIN-WAIT-2 timer
@@ -1783,10 +1827,10 @@ Where an RFC leaves the choice and Aloe does not do what Linux does:
   was sent after the timeout, which its F-RTO sends (`tcp_process_loss`).
 - **A duplicate report of the highest reported entry, when it was resent, counts as reordering**; Linux's
   `tcp_check_sack_reordering` counts one only below the highest sequence reported.
-- **The undo's count of resends**: a resend counts once it has left, where Linux's `tcp_retransmit_skb` counts the
-  attempt, one the busy rule defers included; a duplicate report counts one resend, where Linux counts the segments it
-  covers; a tail probe counts while it is in flight, where `tcp_init_undo` counts it while its verdict is open; and the
-  probe's own duplicate report, which settles its verdict, takes nothing off an episode's count, where Linux's takes it.
+- **The undo records each resend's range** once it has left. Linux's `tcp_retransmit_skb` counts the attempt, even
+  one the busy rule defers. A duplicate report must match a recorded range exactly. Linux counts the segments the
+  report covers. A tail probe counts while in flight, where `tcp_init_undo` counts it while its verdict is open.
+  The probe's own duplicate report settles an open verdict without counting towards undo of an earlier reduction.
 - **The rule on growth records the most in flight in the round**, `in_flight()`; Linux's `tcp_cwnd_validate` records
   everything outstanding, reported segments included (`packets_out`).
 - **A round-trip sample is taken from the echo of a partial ACK that frees no whole entry**; Linux takes none there,

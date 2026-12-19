@@ -268,23 +268,6 @@ namespace aloe::tcp::detail {
             return duplicate_segments_ <= resent_segments_ ? DuplicateReport::Believed : DuplicateReport::Disbelieved;
         }
 
-        /// `block` names, whole, a queued entry that was resent, whatever its marks: a duplicate report of it is one of
-        /// a resend, as Linux's `tcp_sacktag_one` counts a buffer with `TCPCB_RETRANS`.
-        [[nodiscard]] bool names_resend(const Pool& pool, const wire::TcpSackBlock& block) const noexcept {
-            for (std::uint32_t index = chain_.head; index != no_node;) {
-                const Entry& entry = pool.node(index);
-                index              = entry.next;
-                if (!entry.first.before(block.end)) {
-                    return false;
-                }
-                if (entry.resent() && !entry.first.before(block.first) &&
-                    !(entry.first + entry.length).after(block.end)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         /// `block` names, whole, a queued entry that was resent and is marked received.
         [[nodiscard]] bool names_reported_resend(const Pool& pool, const wire::TcpSackBlock& block) const noexcept {
             for (std::uint32_t index = chain_.head; index != no_node;) {
@@ -319,9 +302,10 @@ namespace aloe::tcp::detail {
         /// (`SentSegment::mark_resent`); a tail probe's, of an entry not marked, is neither.
         void clear_lost(Pool& pool, const std::uint32_t index) noexcept {
             if (Entry& entry = pool.node(index); std::exchange(entry.lost, false)) {
-                lost_bytes_       -= outstanding(entry, acknowledged_);
-                entry.resend_out   = true;
-                entry.mark_resent  = true;
+                lost_bytes_        -= outstanding(entry, acknowledged_);
+                entry.resend_out    = true;
+                entry.mark_resent   = true;
+                entry.resend_first  = entry.transmitted_range().first;
             }
             clear_waiting(pool, index);
         }
@@ -404,8 +388,7 @@ namespace aloe::tcp::detail {
         }
 
         /// The resends a lost mark owed that are out, their entries neither reported nor acknowledged: Linux's
-        /// `retrans_out`. Walks the queue; the undo asks it as an episode begins and on a partial ACK that answered an
-        /// original.
+        /// `retrans_out`. Walks the queue on a partial ACK that answered an original.
         [[nodiscard]] std::uint32_t resends_out(const Pool& pool) const noexcept {
             std::uint32_t out = 0;
             for (std::uint32_t index = chain_.head; index != no_node; index = pool.node(index).next) {
@@ -419,7 +402,7 @@ namespace aloe::tcp::detail {
         /// Some entry neither reported nor acknowledged was resent by an episode, out or marked lost again since
         /// (`SentSegment::mark_resent`): Linux's `tcp_any_retrans_done`, which reads `retrans_out` and the head's
         /// `TCPCB_EVER_RETRANS`. A tail probe's second transmission alone is no episode's resend and counts for
-        /// nothing. Walks the queue; the undo asks it as an episode begins and as one ends.
+        /// nothing. Walks the queue as an episode ends.
         [[nodiscard]] bool resent_unacknowledged(const Pool& pool) const noexcept {
             for (std::uint32_t index = chain_.head; index != no_node; index = pool.node(index).next) {
                 if (const Entry& entry = pool.node(index); entry.mark_resent && !entry.reported) {

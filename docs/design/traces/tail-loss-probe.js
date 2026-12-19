@@ -117,7 +117,7 @@ Aloe.trace({
       "lane": "transmitter",
       "call": "Transmitter::resend",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "The probe is the last segment sent, 201:301 (RFC 8985 7.3), in its own packet: still lent, so the device is asked to reclaim, and the fabric gives back every finished loan. New headers, TS val 30, lent again. Nothing is marked lost and the window is untouched: a probe is not a loss. The probe is in flight with its verdict open, and the timer goes back to the RTO's moment.",
+      "text": "The probe is the last segment sent, 201:301 (RFC 8985 7.3), in its own packet: still lent, so the device is asked to reclaim, and the fabric gives back every finished loan. New headers, TS val 30, lent again. Nothing is marked lost and the window is untouched: a probe is not a loss. The probe is in flight with its verdict open, and the timer goes back to the RTO's moment. A recovery that starts while this probe is in flight will include 201:301 in its undo record.",
       "wire": {
         "dir": "out",
         "segment": "P. 201:301(100) ack 1 win 46336 <nop,nop,TS val 30 ecr 110>"

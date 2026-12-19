@@ -129,16 +129,26 @@ namespace aloe::tcp::detail {
             return &block;
         }
 
-        /// A slot for a SYN a listener took: bound, SynReceived, not owned, opened, with `isn` as its initial sequence
-        /// number when one is given (`IsnGenerator::after`, for a SYN that ended a wait on the four-tuple) and the
-        /// flow's otherwise; null when the table is full and no released wait gives way.
+        /// Route, MSS and send-node checks have passed. A released wait supplies its own slot. For an owned
+        /// wait secure another slot first, since the application retains its handle and unread bytes.
         [[nodiscard]] ControlBlock* accept_slot(const Endpoint local,
                                                 const Endpoint remote,
                                                 const std::uint32_t base_hash,
-                                                const std::optional<Sequence> isn = std::nullopt) noexcept {
-            const std::optional<std::uint32_t> slot = take_slot();
+                                                ControlBlock* waiting) noexcept {
+            std::optional<Sequence> isn;
+            if (waiting != nullptr) {
+                isn = IsnGenerator::after(waiting->send.nxt);
+                if (!waiting->owned) {
+                    end_wait(*waiting, WaitEnd::Reopened);
+                    waiting = nullptr;  // take_slot now returns the slot just freed
+                }
+            }
+            const auto slot = take_slot();
             if (!slot) {
                 return nullptr;
+            }
+            if (waiting != nullptr) {
+                end_wait(*waiting, WaitEnd::Reopened);
             }
             ControlBlock& block = context_.blocks[*slot];
             block.taken         = true;

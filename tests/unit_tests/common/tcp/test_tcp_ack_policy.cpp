@@ -2,6 +2,7 @@
 #include <aloe/wire>
 #include <cstddef>
 #include <cstdint>
+#include <tuple>
 
 #include <gtest/gtest.h>
 
@@ -15,28 +16,29 @@ namespace {
 
 TEST(TcpAckPolicy, ThreeAboveAGapGoAtOnceAndTheRestAtTheFlushWithSack) {
     AckPolicy policy;
-    const Sequence next{1000};
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now);
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now);
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now);
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Flush);
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Flush);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Flush);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Flush);
 }
 
 TEST(TcpAckPolicy, EveryOneGoesAtOnceWithoutSack) {
     AckPolicy policy;
     for (int index = 0; index < 10; ++index) {
-        EXPECT_EQ(policy.on_out_of_order(Sequence{1000}, false), Ack::Now) << index;
+        EXPECT_EQ(policy.on_out_of_order(false), Ack::Now) << index;
     }
 }
 
 TEST(TcpAckPolicy, TheCountStartsAgainWhenRcvNxtMoves) {
     AckPolicy policy;
     for (int index = 0; index < 3; ++index) {
-        EXPECT_EQ(policy.on_out_of_order(Sequence{1000}, true), Ack::Now);
+        EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
     }
-    EXPECT_EQ(policy.on_out_of_order(Sequence{1000}, true), Ack::Flush);
-    EXPECT_EQ(policy.on_out_of_order(Sequence{2000}, true), Ack::Now);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Flush);
+    std::ignore = policy.on_data(1000, 1460, Sequence{2000}, true, false);
+    policy.acknowledged();
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
 }
 
 namespace {
@@ -102,12 +104,12 @@ TEST(TcpAckPolicy, AnAnswerThatAlsoAcknowledgesNewDataIsNotOneOfTheThree) {
     AckPolicy policy;
     const Sequence next{1000 + full};
     EXPECT_EQ(policy.on_data(full, full, next, false, false), Ack::Flush) << "the in-order ACK waits for the flush";
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now) << "uncounted: it acknowledges the segment below the gap";
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now) << "uncounted: it acknowledges the segment below the gap";
     policy.acknowledged();  // that answer left
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now);
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now);
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now);
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Flush) << "three duplicates went: the rest wait for the flush";
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Flush) << "three duplicates went: the rest wait for the flush";
 }
 
 TEST(TcpAckPolicy, OnceTheInOrderAckLeftTheFirstAnswerIsCounted) {
@@ -116,32 +118,55 @@ TEST(TcpAckPolicy, OnceTheInOrderAckLeftTheFirstAnswerIsCounted) {
     EXPECT_EQ(policy.on_data(full, full, next, false, false), Ack::Flush);
     policy.acknowledged();  // the flush sent it
     for (int index = 0; index < 3; ++index) {
-        EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now) << index;
+        EXPECT_EQ(policy.on_out_of_order(true), Ack::Now) << index;
     }
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Flush);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Flush);
 }
 
 TEST(TcpAckPolicy, ARefusedUncountedAnswerLeavesTheNextOneUncounted) {
     AckPolicy policy;
     const Sequence next{1000 + 100};
     EXPECT_EQ(policy.on_data(100, full, next, false, false), Ack::Flush);
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now);
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now) << "refused: the data below the gap is still owed";
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now) << "refused: the data below the gap is still owed";
     policy.acknowledged();
     for (int index = 0; index < 3; ++index) {
-        EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now) << index;
+        EXPECT_EQ(policy.on_out_of_order(true), Ack::Now) << index;
     }
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Flush);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Flush);
 }
 
 TEST(TcpAckPolicy, WithADelayTheFirstAnswerAboveAGapIsUncountedToo) {
     AckPolicy policy;
     const Sequence next{1000 + 100};
     EXPECT_EQ(policy.on_data(100, full, next, false, true), Ack::Delayed);
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
     policy.acknowledged();
     for (int index = 0; index < 3; ++index) {
-        EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Now) << index;
+        EXPECT_EQ(policy.on_out_of_order(true), Ack::Now) << index;
     }
-    EXPECT_EQ(policy.on_out_of_order(next, true), Ack::Flush);
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Flush);
+}
+
+TEST(TcpAckPolicy, AFullSequenceWrapRestoresTheQuotaEvenWhenTheNextGapHasTheSameNumber) {
+    AckPolicy policy;
+    Sequence next{1001};
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_EQ(policy.on_out_of_order(true), Ack::Now);
+        policy.acknowledged();
+    }
+    ASSERT_EQ(policy.on_out_of_order(true), Ack::Flush);
+    policy.acknowledged();
+
+    // Advance one sequence space in 4 KiB pieces, without another out-of-order observation.
+    for (std::uint32_t i = 0; i < (1U << 20U); ++i) {
+        next        = next + 4096U;
+        std::ignore = policy.on_data(4096, 4096, next, false, false);
+        policy.acknowledged();
+    }
+    ASSERT_EQ(next, Sequence{1001});
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(policy.on_out_of_order(true), Ack::Now);
+    }
+    EXPECT_EQ(policy.on_out_of_order(true), Ack::Flush);
 }

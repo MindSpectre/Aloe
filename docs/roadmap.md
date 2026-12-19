@@ -93,7 +93,8 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    copied, with or without loss, and at the cap the lower sequence wins. SACK blocks (RFC 2018) and duplicate SACK
    (RFC 2883) ride on pure ACKs. Window scaling (RFC 7323) with the smallest shift that states the window, over a budget
    of half of what `receive_segments` segments of the connection's MSS hold, 370688 bytes over 512 slots by default, and
-   a field rounded up so the offered edge never moves left. Receiver-side silly window avoidance (RFC 1122) and Linux's
+   a field rounded up to the scale's unit. Only a queue full of in-order packets can retract the edge, advertising
+   zero until a read makes room. Receiver-side silly window avoidance (RFC 1122) and Linux's
    doubling rule for a window update on a read; on a connection that uses SACK, the first three segments above a gap
    answered at once and the rest at the flush; and a delayed ACK, off by default. Landed; the tap cases against a Linux
    sender under netem reordering and loss, which count only on Linux 6.7 or later, and the benchmark's rerun, wait for a

@@ -1494,3 +1494,27 @@ TEST_P(TcpHandshake, ASynAckWithDataKeepsItsWindowUnscaled) {
     receive(peer_.segment(TcpFlags{TcpFlag::Ack}, {}, peer_.snd_nxt() + 2U, c.committed()));
     EXPECT_EQ(c.writable(), 1460U) << "the next segment's field of 1000 is 128000 bytes";
 }
+
+TEST_P(TcpHandshake, AnUnacceptableAckInSynSentDrawsAResetUnlessItIsAReset) {
+    const auto connected =
+        tcp_->connect({.address = aloe::testing::harness_ip, .port = aloe::testing::tcp_peer_port}, now_);
+    ASSERT_TRUE(connected);
+    const auto syn = collect();
+    ASSERT_EQ(syn.size(), 1U);
+    peer_.see(syn[0]);
+    for (const auto bad : {syn[0].tcp->sequence, peer_.rcv_nxt() + 1U}) {
+        receive(peer_.segment({TcpFlag::Rst, TcpFlag::Ack}, {}, peer_.snd_nxt(), bad));
+        EXPECT_TRUE(collect().empty());
+        receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt(), bad));
+        const auto reply = collect();
+        ASSERT_EQ(reply.size(), 1U);
+        ASSERT_TRUE(aloe::testing::is_flags(reply[0], {TcpFlag::Rst}));
+        EXPECT_EQ(reply[0].tcp->sequence, bad);
+        EXPECT_EQ((*connected)->state(), aloe::tcp::State::SynSent);
+        EXPECT_FALSE(poll());
+        EXPECT_EQ(wheel_.pending(), 1U);
+    }
+    EXPECT_EQ(tcp_->counters().resets_sent, 2U);
+    receive(peer_.syn_ack(syn[0]));
+    EXPECT_EQ((*connected)->state(), aloe::tcp::State::Established);
+}

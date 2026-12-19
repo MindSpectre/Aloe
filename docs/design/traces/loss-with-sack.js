@@ -289,7 +289,7 @@ Aloe.trace({
       "lane": "transmitter",
       "call": "Transmitter::resend_lost",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "Resends go before new data. The lost entry's packet is back from the device, so the headers are written over the old ones, a new timestamp among them, and the same packet is lent again. The mark is cleared and the resend counted out against PRR. Nothing is left waiting for RACK, so the timer becomes the RTO.",
+      "text": "Resends go before new data. The lost entry's packet is back from the device, so the headers are written over the old ones, a new timestamp among them, and the same packet is lent again. The mark is cleared and the resend counted out against PRR. The undo record keeps its range, 1:101, so even after the packet is freed only a matching duplicate report can undo this reduction. Nothing is left waiting for RACK, so the timer becomes the RTO.",
       "wire": {
         "dir": "out",
         "segment": "P. 1:101(100) ack 1 win 46336 <nop,nop,TS val 20 ecr 120>"

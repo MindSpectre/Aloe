@@ -34,8 +34,8 @@ namespace aloe::net {
         core::Duration reachable        = std::chrono::seconds{60};
         core::Duration expire           = std::chrono::seconds{120};
         core::Duration request_interval = std::chrono::seconds{1};
-        /// A reply addressed to us about an address this brick does not hold is reported in `resolved()` and not
-        /// stored, so that a loop can forward it to the shard that asked.
+        /// Report replies to us and gratuitous requests from hosts on our subnet in `resolved()` even for
+        /// addresses absent from this brick's table. Only a sibling that holds the entry can use the forward.
         bool report_unsolicited_replies = false;
     };
 

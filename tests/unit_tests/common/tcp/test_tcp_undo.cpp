@@ -35,6 +35,10 @@ namespace {
     using TimePoint          = aloe::core::TimePoint;
     constexpr auto unbounded = std::numeric_limits<std::uint32_t>::max();
 
+    [[nodiscard]] constexpr aloe::wire::TcpSackBlock bytes(const std::uint32_t first, const std::uint32_t end) {
+        return {.first = TcpSequence{first}, .end = TcpSequence{end}};
+    }
+
     /// The stamp `count` milliseconds after the epoch.
     [[nodiscard]] TimePoint ms(const std::int64_t count) {
         return TimePoint{} + std::chrono::milliseconds{count};
@@ -122,18 +126,65 @@ namespace {
 TEST(TcpUndo, EveryResendReportedIsTheFirstSign) {
     Recovery recovery = in_recovery();
     ASSERT_TRUE(recovery.undo_open());
-    recovery.on_resend(ms(20));
-    recovery.on_resend(ms(21));
-    recovery.on_duplicate_report(TcpSequence{2001});
+    recovery.on_resend(ms(20), bytes(1001, 2001));
+    recovery.on_resend(ms(21), bytes(2001, 3001));
+    recovery.on_duplicate_report(bytes(1001, 2001));
     EXPECT_FALSE(recovery.every_resend_reported()) << "one of two";
-    recovery.on_duplicate_report(TcpSequence{3001});
+    recovery.on_duplicate_report(bytes(2001, 3001));
     EXPECT_TRUE(recovery.every_resend_reported());
+}
+
+TEST(TcpUndo, EachReportAnswersForItsOwnRangeOnce) {
+    Recovery recovery = in_recovery();
+    recovery.on_resend(ms(20), bytes(1001, 2001));
+    recovery.on_resend(ms(21), bytes(3001, 4001));
+    recovery.on_duplicate_report(bytes(3001, 4001));
+    recovery.on_duplicate_report(bytes(3001, 4001));
+    EXPECT_FALSE(recovery.every_resend_reported());
+    recovery.on_duplicate_report(bytes(2001, 3001));
+    EXPECT_FALSE(recovery.every_resend_reported()) << "the original between the resends";
+    recovery.on_duplicate_report(bytes(1001, 2001));
+    EXPECT_TRUE(recovery.every_resend_reported());
+}
+
+TEST(TcpUndo, AnOverflowCannotProveTheEpisodeSpurious) {
+    Recovery recovery       = in_recovery();
+    constexpr auto capacity = aloe::tcp::detail::ResendRanges::capacity;
+    for (std::uint32_t offset = 0; offset <= capacity; ++offset) {
+        recovery.on_resend(ms(20), bytes(1001 + offset, 1002 + offset));
+    }
+    for (std::uint32_t offset = 0; offset <= capacity; ++offset) {
+        recovery.on_duplicate_report(bytes(1001 + offset, 1002 + offset));
+    }
+    EXPECT_FALSE(recovery.every_resend_reported());
+    EXPECT_TRUE(recovery.undo_open());
+    EXPECT_TRUE(recovery.answers_original(10U, 20U));
+    recovery.end(TcpSequence{11001});
+    EXPECT_EQ(recovery.window(), 5000U);
+}
+
+TEST(TcpUndo, ARangeCanCrossZeroButCannotSurviveSequenceReuse) {
+    Recovery recovery;
+    recovery.open(TcpSequence{0xffffffbfU});
+    recovery.establish(1000);
+    recovery.begin_recovery(TcpSequence{64}, 128, 128, 1000);
+    const auto wrapped = bytes(0xffffffc0U, 64);
+    recovery.on_resend(ms(20), wrapped);
+    recovery.end(TcpSequence{64});
+    recovery.on_advance(TcpSequence{128});
+    Recovery late = recovery;
+    recovery.on_duplicate_report(wrapped);
+    EXPECT_TRUE(recovery.every_resend_reported());
+    late.on_advance(TcpSequence{0x7fffffc0U});
+    EXPECT_FALSE(late.undo_open());
+    late.on_duplicate_report(wrapped);
+    EXPECT_FALSE(late.every_resend_reported());
 }
 
 TEST(TcpUndo, NoResendCountedIsNotTheFirstSign) {
     Recovery recovery = in_recovery();
     EXPECT_FALSE(recovery.every_resend_reported()) << "nothing resent: no count to reach zero";
-    recovery.on_duplicate_report(TcpSequence{2001});
+    recovery.on_duplicate_report(bytes(1001, 2001));
     EXPECT_FALSE(recovery.every_resend_reported()) << "a report with nothing counted brings nothing to zero";
 }
 
@@ -143,8 +194,8 @@ TEST(TcpUndo, AnEchoOlderThanTheFirstResendAnswersAnOriginal) {
     EXPECT_TRUE(recovery.answers_original(50U, 60U)) << "nothing of the episode resent yet: whatever the echo";
     EXPECT_TRUE(recovery.answers_original(70U, 60U));
     EXPECT_TRUE(recovery.answers_original(std::nullopt, std::nullopt));
-    recovery.on_resend(ms(60));
-    recovery.on_resend(ms(70));
+    recovery.on_resend(ms(60), bytes(1001, 2001));
+    recovery.on_resend(ms(70), bytes(2001, 3001));
     EXPECT_EQ(recovery.first_resend(), ms(60)) << "the first resend's stamp is kept";
     EXPECT_TRUE(recovery.answers_original(50U, 60U));
     EXPECT_FALSE(recovery.answers_original(60U, 60U)) << "an original in the first resend's millisecond: no sign";
@@ -155,12 +206,16 @@ TEST(TcpUndo, AnEchoOlderThanTheFirstResendAnswersAnOriginal) {
 
 TEST(TcpUndo, ADuplicateReportBelowTheEpisodesStartCountsNothing) {
     Recovery recovery = in_recovery();  // the episode starts at 1001
-    recovery.on_resend(ms(20));
-    recovery.on_duplicate_report(TcpSequence{1001});
+    recovery.on_resend(ms(20), bytes(1001, 2001));
+    recovery.on_duplicate_report(bytes(1, 1001));
     EXPECT_FALSE(recovery.every_resend_reported()) << "a report that ends at the start is of data before the episode";
-    recovery.on_duplicate_report(TcpSequence{900});
+    recovery.on_duplicate_report(bytes(1, 900));
     EXPECT_FALSE(recovery.every_resend_reported());
-    recovery.on_duplicate_report(TcpSequence{1002});
+    recovery.on_duplicate_report(bytes(1001, 1002));
+    EXPECT_FALSE(recovery.every_resend_reported()) << "a prefix alone";
+    recovery.on_duplicate_report(bytes(1002, 2001));
+    EXPECT_FALSE(recovery.every_resend_reported()) << "a suffix alone";
+    recovery.on_duplicate_report(bytes(1001, 2001));
     EXPECT_TRUE(recovery.every_resend_reported());
 }
 
@@ -182,11 +237,11 @@ TEST(TcpUndo, UndoRestoresThePolicyAndClosesOnce) {
 
 TEST(TcpUndo, TheRecordSurvivesTheEndOfTheEpisode) {
     Recovery recovery = in_recovery();
-    recovery.on_resend(ms(20));
+    recovery.on_resend(ms(20), bytes(1001, 2001));
     recovery.end(TcpSequence{11001});
     ASSERT_EQ(recovery.window(), 5000U) << "the episode ended at its target";
     EXPECT_TRUE(recovery.undo_open()) << "the reports trail the resends";
-    recovery.on_duplicate_report(TcpSequence{2001});
+    recovery.on_duplicate_report(bytes(1001, 2001));
     EXPECT_TRUE(recovery.every_resend_reported());
     recovery.undo(false);
     EXPECT_EQ(recovery.window(), 10000U);
@@ -194,26 +249,37 @@ TEST(TcpUndo, TheRecordSurvivesTheEndOfTheEpisode) {
     EXPECT_FALSE(recovery.undo_open());
 }
 
+TEST(TcpUndo, AnIdleRestartRetiresThePreviousReduction) {
+    Recovery recovery = in_recovery();
+    recovery.on_resend(ms(20), bytes(1001, 2001));
+    recovery.end(TcpSequence{11001});
+    recovery.on_idle(1000);
+    recovery.on_duplicate_report(bytes(1001, 2001));
+    EXPECT_FALSE(recovery.undo_open());
+    EXPECT_FALSE(recovery.every_resend_reported());
+    EXPECT_EQ(recovery.window(), 5000U);
+}
+
 TEST(TcpUndo, AProbeInFlightIsOneMoreResend) {
     Recovery recovery = in_recovery();
-    recovery.count_probe();
+    recovery.count_probe(bytes(10001, 11001));
     EXPECT_FALSE(recovery.first_resend().has_value()) << "a probe is no resend of the episode";
-    recovery.on_resend(ms(20));
-    recovery.on_duplicate_report(TcpSequence{2001});
+    recovery.on_resend(ms(20), bytes(1001, 2001));
+    recovery.on_duplicate_report(bytes(1001, 2001));
     EXPECT_FALSE(recovery.every_resend_reported()) << "the probe's copy is still to be reported";
-    recovery.on_duplicate_report(TcpSequence{11001});
+    recovery.on_duplicate_report(bytes(10001, 11001));
     EXPECT_TRUE(recovery.every_resend_reported());
 
     Recovery alone = in_recovery();
-    alone.count_probe();
+    alone.count_probe(bytes(10001, 11001));
     EXPECT_FALSE(alone.every_resend_reported());
-    alone.on_duplicate_report(TcpSequence{11001});
+    alone.on_duplicate_report(bytes(10001, 11001));
     EXPECT_TRUE(alone.every_resend_reported()) << "a probe alone, reported, is the first sign too";
 }
 
 TEST(TcpUndo, ANewEpisodeReplacesTheRecord) {
     Recovery recovery = in_recovery();
-    recovery.on_resend(ms(20));
+    recovery.on_resend(ms(20), bytes(1001, 2001));
     recovery.end(TcpSequence{11001});
     ASSERT_EQ(recovery.window(), 5000U);
     // A timeout from the open state sets a new target, so it opens a new record, from SND.UNA at 11001.
@@ -221,10 +287,10 @@ TEST(TcpUndo, ANewEpisodeReplacesTheRecord) {
     EXPECT_TRUE(recovery.undo_open());
     EXPECT_FALSE(recovery.first_resend().has_value());
     EXPECT_FALSE(recovery.every_resend_reported()) << "the first episode's count is gone";
-    recovery.on_resend(ms(300));
-    recovery.on_duplicate_report(TcpSequence{2001});
+    recovery.on_resend(ms(300), bytes(11001, 12001));
+    recovery.on_duplicate_report(bytes(1001, 2001));
     EXPECT_FALSE(recovery.every_resend_reported()) << "a report of the first episode's data is below the new start";
-    recovery.on_duplicate_report(TcpSequence{12001});
+    recovery.on_duplicate_report(bytes(11001, 12001));
     EXPECT_TRUE(recovery.every_resend_reported());
     recovery.undo(true);
     EXPECT_EQ(recovery.window(), 5000U) << "the state copied at the timeout: the first episode's target";
@@ -235,15 +301,15 @@ TEST(TcpUndo, ALaterExpiryInTheLossStateKeepsTheRecord) {
     recovery.open(TcpSequence{1000});
     recovery.establish(1000);
     recovery.on_timeout(TcpSequence{1001}, TcpSequence{11001}, 10000, 0, 1000, true);
-    recovery.on_resend(ms(200));
+    recovery.on_resend(ms(200), bytes(1001, 2001));
     // The next expiry with no ACK of new data between: the window was reduced already, so no new target and no new
     // record; its resend counts in the first expiry's.
     recovery.on_timeout(TcpSequence{1001}, TcpSequence{11001}, 10000, 0, 1000, false);
-    recovery.on_resend(ms(600));
+    recovery.on_resend(ms(600), bytes(1001, 2001));
     EXPECT_EQ(recovery.first_resend(), ms(200));
-    recovery.on_duplicate_report(TcpSequence{2001});
+    recovery.on_duplicate_report(bytes(1001, 2001));
     EXPECT_FALSE(recovery.every_resend_reported());
-    recovery.on_duplicate_report(TcpSequence{2001});
+    recovery.on_duplicate_report(bytes(1001, 2001));
     EXPECT_TRUE(recovery.every_resend_reported());
     recovery.undo(true);
     EXPECT_EQ(recovery.window(), 10000U) << "the state copied at the first expiry";
@@ -256,15 +322,18 @@ TEST(TcpUndo, AnEpisodeCountsTheResendsStillOut) {
     recovery.open(TcpSequence{1000});
     recovery.establish(1000);
     recovery.on_timeout(TcpSequence{1001}, TcpSequence{11001}, 10000, 0, 1000, true);
-    recovery.on_resend(ms(200));
-    recovery.on_resend(ms(210));
-    recovery.begin_recovery(TcpSequence{11001}, 10000, 10000, 1000, Earlier{.out = 2, .unacknowledged = true});
+    recovery.on_resend(ms(200), bytes(1001, 2001));
+    recovery.on_resend(ms(210), bytes(2001, 3001));
+    Earlier earlier{.unacknowledged = true};
+    earlier.out.add(bytes(1001, 2001));
+    earlier.out.add(bytes(2001, 3001));
+    recovery.begin_recovery(TcpSequence{11001}, 10000, 10000, 1000, earlier);
     EXPECT_FALSE(recovery.every_resend_reported());
-    recovery.on_resend(ms(300));
-    recovery.on_duplicate_report(TcpSequence{2001});
-    recovery.on_duplicate_report(TcpSequence{3001});
+    recovery.on_resend(ms(300), bytes(3001, 4001));
+    recovery.on_duplicate_report(bytes(1001, 2001));
+    recovery.on_duplicate_report(bytes(2001, 3001));
     EXPECT_FALSE(recovery.every_resend_reported()) << "the episode's own resend is still to be reported";
-    recovery.on_duplicate_report(TcpSequence{4001});
+    recovery.on_duplicate_report(bytes(3001, 4001));
     EXPECT_TRUE(recovery.every_resend_reported());
 }
 
@@ -275,9 +344,9 @@ TEST(TcpUndo, TheFirstResendStaysWhileAnEarlierOneIsUnacknowledged) {
     recovery.open(TcpSequence{1000});
     recovery.establish(1000);
     recovery.on_timeout(TcpSequence{1001}, TcpSequence{11001}, 10000, 0, 1000, true);
-    recovery.on_resend(ms(200));
+    recovery.on_resend(ms(200), bytes(1001, 2001));
     // Recovery from the loss state: that resend was found lost again, so none is out, but it is unacknowledged.
-    recovery.begin_recovery(TcpSequence{11001}, 10000, 10000, 1000, Earlier{.out = 0, .unacknowledged = true});
+    recovery.begin_recovery(TcpSequence{11001}, 10000, 10000, 1000, Earlier{.unacknowledged = true});
     EXPECT_EQ(recovery.first_resend(), ms(200));
     EXPECT_FALSE(recovery.answers_original(200U, 200U)) << "the ACK of the earlier resend, while the new one waits";
     EXPECT_TRUE(recovery.answers_original(150U, 200U)) << "an original sent before it";
@@ -287,7 +356,7 @@ TEST(TcpUndo, TheFirstResendStaysWhileAnEarlierOneIsUnacknowledged) {
     clean.open(TcpSequence{1000});
     clean.establish(1000);
     clean.on_timeout(TcpSequence{1001}, TcpSequence{11001}, 10000, 0, 1000, true);
-    clean.on_resend(ms(200));
+    clean.on_resend(ms(200), bytes(1001, 2001));
     clean.end(TcpSequence{11001});
     clean.on_timeout(TcpSequence{11001}, TcpSequence{14001}, 3000, 0, 1000, true, Earlier{});
     EXPECT_FALSE(clean.first_resend().has_value()) << "no earlier resend unacknowledged: a fresh stamp";
@@ -297,12 +366,12 @@ TEST(TcpUndo, TheFirstResendStaysWhileAnEarlierOneIsUnacknowledged) {
 // it is forgotten, as Linux's tcp_try_to_open clears `retrans_stamp`. The record stays open for the trailing reports.
 TEST(TcpUndo, TheStampIsForgottenWhenNoResendIsUnacknowledged) {
     Recovery recovery = in_recovery();
-    recovery.on_resend(ms(20));
+    recovery.on_resend(ms(20), bytes(1001, 2001));
     recovery.end(TcpSequence{11001});
     recovery.forget_first_resend();
     EXPECT_FALSE(recovery.first_resend().has_value());
     EXPECT_TRUE(recovery.undo_open());
-    recovery.on_duplicate_report(TcpSequence{2001});
+    recovery.on_duplicate_report(bytes(1001, 2001));
     EXPECT_TRUE(recovery.every_resend_reported()) << "the count is the record's, and stays";
 }
 
@@ -767,6 +836,87 @@ TEST_P(TcpUndoHeld, AnAckOfAnEarlierResendIsNoSignWhileTheEpisodesFirstWaits) {
     EXPECT_EQ(counters().undos_original_ack, 0U);
     EXPECT_EQ(c->recovery_state(), RecoveryState::Open);
     EXPECT_EQ(c->congestion_window(), 2896U);
+    return_loans();
+}
+
+// The head was resent and acknowledged. A duplicate of later data passes the connection-wide belief check, but
+// says nothing about that resend.
+TEST_P(TcpUndoBrick, ADuplicateOfLaterDataLeavesTheReductionInPlace) {
+    auto* c = end_a_real_loss();
+    ASSERT_NE(c, nullptr);
+    Frames next;
+    ASSERT_TRUE(send(*c, 1, next));
+    advance(10ms);
+    receive(peer_.ack(next[0]));
+    ASSERT_EQ(c->acknowledged(), at(600));
+    const auto window = c->congestion_window();
+    receive(peer_.sack(at(600), Blocks{range(500, 600)}));
+    EXPECT_EQ(counters().duplicate_sacks_received, 1U);
+    EXPECT_EQ(counters().undos_duplicate_sack, 0U);
+    EXPECT_EQ(c->congestion_window(), window);
+    EXPECT_EQ(c->congestion_state().ssthresh, 2896U);
+}
+
+// The second resend is reported above the hole, then the same report arrives below the cumulative ACK. Neither
+// report names the first resend.
+TEST_P(TcpUndoBrick, ARepeatedReportCannotAnswerForAnotherResend) {
+    auto* c = open_passive(peer_, 10ms);
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(send(*c, 6, sent));
+    advance(10ms);
+    receive(peer_.sack(at(0), Blocks{range(200, 500)}));
+    const auto resent = collect();
+    ASSERT_EQ(resent.size(), 2U);
+    receive(peer_.sack(at(0), Blocks{range(100, 200), range(100, 500)}));
+    advance(10ms);
+    peer_.see(resent[0]);
+    receive(ack_of(at(600)));
+    ASSERT_EQ(c->congestion_window(), 2896U);
+    receive(peer_.sack(at(600), Blocks{range(100, 200)}));
+    EXPECT_EQ(counters().duplicate_sacks_received, 2U);
+    EXPECT_EQ(counters().undos_duplicate_sack, 0U);
+    EXPECT_EQ(c->congestion_window(), 2896U);
+}
+
+// The ACK past the probe also reports the old episode's resend. The probe's new reduction supersedes the old one
+// before this ACK can undo it.
+TEST_P(TcpUndoBrick, AProbeThatRepairedALossClosesTheOldUndo) {
+    auto* c = end_a_real_loss();
+    ASSERT_NE(c, nullptr);
+    Frames next;
+    ASSERT_TRUE(send(*c, 1, next));
+    advance(60ms);
+    ASSERT_EQ(collect().size(), 1U);
+    ASSERT_TRUE(c->tail_probe_in_flight());
+    ASSERT_TRUE(send(*c, 1, next));
+    advance(10ms);
+    receive(peer_.sack(at(700), Blocks{range(0, 100)}));
+    EXPECT_EQ(counters().tail_probe_recoveries, 1U);
+    EXPECT_EQ(counters().duplicate_sacks_received, 1U);
+    EXPECT_EQ(counters().undos_duplicate_sack, 0U);
+    EXPECT_EQ(c->congestion_window(), 2896U);
+}
+
+// The original packet stays lent with all 100 bytes, but the resend copy carries only the unacknowledged suffix.
+TEST_P(TcpUndoHeld, ADuplicateOfTheCopiedSuffixAnswersForTheResend) {
+    auto* c = open_and_send();
+    ASSERT_NE(c, nullptr);
+    receive(ack_of(at(40)));
+    advance(10ms);
+    receive(peer_.sack(at(40), Blocks{range(100, 400)}));
+    ASSERT_TRUE(collect().empty());
+    advance(1ms);
+    const auto copy = collect();
+    ASSERT_EQ(copy.size(), 1U);
+    ASSERT_EQ(copy[0].tcp->sequence, at(40));
+    ASSERT_EQ(counters().retransmits_copied, 1U);
+    advance(10ms);
+    peer_.see(copy[0]);
+    receive(ack_of(at(500)));
+    ASSERT_EQ(c->congestion_window(), 2896U);
+    receive(peer_.sack(at(500), Blocks{range(40, 100)}));
+    EXPECT_EQ(counters().undos_duplicate_sack, 1U);
+    EXPECT_EQ(c->congestion_window(), 14480U);
     return_loans();
 }
 

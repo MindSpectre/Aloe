@@ -41,6 +41,10 @@ add_library(${ETHDEV}.Port STATIC
 target_include_directories(${ETHDEV}.Port PUBLIC
         port/
 )
+target_compile_definitions(${ETHDEV}.Port
+        PRIVATE
+        ALOE_ETHDEV_ASSUME_DEFAULT_TOEPLITZ=$<STREQUAL:${ASSUME_RSS_DEFAULT_ALGORITHM},TOEPLITZ>
+)
 target_link_libraries(${ETHDEV}.Port PUBLIC
         ${ETHDEV}.Eal
         ${ETHDEV}.Packet

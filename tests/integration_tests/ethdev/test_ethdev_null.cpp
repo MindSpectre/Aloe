@@ -3,6 +3,7 @@
 #include <aloe/ethdev>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <tuple>
@@ -30,10 +31,18 @@ TEST(EthdevNull, ReportsCapabilitiesAndRoundRobinSteering) {
 
     const aloe::device::RssDescription& steering = port.steering();
     EXPECT_TRUE(steering.enabled);
-    EXPECT_EQ(steering.key_length, 40);
-    for (std::size_t index = 0; index < 40; ++index) {
-        EXPECT_EQ(steering.key[index], aloe::device::aloe_rss_key[index]) << "key byte " << index;
+    // The null driver returns the configured bytes but leaves the algorithm unspecified.
+    std::array<std::uint8_t, 40> key{};
+    rte_eth_rss_conf hash{};
+    hash.rss_key     = key.data();
+    hash.rss_key_len = key.size();
+    ASSERT_EQ(rte_eth_dev_rss_hash_conf_get(port.port_id(), &hash), 0);
+    for (std::size_t index = 0; index < key.size(); ++index) {
+        EXPECT_EQ(std::byte{key[index]}, aloe::device::aloe_rss_key[index]) << "key byte " << index;
     }
+    EXPECT_EQ(hash.algorithm, RTE_ETH_HASH_FUNCTION_DEFAULT);
+    EXPECT_EQ(steering.key_length, ALOE_EXPECTED_DEFAULT_TOEPLITZ ? key.size() : 0U);
+    EXPECT_EQ(steering.predictable(aloe::wire::Ipv4Protocol::Tcp), ALOE_EXPECTED_DEFAULT_TOEPLITZ != 0);
     EXPECT_EQ(steering.types, capabilities.rss_types);
     ASSERT_EQ(steering.table.size(), 128);
     for (std::size_t index = 0; index < steering.table.size(); ++index) {
@@ -126,4 +135,31 @@ TEST(EthdevNull, FastFreeStaysOff) {
     ASSERT_EQ(rte_eth_dev_conf_get(port.port_id(), &conf), 0);
     EXPECT_EQ(conf.txmode.offloads & RTE_ETH_TX_OFFLOAD_MBUF_FAST_FREE, 0U)
         << "fast-free assumes one reference per transmitted mbuf; a lent packet has two";
+}
+
+TEST(EthdevOffloads, NeitherVirtioDriverNegotiatesGuestChecksums) {
+    constexpr std::uint64_t tcp = RTE_ETH_RX_OFFLOAD_TCP_CKSUM;
+    constexpr std::uint64_t udp = RTE_ETH_RX_OFFLOAD_UDP_CKSUM;
+    for (const auto* driver : {"net_virtio", "net_virtio_user"}) {
+        for (const auto offered : {tcp, udp, tcp | udp}) {
+            rte_eth_dev_info info{};
+            info.driver_name     = driver;
+            info.rx_offload_capa = RTE_ETH_RX_OFFLOAD_IPV4_CKSUM | offered;
+            info.tx_offload_capa = RTE_ETH_TX_OFFLOAD_TCP_CKSUM | RTE_ETH_TX_OFFLOAD_UDP_CKSUM;
+            EXPECT_EQ(aloe::ethdev::detail::receive_offloads_of(info), RTE_ETH_RX_OFFLOAD_IPV4_CKSUM)
+                << driver << " offered " << offered;
+            const auto capabilities = aloe::ethdev::detail::capabilities_of(info);
+            EXPECT_FALSE(capabilities.rx_l4_checksum);
+            EXPECT_TRUE(capabilities.rx_ipv4_checksum);
+            EXPECT_TRUE(capabilities.tx_l4_checksum);
+        }
+    }
+}
+
+TEST(EthdevOffloads, OtherDriversKeepTheirReceiveChecksums) {
+    rte_eth_dev_info info{};
+    info.driver_name     = "net_ice";
+    info.rx_offload_capa = RTE_ETH_RX_OFFLOAD_TCP_CKSUM | RTE_ETH_RX_OFFLOAD_UDP_CKSUM;
+    EXPECT_EQ(aloe::ethdev::detail::receive_offloads_of(info), info.rx_offload_capa);
+    EXPECT_TRUE(aloe::ethdev::detail::capabilities_of(info).rx_l4_checksum);
 }

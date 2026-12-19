@@ -28,7 +28,7 @@ namespace aloe::tcp::detail {
      * round-trip sample and the retransmission timer; RACK's state, from the entries both newly report; what the ACK
      * says of a tail probe that is out; the undo of a reduction a needless resend caused; detection, by RACK on a
      * connection that uses SACK and by the duplicate count on one that does not; the recovery state, which begins, goes
-     * on or ends, with the window in recovery; the resends, as far as that window allows; the peer's window, the
+     * on or ends, with the window in recovery; the resends within both windows; the
      * zero-window probes and the FIN that waited for the window; and the send timer. It owns no state; it drives the
      * block's send side through the Transmitter, in place, and tells the Receiver what moved. It names neither the
      * Receiver nor the Lifecycle: an ACK ends a connection only through what the Receiver does with the outcome.
@@ -72,13 +72,10 @@ namespace aloe::tcp::detail {
          *
          * 1. The SACK option's blocks, `sack`, eight bytes each and empty without one, read into the scoreboard
          *    (`read_blocks`), on an ACK below SND.UNA too; each entry they newly report advances RACK. A believed
-         *    duplicate report that is not the tail probe's and reports resent data (`reports_resend`) is one resend
-         *    fewer for the undo to wait for (`LossRecovery::on_duplicate_report`), whatever else this ACK does. The
-         *    probe's own report, while its verdict is open, settles that verdict and takes nothing off the undo's
-         *    count, which is an earlier episode's: a departure from Linux, whose `tcp_check_dsack` takes it off
-         *    `undo_retrans` as any other. A probe an episode forgot has no verdict open, and its report counts as any
-         *    other against that episode's count, which counted the probe if it was still in flight
-         *    (`LossRecovery::count_probe`).
+         *    duplicate report that matches a resend of the episode answers for that transmission once
+         *    (`LossRecovery::on_duplicate_report`). A probe's own report while its verdict is open settles that
+         *    verdict alone. A probe still in flight when an episode began has no verdict open and its range belongs
+         *    to the episode (`LossRecovery::count_probe`).
          * 2. An ACK of new data frees what it covers, advancing RACK by each entry no block had reported, and samples
          *    the round trip (`acknowledge_data`). A duplicate ACK, of something in flight, is judged against the
          *    window as it stands, before this segment updates it, the field scaled by the peer's shift, and counted.
@@ -113,9 +110,8 @@ namespace aloe::tcp::detail {
          *    step.
          * 9. The recovery state (`update_recovery`): on an ACK that ended an episode, by covering `recover` or by an
          *    undo, a new one when something is marked lost; on any other, by the state the ACK found. Then the resend
-         *    pass, which sends what is marked lost as far as the window allows.
-         * 10. The peer's window: RFC 793 updates it only when SND.UNA <= SEG.ACK <= SND.NXT, a stale ACK carrying a
-         *    stale window; then the zero-window probes and the FIN that waited for the window.
+         *    pass, bounded by congestion credit and the peer's window as updated after duplicate classification.
+         * 10. The zero-window probes and the FIN that waited for the window.
          * 11. The send timer (`Transmitter::set_timer`), after an ACK that ran detection or moved SND.UNA: the
          *    reordering timer, the tail probe or the RTO. The cumulative part recorded the RTO's moment without arming,
          *    so an ACK that moved SND.UNA arms the wheel here, and before only for a resend of the head
@@ -144,8 +140,8 @@ namespace aloe::tcp::detail {
                                       block.send.scaled(header.window) == block.send.wnd;
             const bool duplicate    = repeated && transmitter_.in_flight(block);
             const bool probe_report = reports_probe(block, blocks);
-            if (blocks.duplicate && !probe_report && reports_resend(block, *blocks.duplicate)) {
-                block.recovery.on_duplicate_report(blocks.duplicate->end);
+            if (blocks.duplicate && !probe_report) {
+                block.recovery.on_duplicate_report(*blocks.duplicate);
             }
             Outcome outcome{};
             std::optional<AckInfo> info{};
@@ -167,6 +163,11 @@ namespace aloe::tcp::detail {
             }
             if (block.probe_state.verdict_open()) {
                 on_probe_ack(block, ack, probe_report, repeated && sack.empty());
+            }
+            // Classify a duplicate against the previous offer, then apply the accepted window before any resend.
+            const bool current = !ack.before(block.send.una);
+            if (current) {
+                block.send.update_window(header);
             }
             const bool reneged = outcome.advanced && transmitter_.head_reported(block);
             Rack::Detected detected{};
@@ -192,8 +193,7 @@ namespace aloe::tcp::detail {
                     transmitter_.resend_lost(block);
                 }
             }
-            if (!ack.before(block.send.una)) {
-                block.send.update_window(header);
+            if (current) {
                 update_probing(block);  // a window that opened ends probing, and the comparison below sees it
                 send_unsent(block);     // and sends the FIN a close left waiting for it
             }
@@ -331,18 +331,6 @@ namespace aloe::tcp::detail {
                 blocks.reordering  = blocks.reordering || reported.reordering;
             }
             return blocks;
-        }
-
-        /**
-         * A duplicate report is of resent data, the spec's condition for the undo's count, read before the cumulative
-         * part moves SND.UNA. Above SND.UNA the data is still queued: the report must name an entry that was resent
-         * (`RetransmissionQueue::names_resend`), as Linux's `tcp_sacktag_one` counts down only a buffer with
-         * `TCPCB_RETRANS`, so a report of an original the network duplicated counts nothing. At or below it the queue
-         * no longer holds the data, and the report counts as it is, as `tcp_check_dsack` counts data it has forgotten;
-         * the belief in the report, no more duplicates reported than segments ever resent, is all that guards it there.
-         */
-        [[nodiscard]] bool reports_resend(const ControlBlock& block, const wire::TcpSackBlock& report) const noexcept {
-            return !report.end.after(block.send.una) || transmitter_.names_resend(block, report);
         }
 
         /**
@@ -607,6 +595,7 @@ namespace aloe::tcp::detail {
             const std::uint32_t flight_before = block.send.flight();
             const auto acked                  = static_cast<std::uint32_t>(ack - block.send.una);
             const Cumulative cumulative       = acknowledge(block, ack, echo, highest);
+            block.recovery.on_advance(ack);
             return Acknowledged{
                 .info       = AckInfo{.acked             = acked,
                                       .flight            = flight_before,

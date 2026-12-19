@@ -332,8 +332,8 @@ check's own tests, `Aloe.Tests.Functional.Design.CheckTraces`, over trees they b
 
 ## Options
 
-Feature toggles live in `cmake/features.cmake` and are set with `-D<NAME>=ON|OFF` on the
-`cmake --preset` invocation, or overridden per preset in `CMakePresets.json`:
+Set the options in `cmake/features.cmake` with `-D<NAME>=<VALUE>` on the `cmake --preset`
+invocation or override them per preset in `CMakePresets.json`. Boolean options take `ON` or `OFF`.
 
 - `USE_TESTS` - build the GoogleTest suites under `tests/`
 - `DO_BENCHMARKS` - build the benchmark binaries under `benchmarks/` and their tests
@@ -349,6 +349,12 @@ Feature toggles live in `cmake/features.cmake` and are set with `-D<NAME>=ON|OFF
   their type names none, is `net::StaticNeighbours`; ON by default. OFF makes it `net::LearnedNeighbours`. It moves
   that alias and nothing else: every test, fixture, example and the benchmark names its policy, so both bricks are
   built and tested either way, and a build with it off passes the same tests
+- `ASSUME_RSS_DEFAULT_ALGORITHM` accepts `UNKNOWN` (the default) or `TOEPLITZ`. With `UNKNOWN`,
+  Aloe declines to predict the queue when a DPDK port reports `RTE_ETH_HASH_FUNCTION_DEFAULT`.
+  Configure with `cmake --preset release -DASSUME_RSS_DEFAULT_ALGORITHM=TOEPLITZ` and rebuild only
+  if every such port uses ordinary Toeplitz. A wrong assumption can send TCP replies to another shard.
+  [Ethdev](../architecture/device.md) still checks the key, hash inputs and indirection table.
+  Set the option back to `UNKNOWN` and rebuild to restore the default.
 - `BUILD_DOCS` - generate the Doxygen API site (target `docs`); OFF by default so a normal
   build does not require Doxygen
 

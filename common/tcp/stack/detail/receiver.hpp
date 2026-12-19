@@ -244,11 +244,8 @@ namespace aloe::tcp::detail {
         }
 
         /// A SYN to a listener. The checks that refuse it come first, before the retransmission-queue node and the slot
-        /// are looked at, so a refused SYN takes neither. `isn` is the initial sequence number of a connection that
-        /// takes the four-tuple from one in TimeWait (`receive_time_wait`); without it the flow's is used.
-        void passive_open(Datagram& datagram,
-                          const Segment& segment,
-                          const std::optional<Sequence> isn = std::nullopt) noexcept {
+        /// are looked at, so a refused SYN takes neither. A replacement keeps the old wait until a slot is available.
+        void passive_open(Datagram& datagram, const Segment& segment, ControlBlock* waiting = nullptr) noexcept {
             // The route question first: a SYN whose source has no next hop is answered with nothing, since no SYN-ACK
             // and no RST could reach it, and takes no slot that would wait out the retry schedule.
             if (!context_.ip.next_hop(datagram.source)) {
@@ -272,7 +269,7 @@ namespace aloe::tcp::detail {
                 Endpoint{.address = context_.ip.address(), .port = segment.header.destination_port},
                 Endpoint{.address = datagram.source, .port = segment.header.source_port},
                 segment.base_hash,
-                isn);
+                waiting);
             if (opened == nullptr) {
                 ++context_.counters.dropped_table_full;
                 return;
@@ -300,7 +297,11 @@ namespace aloe::tcp::detail {
         void receive_syn_sent(ControlBlock& block, Datagram& datagram, Segment segment) noexcept {
             const wire::TcpHeader& header = segment.header;
             if (header.flags.has(wire::TcpFlag::Ack) && !block.send.acknowledges_syn(header.acknowledgement)) {
-                ++context_.counters.dropped_unexpected;  // not an answer to our SYN
+                // RFC 9293 section 3.10.7.3. Leave the active open pending, even if the reset cannot leave.
+                if (!header.flags.has(wire::TcpFlag::Rst)) {
+                    transmitter_.reply_reset(datagram.source, header, segment.length());
+                }
+                ++context_.counters.dropped_unexpected;
                 return;
             }
             if (header.flags.has(wire::TcpFlag::Rst)) {
@@ -499,8 +500,8 @@ namespace aloe::tcp::detail {
 
             // 7. FIN, in order: its sequence is rcv_nxt after the payload.
             if (segment.header.flags.has(wire::TcpFlag::Fin)) {
-                if (block.state == State::CloseWait || block.state == State::Closing || block.state == State::LastAck) {
-                    // A second FIN: the peer's sequence space ended at the first.
+                if (block.receive.closed()) {
+                    // FinWait2 can outlive the peer's FIN while its ACK waits for TX.
                     ++context_.counters.dropped_unexpected;
                     ack_now(block, Edge::Restate);
                     return;
@@ -542,30 +543,15 @@ namespace aloe::tcp::detail {
                 return;
             }
 
-            // 2. A SYN without RST or ACK, past PAWS, that is provably newer than the old connection, to a port with a
-            // listener: RFC 6191, by RFC 1122 4.2.2.13's rule that a SYN may reopen a connection in TIME-WAIT when its
-            // sequence number is above the old one's, extended to timestamps. Its sequence number is above RCV.NXT,
-            // or, on a connection that used timestamps, its stamp is strictly newer than TS.Recent. The wait ends,
-            // counted in `time_wait_reopened`, and the SYN is taken as any SYN to that listener is, but that the new
-            // connection's initial sequence number is the old SND.NXT + 65535 + 2 (`IsnGenerator::after`), above every
-            // number the old one used, as Linux's `tcp_timewait_state_process` sets `tw_isn`, where RFC 1122 asks only
-            // that it be larger. Its timestamp offset is the flow's, so its timestamps go on from the old connection's
-            // (`Lifecycle::open`). Should the open then refuse the SYN, for want of a route, for the peer's MSS, or for
-            // want of a node of the retransmission queue (`dropped_no_node`) or of a slot, the wait is over all the
-            // same, as Linux's `tcp_v4_rcv` destroys the timewait sock before the listener sees the SYN. Where this
-            // departs from RFC 1122 4.2.2.13, rule 2, it follows Linux: should the SYN prove an old duplicate, the
-            // connection does not return to TIME-WAIT (Linux's own RED-PEN note: "we violate main RFC requirement ...
-            // It is not good, but not fatal yet"). And where this departs from RFC 6191, it follows Linux too: on a
-            // connection that did not use timestamps the sequence number alone decides, where RFC 6191 honours any SYN
-            // whose new connection would use them.
+            // 2. A newer SYN can replace this wait (RFC 6191). Keep it indexed and armed through admission.
+            // The new connection takes the old SND.NXT + 65537 and the flow's timestamp offset.
+            // As in Linux, a connection without timestamps uses only sequence numbers. Once a new connection
+            // is admitted, a later discovery of an old duplicate does not reinstate the retired wait.
             const bool opening = header.flags.has(wire::TcpFlag::Syn) && !header.flags.has(wire::TcpFlag::Ack) && !rst;
             if (opening && !paws &&
                 (header.sequence.after(block.receive.next()) || block.timestamps.newer_than_recent(segment.ts_value)) &&
                 lifecycle_.table().listening(header.destination_port)) {
-                // Read before the wait ends: `end_wait` frees a released block, and an owned one is Closed.
-                const Sequence isn = IsnGenerator::after(block.send.nxt);
-                lifecycle_.end_wait(block, WaitEnd::Reopened);  // the block is not read again
-                passive_open(datagram, segment, isn);
+                passive_open(datagram, segment, &block);
                 return;
             }
             ++context_.counters.dropped_time_wait;
@@ -770,8 +756,9 @@ namespace aloe::tcp::detail {
 
         /**
          * In-order payload, held for the application and acknowledged by the ACK policy. Refused, with an immediate
-         * ACK that reports the last byte accepted and restates the edge, past the peer's FIN, past the per-connection
-         * cap of held packets or with both the reserve and shared pool exhausted. The FIN behind refused data is not
+         * ACK that reports the last byte accepted, past the peer's FIN, past the per-connection cap of held packets
+         * or with both the reserve and shared pool exhausted. At the cap that ACK closes the window even when
+         * restating the edge (`Transmitter::offer_of`). The FIN behind refused data is not
          * consumed. A connection that holds something above a gap takes `receive_below_held` instead. False when
          * refused.
          */
@@ -930,7 +917,7 @@ namespace aloe::tcp::detail {
                 block.reassembly.remember_fin(data_end);
                 block.sack.held(data_end, data_end + 1);
             }
-            if (block.ack_policy.on_out_of_order(block.receive.next(), block.sack.in_use()) == AckPolicy::Ack::Now) {
+            if (block.ack_policy.on_out_of_order(block.sack.in_use()) == AckPolicy::Ack::Now) {
                 ack_now(block, Edge::Restate);
             } else {
                 transmitter_.queue_ack(block);  // an ordinary ACK, with the blocks as they stand at the flush
