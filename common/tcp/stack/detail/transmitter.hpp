@@ -63,17 +63,18 @@ namespace aloe::tcp::detail {
      * probe among them, the delayed ACK's timer, and the application's `writable`, `prepare` and `commit`. It owns the
      * ACK, retry and deferred lists; the Receiver and the Lifecycle call down into it, and it calls neither.
      */
-    template <typename Ip, typename CongestionControl>
+    template <typename StackT>
     class Transmitter {
     public:
+        using Ip              = typename StackT::Ip;
         using Packet          = Ip::Packet;
-        using ControlBlock    = detail::ControlBlock<Ip, CongestionControl>;
-        using Context         = StackContext<Ip, CongestionControl>;
+        using ControlBlock    = detail::ControlBlock<StackT>;
+        using Context         = StackContext<StackT>;
         using Sequence        = wire::TcpSequence;
-        using SentNode        = SentSegment<Packet>;
-        using Freed           = RetransmissionQueue<Packet>::Freed;
-        using Reported        = RetransmissionQueue<Packet>::Reported;
-        using DuplicateReport = RetransmissionQueue<Packet>::DuplicateReport;
+        using SentNode        = SentSegment<Packet, StackT::handles_icmp_errors>;
+        using Freed           = RetransmissionQueue<Packet, StackT::handles_icmp_errors>::Freed;
+        using Reported        = RetransmissionQueue<Packet, StackT::handles_icmp_errors>::Reported;
+        using DuplicateReport = RetransmissionQueue<Packet, StackT::handles_icmp_errors>::DuplicateReport;
 
         Transmitter(Context& context, loop::TimerWheel& wheel)
             : context_{context},
@@ -514,8 +515,9 @@ namespace aloe::tcp::detail {
             }
             for (auto index = block.queue.head(); index != no_node;) {
                 const auto& node = send_pool_.node(index);
-                if (node.transmits != 0 && !node.reported && node.submitted_first == sequence &&
-                    node.submitted_id == error.identification && node.submitted_length == error.total_length) {
+                if (node.transmits != 0 && !node.reported && node.submitted.first == sequence &&
+                    node.submitted.identification == error.identification &&
+                    node.submitted.length == error.total_length) {
                     return true;
                 }
                 index = node.next;
@@ -1221,13 +1223,15 @@ namespace aloe::tcp::detail {
         /// A transmission of the entry left, from its packet or as a copy: stamped, on the queue too when it carries
         /// payload (the idle restart's clock), counted as a control segment for a SYN or FIN.
         void record_transmission(ControlBlock& block, SentNode& node, Packet& packet, const Sequence first) noexcept {
-            // A pure ACK can share the next data segment's sequence and even the next FIN's length.
-            // Save the successful datagram's identity before a trim or loan reconciliation changes the packet.
-            const std::span<const std::byte> ip =
-                packet.data().subspan(wire::EthernetHeader::size, wire::Ipv4Header::size);
-            node.submitted_first  = first;
-            node.submitted_length = wire::load_be16(ip.subspan(2, 2));
-            node.submitted_id     = wire::load_be16(ip.subspan(4, 2));
+            if constexpr (StackT::handles_icmp_errors) {
+                // A pure ACK can share the next data segment's sequence and even the next FIN's length.
+                // Save the successful datagram's identity before a trim or loan reconciliation changes the packet.
+                const std::span<const std::byte> ip =
+                    packet.data().subspan(wire::EthernetHeader::size, wire::Ipv4Header::size);
+                node.submitted.first          = first;
+                node.submitted.length         = wire::load_be16(ip.subspan(2, 2));
+                node.submitted.identification = wire::load_be16(ip.subspan(4, 2));
+            }
             block.queue.sent(node, context_.now);
             if (node.control()) {
                 ++context_.counters.control_segments_sent;
@@ -1749,7 +1753,7 @@ namespace aloe::tcp::detail {
 
         Context& context_;
         loop::TimerWheel& wheel_;
-        SentSegmentPool<Packet> send_pool_;
+        SentSegmentPool<Packet, StackT::handles_icmp_errors> send_pool_;
         AckList acks_          = {};
         RetryList retries_     = {};
         DeferredList deferred_ = {};  ///< Exactly the connections one of whose entries waits for its packet.

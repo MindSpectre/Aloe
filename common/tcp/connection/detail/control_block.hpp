@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <type_traits>
 
 #include <detail/ack_policy.hpp>
 #include <detail/answer_limiter.hpp>
@@ -64,8 +65,9 @@ namespace aloe::tcp::detail {
      * is shared across threads. `tcp::Connection` is the public handle over one block; the stack owns the blocks in
      * a deque, one per slot, and maps a block back to its handle through `index`.
      */
-    template <typename Ip, typename CongestionControl>
+    template <typename StackT>
     struct ControlBlock {
+        using Ip     = typename StackT::Ip;
         using Packet = Ip::Packet;
 
         /// An open preparation: the packet the application writes into and the bytes it may commit.
@@ -86,7 +88,7 @@ namespace aloe::tcp::detail {
 
         /// `fire`, `fire_ack` and `fire_life` are the stack's trampolines for the three timers; `slot` the block's
         /// index in the stack's deque; `stack_mss` the stack's.
-        ControlBlock(Stack<Ip, CongestionControl>& owner,
+        ControlBlock(StackT& owner,
                      const loop::Timer::Function fire,
                      const loop::Timer::Function fire_ack,
                      const loop::Timer::Function fire_life,
@@ -158,7 +160,9 @@ namespace aloe::tcp::detail {
             frame          = {};
             events         = {};
             finish_pending = false;
-            icmp_error.reset();
+            if constexpr (StackT::handles_icmp_errors) {
+                icmp_error.reset();
+            }
             receive          = {};
             window           = {};
             reassembly       = {};
@@ -184,7 +188,7 @@ namespace aloe::tcp::detail {
         }
 
         // Identity and ownership.
-        Stack<Ip, CongestionControl>& stack;
+        StackT& stack;
         std::uint32_t index     = 0;
         std::uint16_t local_mss = 0;  ///< The stack's MSS: `max_l4_size() - 20`.
         State state             = State::Closed;
@@ -214,8 +218,8 @@ namespace aloe::tcp::detail {
         AckPolicy ack_policy{};
         SendSequence send{};
         std::optional<Preparation> prepared{};
-        RetransmissionQueue<Packet> queue{};
-        LossRecovery<CongestionControl> recovery{};
+        RetransmissionQueue<Packet, StackT::handles_icmp_errors> queue{};
+        LossRecovery<typename StackT::Policy> recovery{};
         RttEstimator rtt{};
         Rack rack{};  ///< RACK's state: every ACK that reports or acknowledges something writes it (SACK in use).
         TailProbe probe_state{};  ///< The tail probe's flight and its open verdict (SACK in use); `probe` is the
@@ -252,7 +256,9 @@ namespace aloe::tcp::detail {
         /// On the Lifecycle's list of released connections in TimeWait, in the order they joined; at the cold end, with
         /// the third timer, since no segment of a live connection reads it.
         Link<ControlBlock> wait_link{};
-        std::optional<net::Ipv4Error> icmp_error{};
+        struct NoReport {};
+        [[no_unique_address]] std::conditional_t<StackT::handles_icmp_errors, std::optional<net::Ipv4Error>, NoReport>
+            icmp_error{};
     };
 
 }  // namespace aloe::tcp::detail

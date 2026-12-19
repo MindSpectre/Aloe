@@ -23,6 +23,7 @@ target_link_libraries(${TCP}.Table PUBLIC
 add_library(${TCP}.Stack INTERFACE
         config/tcp_config.hpp
         config/tcp_counters.hpp
+        config/tcp_icmp_errors.hpp
         congestion/congestion_control.hpp
         congestion/newreno.hpp
         congestion/no_congestion_control.hpp

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 #include <detail/node_pool.hpp>
@@ -22,7 +23,7 @@ namespace aloe::tcp::detail {
      * marks, and where the resend a lost mark owes stands. `RetransmissionQueue` sets and clears all of them and makes
      * every change to the length, `reconcile` and `trim_to` included, so that its totals stay right.
      */
-    template <device::IsPacket Packet>
+    template <device::IsPacket Packet, bool TrackIcmp = true>
     struct SentSegment {
         Packet packet{};            ///< The frame as it last left, headers included; lent while the device reads it.
         Packet copy{};              ///< The copy fallback's second packet while both are out; empty otherwise.
@@ -32,9 +33,14 @@ namespace aloe::tcp::detail {
         wire::TcpFlags flags{};     ///< As the segment carries them.
         core::TimePoint sent{};     ///< The last transmission; the epoch while never transmitted.
         core::TimePoint first_sent{};
-        wire::TcpSequence submitted_first{};  ///< Last successful submission, independent of later trims.
-        std::uint16_t submitted_id     = 0;
-        std::uint16_t submitted_length = 0;
+        /// Last successful submission, independent of later trims.
+        struct Submission {
+            wire::TcpSequence first{};
+            std::uint16_t identification = 0;
+            std::uint16_t length         = 0;
+        };
+        struct NoSubmission {};
+        [[no_unique_address]] std::conditional_t<TrackIcmp, Submission, NoSubmission> submitted{};
         wire::TcpSequence copy_first{};  ///< The copy's first sequence number while a copy is out.
         std::uint16_t copy_payload = 0;  ///< The copy's payload bytes: the part not acknowledged when it left.
         std::uint8_t deferrals     = 0;  ///< Resends deferred since the last one that left.
@@ -130,7 +136,7 @@ namespace aloe::tcp::detail {
      * `send_pool` kept packets and the copies out, the transmit ring, what the card holds and the open preparations. A
      * connection sets a node aside for its FIN (`reserve`), so a close finds one whatever the others hold.
      */
-    template <device::IsPacket Packet>
-    using SentSegmentPool = NodePool<SentSegment<Packet>>;
+    template <device::IsPacket Packet, bool TrackIcmp = true>
+    using SentSegmentPool = NodePool<SentSegment<Packet, TrackIcmp>>;
 
 }  // namespace aloe::tcp::detail

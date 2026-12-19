@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <latch>
@@ -32,7 +33,13 @@ namespace {
     using aloe::testing::harness_mac;
     using aloe::testing::stack_ip;
     using aloe::testing::stack_mac;
-    using Stack     = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
+    using Stack = aloe::runtime::
+        TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours, aloe::tcp::FailFastIcmpErrors>;
+    static_assert(
+        std::same_as<Stack,
+                     aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>>);
+    static_assert(
+        std::same_as<Stack::Tcp, aloe::tcp::Stack<Stack::Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>>);
     using Shard     = aloe::runtime::Shard<aloe::fabric::Port, Stack>;
     using Context   = aloe::runtime::ShardContext;
     using Inbox     = aloe::runtime::detail::IcmpInbox;
@@ -155,6 +162,44 @@ TEST_F(RuntimeIcmp, LocalErrorWinsOnTheConnectDeadlineStep) {
     EXPECT_EQ(owner_.context().counters().timers_fired, 0U);
     EXPECT_EQ(owner_.stack().tcp().slots_in_use(), 0U);
     EXPECT_TRUE(receive().empty());
+}
+
+TEST_F(RuntimeIcmp, IgnoreOmitsReportCollectionAndForwardingButKeepsEchoAndTcp) {
+    using SilentStack = aloe::runtime::
+        TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours, aloe::tcp::IgnoreIcmpErrors>;
+    using SilentShard = aloe::runtime::Shard<aloe::fabric::Port, SilentStack>;
+    static_assert(!SilentStack::Ip::collects_icmp_errors);
+    static_assert(sizeof(SilentStack::Ip) < sizeof(Stack::Ip));
+    static_assert(sizeof(SilentStack) < sizeof(Stack));
+    SilentShard shard{{}, port_, 1, start, ip_, aloe::tcp::TcpConfig{}, table_};
+    shard.context().set_siblings(std::array{&source_.context()});
+    EXPECT_EQ(Inbox::post(shard.context(), {}), Inbox::Result::Closed);
+    auto& tcp         = shard.stack().tcp();
+    const auto opened = tcp.connect({.address = harness_ip, .port = aloe::testing::tcp_peer_port}, start);
+    ASSERT_TRUE(opened);
+    std::ignore    = shard.step(start);
+    const auto syn = receive();
+    ASSERT_FALSE(syn.empty());
+    const auto error = report(syn, 1);
+    inject(error);
+    EXPECT_TRUE(shard.step(start + 1ms));
+    EXPECT_TRUE(shard.stack().ip().errors().empty());
+    EXPECT_EQ(shard.stack().ip().counters().icmp_errors, 0U);
+    EXPECT_EQ(tcp.counters().icmp_errors, 0U);
+    EXPECT_EQ((*opened)->state(), aloe::tcp::State::SynSent);
+    EXPECT_TRUE(receive().empty());
+
+    const auto router = aloe::frames::parse_frame(error)->ipv4->source;
+    inject(aloe::frames::icmp_echo_frame(
+        {.destination_mac = stack_mac, .source_mac = harness_mac, .source = router, .destination = stack_ip},
+        aloe::frames::pattern(8)));
+    EXPECT_TRUE(shard.step(start + 2ms));
+    const auto reply = aloe::frames::parse_frame(receive());
+    ASSERT_TRUE(reply && reply->icmp);
+    EXPECT_EQ(reply->icmp->type, aloe::wire::IcmpType::EchoReply);
+    (*opened)->release();
+    shard.context().request_stop();
+    EXPECT_TRUE(shard.context().try_finish());
 }
 
 TEST_F(RuntimeIcmp, ForwardedErrorWinsOnTheConnectDeadlineStep) {

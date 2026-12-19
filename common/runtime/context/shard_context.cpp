@@ -39,6 +39,7 @@ namespace aloe::runtime {
         current_context = previous_;
     }
 
+    template <bool PollIcmp>
     bool ShardContext::run_once(const core::TimePoint now) noexcept {
         const Current current{*this};
         now_      = now;
@@ -48,9 +49,11 @@ namespace aloe::runtime {
             ++counters_.inbox_received;
             busy = true;
         }
-        if (icmp_pending_.load(std::memory_order_acquire)) {
-            icmp_sink_.drain(icmp_sink_.object, now);
-            busy = true;
+        if constexpr (PollIcmp) {
+            if (icmp_pending_.load(std::memory_order_acquire)) {
+                icmp_sink_.drain(icmp_sink_.object, now);
+                busy = true;
+            }
         }
         const std::size_t fired  = timers_.advance(now);
         counters_.timers_fired  += fired;
@@ -58,6 +61,9 @@ namespace aloe::runtime {
         counters_.work_run      += ran;
         return busy || fired > 0 || ran > 0;
     }
+
+    template bool ShardContext::run_once<true>(core::TimePoint) noexcept;
+    template bool ShardContext::run_once<false>(core::TimePoint) noexcept;
 
     void ShardContext::request_stop() noexcept {
         stopping_ = true;

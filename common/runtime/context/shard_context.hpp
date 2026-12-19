@@ -123,7 +123,9 @@ namespace aloe::runtime {
         /// Shard thread: hands a resolution to the sink with the current stamp.
         void deliver_arp(wire::Ipv4Address address, wire::MacAddress mac) noexcept;
 
-        /// One step. Returns whether anything ran or fired.
+        /// The shard skips the pre-timer check when its stack has compiled out ICMP delivery.
+        /// A standalone context and the shutdown path always drain any registered sink.
+        template <bool PollIcmp = true>
         bool run_once(core::TimePoint now) noexcept;
 
         /**

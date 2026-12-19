@@ -25,7 +25,7 @@ namespace aloe::tcp {
      * the TCP queries, and each verb forwards to the stack. Construction takes the stack's private tag: handles exist
      * only inside a `Stack`.
      */
-    template <typename Ip, typename CongestionControl>
+    template <typename Ip, typename CongestionControl, typename IcmpErrors>
     class Connection {
     public:
         using Packet   = Ip::Packet;
@@ -34,7 +34,7 @@ namespace aloe::tcp {
 
     private:
         struct PrivateTag {};
-        using ControlBlock = detail::ControlBlock<Ip, CongestionControl>;
+        using ControlBlock = detail::ControlBlock<Stack<Ip, CongestionControl, IcmpErrors>>;
 
     public:
         Connection(PrivateTag, ControlBlock& block) noexcept
@@ -61,7 +61,12 @@ namespace aloe::tcp {
         }
         /// The report that ended this connection, readable until release().
         [[nodiscard]] const std::optional<net::Ipv4Error>& icmp_error() const noexcept {
-            return block_.icmp_error;
+            if constexpr (IcmpErrors::enabled) {
+                return block_.icmp_error;
+            } else {
+                static constexpr std::optional<net::Ipv4Error> none{};
+                return none;
+            }
         }
 
         /// Undrained flags; inspection does not clear them.
@@ -260,15 +265,15 @@ namespace aloe::tcp {
         }
 
     private:
-        friend class Stack<Ip, CongestionControl>;  // names PrivateTag, reads block_
+        friend class Stack<Ip, CongestionControl, IcmpErrors>;  // names PrivateTag, reads block_
 
         ControlBlock& block_;
     };
 
     /// One notification from `poll_event`: the connection and the flags taken from it.
-    template <typename Ip, typename CongestionControl>
+    template <typename Ip, typename CongestionControl, typename IcmpErrors>
     struct ConnectionEvent {
-        Connection<Ip, CongestionControl>* connection = nullptr;  ///< Valid until the owner releases it.
+        Connection<Ip, CongestionControl, IcmpErrors>* connection = nullptr;  ///< Valid until the owner releases it.
         stream::Events events{};
     };
 

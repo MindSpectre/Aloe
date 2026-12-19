@@ -26,7 +26,8 @@ link `Aloe::Common::Stream`. It depends on [`core`](core.md) only: no [`executio
   `Refused`, `Unplaceable`, `TableFull`, `NoPort`, `NoRoute`, `Closed`.
 - **`aloe::stream::send(stream, bytes)`** -- prepare, copy, commit, per segment; returns the accepted prefix.
 
-`Unreachable` reports an ICMP error matched to a submitted, outstanding TCP segment. The application can
+With the default TCP policy, `Unreachable` reports an ICMP error matched to a submitted,
+outstanding TCP segment. A stack using `tcp::IgnoreIcmpErrors` never raises this event. The application can
 copy `connection.icmp_error()` before release. A runtime connect that fails before handing over a stream
 returns only the error. See [TCP error handling](tcp.md#icmp-errors).
 

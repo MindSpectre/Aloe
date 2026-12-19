@@ -6,10 +6,12 @@
 #include <aloe/wire>
 #include <array>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <tuple>
+#include <utility>
 
 #include <gtest/gtest.h>
 #include <tcp_fixture.hpp>
@@ -23,11 +25,39 @@ namespace {
     using TcpIcmp         = aloe::testing::TcpFixture;
     using TcpIcmpRefusing = aloe::testing::TcpRefusingFixture;
     using TcpIcmpHeld     = aloe::testing::TcpHeldFixture;
+    using Ip              = aloe::net::Ipv4<aloe::fabric::Port, aloe::net::LearnedNeighbours>;
+    using ExplicitTcp     = aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
+    static_assert(std::same_as<aloe::tcp::Stack<Ip>, ExplicitTcp>);
+    static_assert(std::same_as<ExplicitTcp::IcmpPolicy, aloe::tcp::FailFastIcmpErrors>);
+    static_assert(std::same_as<ExplicitTcp::ConnectionType, aloe::tcp::Connection<Ip, aloe::tcp::NewReno>>);
+    static_assert(std::same_as<ExplicitTcp::EventType, aloe::tcp::ConnectionEvent<Ip, aloe::tcp::NewReno>>);
+
+    struct KeepEstablishedOnHostUnreachable {
+        static constexpr bool enabled = true;
+
+        [[nodiscard]] static constexpr bool terminates(const State state, const aloe::net::Ipv4Error& error) noexcept {
+            return state != State::Established || error.type != aloe::wire::IcmpType::DestinationUnreachable ||
+                   error.code != std::to_underlying(aloe::wire::UnreachableCode::Host);
+        }
+    };
+    static_assert(aloe::tcp::IsIcmpErrorPolicy<KeepEstablishedOnHostUnreachable>);
+    static_assert(!aloe::tcp::IsIcmpErrorPolicy<aloe::tcp::NewReno>);
+    using TcpSelectiveIcmp =
+        aloe::testing::BasicTcpFixture<aloe::net::LearnedNeighbours, KeepEstablishedOnHostUnreachable>;
+    using TcpIgnoreIcmp = aloe::testing::BasicTcpFixture<aloe::net::LearnedNeighbours, aloe::tcp::IgnoreIcmpErrors>;
+    using Ignoring      = aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::IgnoreIcmpErrors>;
+    static_assert(!Ignoring::handles_icmp_errors);
+    static_assert(sizeof(aloe::tcp::detail::ControlBlock<Ignoring>) <
+                  sizeof(aloe::tcp::detail::ControlBlock<ExplicitTcp>));
+    static_assert(sizeof(aloe::tcp::detail::Transmitter<Ignoring>::SentNode) <
+                  sizeof(aloe::tcp::detail::Transmitter<ExplicitTcp>::SentNode));
     const auto modes =
         ::testing::Values(aloe::fabric::EmulatedOffloads::None, aloe::fabric::EmulatedOffloads::Checksums);
     INSTANTIATE_TEST_SUITE_P(Offloads, TcpIcmp, modes, aloe::testing::offloads_name);
     INSTANTIATE_TEST_SUITE_P(Offloads, TcpIcmpRefusing, modes, aloe::testing::offloads_name);
     INSTANTIATE_TEST_SUITE_P(Offloads, TcpIcmpHeld, modes, aloe::testing::offloads_name);
+    INSTANTIATE_TEST_SUITE_P(Offloads, TcpSelectiveIcmp, modes, aloe::testing::offloads_name);
+    INSTANTIATE_TEST_SUITE_P(Offloads, TcpIgnoreIcmp, modes, aloe::testing::offloads_name);
 
     constexpr aloe::frames::IcmpErrorSpec unreachable{.destination_mac = aloe::testing::stack_mac,
                                                       .source_mac      = aloe::testing::harness_mac,
@@ -36,6 +66,68 @@ namespace {
                                                       .type            = aloe::wire::IcmpType::DestinationUnreachable,
                                                       .code            = 1};
 }  // namespace
+
+TEST_P(TcpIgnoreIcmp, EvenAParsedReportCannotEndTheConnectOrDataFlight) {
+    const auto opened =
+        tcp_->connect({.address = aloe::testing::harness_ip, .port = aloe::testing::tcp_peer_port}, now_);
+    ASSERT_TRUE(opened);
+    auto* c        = *opened;
+    const auto syn = collect();
+    ASSERT_EQ(syn.size(), 1U);
+    receive(icmp_error_frame(unreachable, syn[0]));
+    ASSERT_EQ(ip_.errors().size(), 1U) << "the IP brick may still collect errors for other transports";
+    EXPECT_FALSE(tcp_->apply_error(ip_.errors().front(), now_));
+    EXPECT_EQ(c->state(), State::SynSent);
+    EXPECT_FALSE(poll());
+    EXPECT_EQ(wheel_.pending(), 1U);
+    receive(peer_.syn_ack(syn[0]));
+    ASSERT_EQ(c->state(), State::Established);
+    ASSERT_TRUE(poll());
+    ASSERT_EQ(c->send(pattern(100)), 100U);
+    const auto sent = collect();
+    ASSERT_EQ(sent.size(), 1U);
+    auto mtu = unreachable;
+    mtu.code = 4;
+    mtu.mtu  = 96;
+    receive(icmp_error_frame(mtu, sent[0]));
+    EXPECT_EQ(c->state(), State::Established);
+    EXPECT_FALSE(c->icmp_error());
+    EXPECT_FALSE(poll());
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(c->unacknowledged(), 100U);
+    EXPECT_EQ(tcp_->counters().icmp_errors, 0U);
+    receive(peer_.ack(sent[0]));
+    EXPECT_EQ(c->unacknowledged(), 0U);
+    c->release();
+}
+
+TEST_P(TcpSelectiveIcmp, ThePolicyCanKeepAnEstablishedStreamAndStillRejectTheNextOpen) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->send(pattern(100)), 100U);
+    const auto sent = collect();
+    ASSERT_EQ(sent.size(), 1U);
+    receive(icmp_error_frame(unreachable, sent[0]));
+    EXPECT_EQ(c->state(), State::Established);
+    EXPECT_FALSE(c->icmp_error());
+    EXPECT_FALSE(poll());
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(tcp_->counters().icmp_ends, 0U);
+    receive(peer_.ack(sent[0]));
+    EXPECT_EQ(c->unacknowledged(), 0U);
+    c->release();
+    std::ignore = collect();
+
+    const auto opened = tcp_->connect({.address = aloe::testing::harness_ip, .port = 7}, now_);
+    ASSERT_TRUE(opened);
+    const auto syn = collect();
+    ASSERT_EQ(syn.size(), 1U);
+    receive(icmp_error_frame(unreachable, syn[0]));
+    const auto event = poll();
+    ASSERT_TRUE(event && event->events.unreachable());
+    EXPECT_EQ(tcp_->counters().icmp_ends, 1U);
+    (*opened)->release();
+}
 
 TEST_P(TcpIcmp, TheRouterReportEndsAnActiveOpenWithoutAReset) {
     const auto opened = tcp_->connect({.address = aloe::testing::harness_ip, .port = 7}, now_);

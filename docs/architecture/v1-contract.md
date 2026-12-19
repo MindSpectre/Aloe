@@ -1,7 +1,8 @@
 # Proposed v1 API contract
 
-**Draft for owner review.** Aloe remains pre-v1. This proposal describes what applications could rely on
-across v1 releases after rebuilding. The API freeze and release decision remain open.
+**Draft for owner review.** The proposed source compatibility guarantee applies to the planned
+`release-v1` branch after rebuilding. Development on `main` may change the public API and ABI at
+any time, including after the branch is cut. This document does not declare a release.
 
 ## Proposed public surface
 
@@ -14,7 +15,7 @@ their documented configuration fields, result types and behavior.
 | [Time](core.md) and [wire formats](wire.md) | `core::Clock`, `TimePoint`, `Duration`, clock calibration, protocol values, codecs and checksums. |
 | [Devices](device.md) | `device::IsPacket`, `IsDevice`, packet metadata, capabilities and steering. The DPDK backend provides `ethdev::Eal`, `Port`, `Packet` and `register_thread`. |
 | [Loop](loop.md) and [IP](net.md) | `loop::ShardQueue`, `TimerWheel`, `Timer`, `Work`, `RunQueue`, `Inbox`, `net::Ipv4`, static and learned neighbours, datagrams, sends and error reports. |
-| [Streams](stream.md) and [TCP](tcp.md) | `stream::IsReadView`, `IsStream`, events, errors and `send`, `tcp::Stack`, `Connection`, endpoints, states, `IsIp` and `IsCongestionControl`. |
+| [Streams](stream.md) and [TCP](tcp.md) | `stream::IsReadView`, `IsStream`, events, errors and `send`, `tcp::Stack`, `Connection`, endpoints, states, `IsIp`, `IsCongestionControl`, `IsIcmpErrorPolicy`, `FailFastIcmpErrors` and `IgnoreIcmpErrors`. |
 | [Runtime](runtime.md) | `runtime::Runtime`, `Shard`, `ShardContext`, `IsStack`, `Scheduler`, `TaskScope`, `task`, `TcpStack`, `Streams`, `Stream` and their sender operations. |
 
 ## Applications that own the loop
@@ -54,8 +55,13 @@ completion. Success means all bytes were committed. `close` shares the closed wa
 
 ## Terminal outcomes
 
+The TCP brick selects ICMP handling at compile time with its third template argument. The runtime
+accepts the same policy after the neighbour type. The default is `tcp::FailFastIcmpErrors`.
+With `tcp::IgnoreIcmpErrors`, ICMP errors raise no stream event and leave retransmission timers intact.
+ICMP echo continues to work. See [policy selection](tcp.md#icmp-errors).
+
 An owned connection ends with one terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` (ARP) or
-`Unreachable` (ICMP). An accepted ICMP error for an outstanding transmission ends the connection.
+`Unreachable` (ICMP). With the default policy a matching ICMP report ends the connection.
 Fragmentation needed follows the same rule. The reported MTU is diagnostic only. TCP keeps the negotiated
 MSS and does not split or retry the segment at a smaller size. Copy `icmp_error()` before release, through
 `connection()` on a retained runtime stream. When ICMP ends a runtime connect, the caller gets

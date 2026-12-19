@@ -45,7 +45,7 @@ namespace aloe::net {
      * only for an existing entry. Every member runs on the owning thread. Nothing here is synchronised, blocks,
      * throws after construction, logs, reads a clock, or allocates after construction except packets.
      */
-    template <device::IsDevice DeviceT, IsNeighbours NeighboursT = Neighbours>
+    template <device::IsDevice DeviceT, IsNeighbours NeighboursT = Neighbours, bool CollectIcmpErrors = true>
     class Ipv4 {
     public:
         using Device          = DeviceT;
@@ -55,7 +55,9 @@ namespace aloe::net {
         using Prebuilt        = Ipv4Prebuilt<typename NeighboursT::Validity>;
 
         /// Whether the brick resolves its neighbours on the wire and has the learning members.
-        static constexpr bool learns_neighbours = NeighboursT::learns;
+        static constexpr bool learns_neighbours    = NeighboursT::learns;
+        /// False omits the error list and quotation parser. ICMP echo is independent.
+        static constexpr bool collects_icmp_errors = CollectIcmpErrors;
 
         static constexpr std::size_t headers_size = Prebuilt::size;
 
@@ -304,7 +306,7 @@ namespace aloe::net {
         Ipv4Counters counters_{};
         Part arp_;
         detail::Output<Device, Part> output_;
-        detail::Input<Device, Part> input_;
+        detail::Input<Device, Part, CollectIcmpErrors> input_;
     };
 
 }  // namespace aloe::net

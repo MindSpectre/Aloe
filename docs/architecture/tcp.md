@@ -10,7 +10,7 @@ receive side and loss recovery with SACK. The first part of step 6 hardens it ag
 sequence numbers no observer can predict, and RFC 5961's checks, under which a forged RST, SYN or old ACK moves counters
 and nothing else. The second gives a connection its end: the side that closes first waits in TIME_WAIT, a `release()`
 after `close()` leaves the rest of the close to the stack, and keepalive, off by default, ends a connection whose peer
-is gone. Matching ICMP reports end a connection with `Unreachable`. Each tick calls `process` for TCP segments
+is gone. By default, matching ICMP reports end a connection with `Unreachable`. Each tick calls `process` for TCP segments
 and `process_errors` for the IPv4 error list, then uses
 `poll_event` to drain notifications, the connections' own non-blocking operations, and `flush` for the resends and
 ACKs that waited. Every connection is a [stream](stream.md): the contract TLS and WebSocket
@@ -21,9 +21,9 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
 
 ## Key types
 
-- **`aloe::tcp::Stack<Ip, CongestionControl = NewReno>`** -- the brick, templated on the IP brick below it
-  (`net::Ipv4<Device, NeighboursT>`, of either neighbour policy) and on a congestion control (see
-  [below](#congestion-control)). Constructed from the IP brick, a `loop::TimerWheel&` and a `TcpConfig`, which it
+- **`aloe::tcp::Stack<Ip, CongestionControl = NewReno, IcmpErrors = FailFastIcmpErrors>`** -- the brick, templated on the IP brick below it
+  (`net::Ipv4<Device, NeighboursT>`, of either neighbour policy) with [congestion control](#congestion-control)
+  and an [ICMP policy](#icmp-errors). Constructed from the IP brick, a `loop::TimerWheel&` and a `TcpConfig`, which it
   validates (throwing `std::invalid_argument`); it refuses the same way an IP brick that can resolve no neighbour, a
   static brick with an empty table, whose message says to give `net::StaticNeighbours` its entries or build the brick
   with `net::LearnedNeighbours`. Every slot, node and list is allocated there
@@ -43,9 +43,9 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   retransmission queue with its scoreboard marks, `reported` and `lost`, are for tests and monitoring;
   `force_next_isn(isn)` and `force_recover(connection, recover)` are for tests. The stack keeps the stamp of the last
   `process`, `flush` or `connect` and uses it for everything a connection does in between. It names its types
-  `ConnectionType` (`Connection<Ip, CongestionControl>`), `EventType` (`ConnectionEvent<Ip, CongestionControl>`) and
-  `Policy` (the congestion control).
-- **`aloe::tcp::Connection<Ip, CongestionControl>`** -- one connection, a slot of its stack with a stable `index()` and
+  `ConnectionType` and `EventType` for handles and events, `Policy` for congestion control and `IcmpPolicy`
+  for ICMP errors. The connection and event types default to the same ICMP policy.
+- **`aloe::tcp::Connection<Ip, CongestionControl, IcmpErrors>`** -- one connection, a slot of its stack with a stable `index()` and
   address until `release`. It models `stream::IsStream`: `unread()` and `consume(n)` on the receive side; `writable()`,
   `prepare(n)`, `commit(n)` and the copying convenience `send(bytes)` on the transmit side; `close()`, `abort()` and
   `release()`. `close()` sends a FIN in `Established` and `CloseWait` and does nothing elsewhere; `abort()` closes the
@@ -73,7 +73,7 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   new data does not clear the count, and without SACK it takes off the duplicates its advance accounts for),
   `reordering_window()` (RACK's, as the connection stands), `tail_probe_in_flight()` and `tail_probe_verdict_open()`
   (the tail loss probe's two facts), and `probing()` (zero-window probes running).
-- **`aloe::tcp::ConnectionEvent<Ip, CongestionControl>`** -- what `poll_event` returns: the connection and the
+- **`aloe::tcp::ConnectionEvent<Ip, CongestionControl, IcmpErrors>`** -- what `poll_event` returns: the connection and the
   `stream::Events` taken from it. The flags are edges; `poll_event` and `release` are the only things that
   clear them.
 - **`aloe::tcp::ReadView<Packet>`** -- `unread()`: a forward range of `std::span<const std::byte>`, one span
@@ -213,9 +213,9 @@ forward: each knows its neighbours from its own table.
 
 ### As tasks
 
-The [runtime](runtime.md) writes this loop for you. `runtime::TcpStack<Device, CongestionControl, NeighboursT>`
-composes the IP brick, of the neighbour policy its third parameter names, the TCP brick and the stream owner for each
-shard, and a task per connection awaits the senders the [stream page](stream.md) lists:
+The [runtime](runtime.md) writes this loop for you. `runtime::TcpStack` composes the IP brick,
+TCP brick and stream owner for each shard. Its third argument selects the neighbours and its fourth
+selects ICMP handling. A task per connection awaits the senders on the [stream page](stream.md).
 
 ```cpp
 using Stack = aloe::runtime::TcpStack<aloe::ethdev::Port, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
@@ -278,6 +278,25 @@ listener needs a port the host firewall opens: Fedora's firewalld opens only 102
 and can reject the SYN with an ICMP error. A matching report ends the connect with `Unreachable`.
 
 ## ICMP errors
+
+The third template argument specifies what happens when TCP matches a report. Existing
+`tcp::Stack<Ip>` and `tcp::Stack<Ip, tcp::NewReno>` declarations select `FailFastIcmpErrors`.
+
+```cpp
+using Tcp = aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
+using QuietIp = aloe::net::Ipv4<Device, aloe::net::StaticNeighbours, false>;
+using QuietTcp = aloe::tcp::Stack<QuietIp, aloe::tcp::NewReno, aloe::tcp::IgnoreIcmpErrors>;
+```
+
+`IgnoreIcmpErrors` omits TCP's per-send correlation fields, per-connection report and error processor.
+`process_errors` does nothing, `apply_error` returns false and `icmp_error()` stays empty. TCP timeouts
+and retransmissions still apply. The separate IPv4 switch in the example removes collection for all
+transports while retaining ICMP echo. Leave collection enabled to serve other transports.
+
+A custom `IsIcmpErrorPolicy` provides a compile-time boolean `enabled`. An enabled policy supplies
+`static bool terminates(State, const net::Ipv4Error&) noexcept`. TCP calls it only after matching a
+report. Returning false leaves the connection and its timers alone. The following behavior describes
+the default policy, which returns true for every match.
 
 Run `tcp.process_errors(ip.errors(), now)` after the local segment pass, before advancing timers. On several
 queues, route the validated values from `Ipv4::errors()` by `tcp.error_queue(error)` and call

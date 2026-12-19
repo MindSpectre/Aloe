@@ -22,8 +22,9 @@ for the stack traced step by step, from a frame in a burst to the state it leave
 
 ## Status
 
-Aloe is pre-v1. The public API may change at any step until it freezes as v1 at
-the end of phase 2, and the stack makes no deployment or latency claim yet.
+Aloe is pre-v1. The planned `release-v1` branch will carry the v1 API contract.
+Development on `main` can change both the API and ABI, including after that branch
+is cut. The stack makes no deployment or latency claim yet.
 
 - **Done:** phase 0, the shard runtime, and phase 1, minimal TCP.
 - **Phase 2, full TCP, steps 1 to 5 landed:** the tick-to-trade benchmark
@@ -46,8 +47,9 @@ the end of phase 2, and the stack makes no deployment or latency claim yet.
   close that throws data away, and keepalive, off by default). Its benchmark
   rerun waits for hugepages, and its run of the tap suite for a machine with
   root.
-- **Step 6, ICMP errors:** a matching report ends the connection with
-  `Unreachable`. Fragmentation needed reports the MTU for diagnosis.
+- **Step 6, ICMP errors.** The default `tcp::FailFastIcmpErrors` ends the
+  connection with `Unreachable` and reports the MTU for fragmentation needed.
+  [`tcp::IgnoreIcmpErrors`](docs/architecture/tcp.md#icmp-errors) compiles out TCP error handling.
 - **Next:** finish the phase checks and review the [proposed v1 contract](docs/architecture/v1-contract.md).
   TLS and HTTP/1.1 with WebSocket follow.
 

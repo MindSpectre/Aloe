@@ -48,4 +48,5 @@
 #include <tcp_connection.hpp>
 #include <tcp_counters.hpp>
 #include <tcp_fwd.hpp>
+#include <tcp_icmp_errors.hpp>
 #include <tcp_stack.hpp>

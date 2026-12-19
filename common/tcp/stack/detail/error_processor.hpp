@@ -15,13 +15,11 @@
 
 namespace aloe::tcp::detail {
     /// ICMP quotes the outbound direction. Reconstruct the tuple of a reply for RSS and the flow table.
-    template <typename Ip, typename CongestionControl>
+    template <typename StackT>
     class ErrorProcessor {
     public:
-        using Context = StackContext<Ip, CongestionControl>;
-        ErrorProcessor(Context& context,
-                       Lifecycle<Ip, CongestionControl>& life,
-                       Transmitter<Ip, CongestionControl>& transmitter) noexcept
+        using Context = StackContext<StackT>;
+        ErrorProcessor(Context& context, Lifecycle<StackT>& life, Transmitter<StackT>& transmitter) noexcept
             : context_{context},
               life_{life},
               transmitter_{transmitter} {
@@ -65,7 +63,9 @@ namespace aloe::tcp::detail {
                 ++counters.icmp_not_outstanding;
                 return true;
             }
-            life_.unreachable(block, error);
+            if (StackT::IcmpPolicy::terminates(block.state, error)) {
+                life_.unreachable(block, error);
+            }
             return true;
         }
 
@@ -79,7 +79,7 @@ namespace aloe::tcp::detail {
                     .protocol         = wire::Ipv4Protocol::Tcp};
         }
         Context& context_;
-        Lifecycle<Ip, CongestionControl>& life_;
-        Transmitter<Ip, CongestionControl>& transmitter_;
+        Lifecycle<StackT>& life_;
+        Transmitter<StackT>& transmitter_;
     };
 }  // namespace aloe::tcp::detail

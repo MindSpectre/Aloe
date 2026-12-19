@@ -13,7 +13,7 @@ here names the asynchronous model, logs, or reads a clock.
 
 ## Key types
 
-- **`aloe::net::Ipv4<Device, NeighboursT = net::Neighbours>`** -- the brick, over a device and a neighbour policy.
+- **`aloe::net::Ipv4<Device, NeighboursT = net::Neighbours, CollectIcmpErrors = true>`** -- the brick, over a device and a neighbour policy.
   Constructed from a `loop::ShardQueue<Device>&`, an `Ipv4Config` and the policy's configuration,
   `NeighboursT::Config`, which it validates; with no neighbour configuration a static brick has an empty table and a
   learning one the defaults. `process(burst, now)` consumes a burst: ARP and echo are answered,
@@ -256,7 +256,11 @@ different settings name different types and fail at link time.
 and as many error values at construction. Each `process` clears the lists even when its burst is empty.
 The caller chooses which transport reads each list.
 
-**ICMP reports.** The brick checks the ICMP checksum in software. A destination unreachable, time
+**ICMP reports.** The third template parameter, `CollectIcmpErrors`, defaults to true. Setting it
+to false omits the quote parser and the report buffer. `errors()` then returns an empty span.
+Echo requests still receive replies. The TCP runtime selects this mode with `tcp::IgnoreIcmpErrors`.
+
+The brick checks the ICMP checksum in software. A destination unreachable, time
 exceeded or parameter problem message must address our unicast IP. The [wire parser](wire.md) checks
 the code and quote. The quoted datagram must carry our source IP, have fragment offset zero and name TCP or UDP.
 The brick counts an accepted report in `icmp_errors` and a report that fails those checks in

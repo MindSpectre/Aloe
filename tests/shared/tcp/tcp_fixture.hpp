@@ -164,12 +164,13 @@ namespace aloe::testing {
      */
     template <device::IsDevice Device,
               typename CongestionControl    = tcp::NewReno,
-              net::IsNeighbours NeighboursT = net::LearnedNeighbours>
+              net::IsNeighbours NeighboursT = net::LearnedNeighbours,
+              typename IcmpErrors           = tcp::FailFastIcmpErrors>
     class TcpHarness {
     public:
         using Packet     = typename Device::Packet;
         using Ipv4       = net::Ipv4<Device, NeighboursT>;
-        using Tcp        = tcp::Stack<Ipv4, CongestionControl>;
+        using Tcp        = tcp::Stack<Ipv4, CongestionControl, IcmpErrors>;
         using Connection = typename Tcp::ConnectionType;
         using Event      = typename Tcp::EventType;
         using TimePoint  = core::TimePoint;
@@ -344,17 +345,17 @@ namespace aloe::testing {
     };
 
     /// The brick over a fabric port, with the neighbour policy `NeighboursT`.
-    template <net::IsNeighbours NeighboursT>
+    template <net::IsNeighbours NeighboursT, typename IcmpErrors = tcp::FailFastIcmpErrors>
     class BasicTcpFixture : public ::testing::TestWithParam<fabric::EmulatedOffloads>,
                             protected detail::FabricPair,
-                            protected TcpHarness<fabric::Port, tcp::NewReno, NeighboursT> {
+                            protected TcpHarness<fabric::Port, tcp::NewReno, NeighboursT, IcmpErrors> {
     protected:
         /// `ip_config` and `neighbours` let a derived fixture build the IP brick another way: no gateway, or a static
         /// table.
         explicit BasicTcpFixture(const net::Ipv4Config& ip_config               = stack_config(),
                                  const typename NeighboursT::Config& neighbours = {})
             : FabricPair{GetParam()},
-              TcpHarness<fabric::Port, tcp::NewReno, NeighboursT>{
+              TcpHarness<fabric::Port, tcp::NewReno, NeighboursT, IcmpErrors>{
                   fabric, harness, port, {}, ip_config, 16, neighbours} {
         }
 

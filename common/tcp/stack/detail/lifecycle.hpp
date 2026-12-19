@@ -45,12 +45,12 @@ namespace aloe::tcp::detail {
      * cancels each connection's third timer, `life_timer`, and calls down into the Transmitter. No other part writes a
      * connection's state: the Receiver says what arrived and the Lifecycle moves the connection on.
      */
-    template <typename Ip, typename CongestionControl>
+    template <typename StackT>
     class Lifecycle {
     public:
-        using ControlBlock = detail::ControlBlock<Ip, CongestionControl>;
-        using Context      = StackContext<Ip, CongestionControl>;
-        using Transmitter  = detail::Transmitter<Ip, CongestionControl>;
+        using ControlBlock = detail::ControlBlock<StackT>;
+        using Context      = StackContext<StackT>;
+        using Transmitter  = detail::Transmitter<StackT>;
         using Sequence     = wire::TcpSequence;
 
         /// Draws the ISN generator's key: throws `std::system_error` when the kernel gives no random bytes. `wheel` is
