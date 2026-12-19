@@ -181,6 +181,12 @@ power-of-two table sizes because `queue_for` masks the hash, as cards do. Of the
 drivers the CI tests use, the ring driver has no RSS and sets no MTU, and the null driver implements
 every RSS call. A port's MTU is at most what one mbuf of its pools carries.
 
+**A narrower path.** Set `ethdev::PortConfig::mtu` to the smallest IPv4 MTU on the path. For example,
+if a router reports a next-hop MTU of 1400, configure the port with `.mtu = 1400` and reconnect.
+A [TCP connection](tcp.md) ends when it accepts a “fragmentation needed” report for an outstanding
+segment. Read `connection.icmp_error()->mtu` before releasing it. A zero MTU means the reporter supplied
+none. Aloe keeps the segment size fixed after the handshake and caches no MTU for the next connection.
+
 **Bursts.** A single `receive` or `transmit` moves at most `aloe::ethdev::Port::max_burst`, 64
 packets, the size of the pointer array it hands to DPDK. `transmit` never accepts more than
 offered and leaves every packet past its count untouched, so a caller retries or drops them.

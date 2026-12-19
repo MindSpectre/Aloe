@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <span>
 #include <string>
 #include <string_view>
@@ -444,6 +445,48 @@ TEST_P(RunnerTest, ARefusedConnectGivesEconnrefused) {
                                  "+0 read(3, ..., 1) = -1 ECONNREFUSED\n",
                                  GetParam());
     EXPECT_TRUE(result.has_value()) << result.error().message;
+}
+
+TEST_P(RunnerTest, IcmpCodeSelectsTheErrnoAfterTheSlotIsReleased) {
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 16> cases{
+        {{"net_unreachable", "ENETUNREACH"},
+         {"host_unreachable", "EHOSTUNREACH"},
+         {"protocol_unreachable", "ENOPROTOOPT"},
+         {"port_unreachable", "ECONNREFUSED"},
+         {"frag_needed", "EMSGSIZE"},
+         {"source_route_failed", "EOPNOTSUPP"},
+         {"net_unknown", "ENETUNREACH"},
+         {"host_unknown", "EHOSTDOWN"},
+         {"source_host_isolated", "ENONET"},
+         {"net_prohibited", "ENETUNREACH"},
+         {"host_prohibited", "EHOSTUNREACH"},
+         {"net_unreachable_for_tos", "ENETUNREACH"},
+         {"host_unreachable_for_tos", "EHOSTUNREACH"},
+         {"packet_filtered", "EHOSTUNREACH"},
+         {"precedence_violation", "EHOSTUNREACH"},
+         {"precedence_cutoff", "EHOSTUNREACH"}}
+    };
+    for (const auto& [code, word] : cases) {
+        const auto result = run_text(std::format("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n"
+                                                 "+0 connect(3, ..., ...) = -1 EINPROGRESS\n"
+                                                 "+0 > S 0:0(0) win 65535 <...>\n"
+                                                 "+0 < icmp unreachable {}\n"
+                                                 "+0 read(3, ..., 1) = -1 {}\n",
+                                                 code,
+                                                 word),
+                                     GetParam());
+        EXPECT_TRUE(result.has_value()) << code << ": " << result.error().message;
+    }
+}
+
+TEST_P(RunnerTest, AReadMustMatchTheReportedError) {
+    const auto result = run_text("0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3\n"
+                                 "+0 connect(3, ..., ...) = -1 EINPROGRESS\n"
+                                 "+0 > S 0:0(0) win 65535 <...>\n"
+                                 "+0 < icmp unreachable host_unreachable\n"
+                                 "+0 read(3, ..., 1) = -1 ECONNREFUSED\n",
+                                 GetParam());
+    EXPECT_TRUE(mentions(result, "Unreachable (EHOSTUNREACH)")) << (result ? "passed" : result.error().message);
 }
 
 TEST_P(RunnerTest, CloseOnAListenerUnlistens) {

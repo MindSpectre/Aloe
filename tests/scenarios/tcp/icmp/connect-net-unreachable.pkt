@@ -1,0 +1,6 @@
+// The error quotes the outstanding SYN. With no established peer there is no reset.
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 connect(3, ..., ...) = -1 EINPROGRESS
++0 > S 0:0(0) win 65535 <...>
++0 < icmp unreachable net_unreachable [0:0(0)]
++0 read(3, ..., 1) = -1 ENETUNREACH

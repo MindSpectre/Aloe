@@ -45,12 +45,12 @@ namespace aloe::tcp::detail {
      * cancels each connection's third timer, `life_timer`, and calls down into the Transmitter. No other part writes a
      * connection's state: the Receiver says what arrived and the Lifecycle moves the connection on.
      */
-    template <typename Ip, typename CongestionControl>
+    template <typename StackT>
     class Lifecycle {
     public:
-        using ControlBlock = detail::ControlBlock<Ip, CongestionControl>;
-        using Context      = StackContext<Ip, CongestionControl>;
-        using Transmitter  = detail::Transmitter<Ip, CongestionControl>;
+        using ControlBlock = detail::ControlBlock<StackT>;
+        using Context      = StackContext<StackT>;
+        using Transmitter  = detail::Transmitter<StackT>;
         using Sequence     = wire::TcpSequence;
 
         /// Draws the ISN generator's key: throws `std::system_error` when the kernel gives no random bytes. `wheel` is
@@ -302,6 +302,24 @@ namespace aloe::tcp::detail {
                 default:
                     break;
             }
+        }
+
+        /// A matching ICMP error ends a live connection. A reset towards a synchronized peer is best effort.
+        void unreachable(ControlBlock& block, const net::Ipv4Error& error) noexcept {
+            ++context_.counters.icmp_ends;
+            if (error.type == wire::IcmpType::DestinationUnreachable &&
+                error.code == std::to_underlying(wire::UnreachableCode::FragmentationNeeded)) {
+                ++context_.counters.icmp_fragmentation_needed;
+            }
+            if (block.state != State::SynSent && block.state != State::SynReceived) {
+                std::ignore = transmitter_.send_reset(block);
+            }
+            if (end_unowned(block, &TcpCounters::released_unreachable)) {
+                return;
+            }
+            block.icmp_error = error;
+            set_closed(block);
+            raise(block, stream::Event::Unreachable);
         }
 
         /// The peer's RST was accepted: a passive open nobody took, or a released connection, is freed silently; any

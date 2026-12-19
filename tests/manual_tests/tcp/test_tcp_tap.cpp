@@ -14,11 +14,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <print>
 #include <span>
@@ -76,12 +78,13 @@
 // `KeepaliveIsAnsweredByTheKernel` turns keepalive on, with an idle time and an interval of one second and three
 // probes, against a kernel client that connects and then sends nothing for five seconds: the kernel answers every
 // probe, so the connection is still open at the end, where three unanswered probes would have ended it at four
-// seconds. It steps the stack on the test's thread, as the cases of `TcpTapReceive` below do, and has not yet been run
-// against a kernel, so a first failure may be the test's.
+// seconds. It steps the stack on the test's thread, as the cases of `TcpTapReceive` below do.
+//
+// `TcpTapIcmp` uses nft to reject just this tap's TCP traffic to the kernel listener. It checks that a SYN and
+// the first data segment after a successful connect each get an ICMP error before any resend.
 //
 // The cases of `TcpTapReceive` turn it round: the kernel sends and the brick receives, stepped on the test's thread
-// between non-blocking calls on the kernel's socket. They have not yet been run against a kernel, so a first failure
-// may be the test's. They check that SACK and window scaling are negotiated whichever
+// between non-blocking calls on the kernel's socket. They check that SACK and window scaling are negotiated whichever
 // end opens, that a kernel sender fills a window past 65535 bytes up to the point where it stalls at the edge, and,
 // under
 //
@@ -105,8 +108,8 @@
 // the RTO against the resends and probes that repair the rest, and that a data segment swapped with the next frame of
 // its burst is waited for, not resent, so the kernel sends few duplicate SACKs. The last reads `TCPDSACKOldSent` from
 // the `TcpExt:` rows of `/proc/net/netstat`, a system-wide count, so it wants an otherwise idle machine, and skips when
-// the field is missing. They step the stack on the test's thread as `TcpTapReceive` does, have not yet been run against
-// a kernel either, and are run alone for the same reason:
+// the field is missing. They step the stack on the test's thread as `TcpTapReceive` does and run alone for the
+// same reason:
 //
 //     sudo ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap --gtest_filter='TcpTapRecovery.*'
 //
@@ -117,11 +120,12 @@ namespace {
     using namespace std::chrono_literals;
     using Port = aloe::ethdev::Port;
     template <typename Device>
-    using Ipv4T = aloe::net::Ipv4<Device, aloe::net::LearnedNeighbours>;
+    using Ipv4T = aloe::net::Ipv4<Device, aloe::net::LearnedNeighbours, true>;
     template <typename Device>
-    using TcpT = aloe::tcp::Stack<Ipv4T<Device>>;
+    using TcpT = aloe::tcp::Stack<Ipv4T<Device>, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
     template <typename Device>
-    using StackT = aloe::runtime::TcpStack<Device, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
+    using StackT = aloe::runtime::
+        TcpStack<Device, aloe::tcp::NewReno, aloe::net::LearnedNeighbours, aloe::tcp::FailFastIcmpErrors>;
     template <typename Device>
     using RuntimeT = aloe::runtime::Runtime<Device, StackT<Device>>;
 
@@ -531,6 +535,7 @@ namespace {
                 const std::size_t received = queue.receive(burst);
                 ip.process(std::span<typename Device::Packet>{burst}.first(received), now);
                 tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now);
+                tcp.process_errors(ip.errors(), now);
                 std::ignore = wheel.advance(now);
                 while (const auto event = tcp.poll_event()) {
                     auto& c = *event->connection;
@@ -564,7 +569,7 @@ namespace {
                             std::memory_order_release);
                         ended_.store(true, std::memory_order_release);
                         c.release();
-                    } else if (event->events.reset() || event->events.timed_out()) {
+                    } else if (event->events.reset() || event->events.timed_out() || event->events.unreachable()) {
                         ended_.store(true, std::memory_order_release);
                         c.release();
                     }
@@ -1155,16 +1160,21 @@ namespace {
             const std::size_t received = queue_.receive(burst_);
             ip_.process(std::span<Port::Packet>{burst_}.first(received), now);
             tcp_.process(ip_.received(aloe::wire::Ipv4Protocol::Tcp), now);
+            tcp_.process_errors(ip_.errors(), now);
             std::ignore = wheel_.advance(now);
             while (const auto event = tcp_.poll_event()) {
                 auto& c = *event->connection;
                 if (event->events.connected() || event->events.accepted()) {
                     connection_ = &c;
                 }
-                if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
+                if (event->events.closed() || event->events.reset() || event->events.timed_out() ||
+                    event->events.unreachable()) {
                     clean_close_ = event->events.closed() && !event->events.reset() &&
                                    (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait);
                     ended_       = true;
+                    if (event->events.unreachable()) {
+                        error_ = c.icmp_error();
+                    }
                     if (connection_ == &c) {
                         connection_ = nullptr;
                     }
@@ -1215,7 +1225,14 @@ namespace {
         [[nodiscard]] bool clean_close() const noexcept {
             return clean_close_;
         }
-        /// The connection raised `Closed`, `Reset` or `TimedOut`.
+        /// Snapshot the ICMP diagnostic before returning the slot to the stack.
+        [[nodiscard]] const std::optional<aloe::net::Ipv4Error>& error() const noexcept {
+            return error_;
+        }
+        [[nodiscard]] std::size_t send(const std::span<const std::byte> bytes) {
+            return connection_ == nullptr ? 0 : connection_->send(bytes);
+        }
+        /// The connection raised a terminal event.
         [[nodiscard]] bool ended() const noexcept {
             return ended_;
         }
@@ -1233,6 +1250,7 @@ namespace {
         bool reading_            = false;
         bool clean_close_        = false;
         bool ended_              = false;
+        std::optional<aloe::net::Ipv4Error> error_;
     };
 
     /// Steps `side`, a `ReceiveSide` or a `SendSide`, until `done()` holds or `patience` runs out; true when it held.
@@ -1448,17 +1466,63 @@ namespace {
         EXPECT_EQ(side.counters().dropped_out_of_window, 0U) << "the kernel honoured the scaled window";
     }
 
+    /// Install the rule in a new table atomically. A name collision leaves the existing table untouched.
+    class TcpTapIcmp : public TcpTap {
+    protected:
+        [[nodiscard]] bool reject() {
+            installed_ = std::system(("nft 'create table ip " + table_ + "; add chain ip " + table_ +
+                                      " input { type filter hook input priority -10; }; add rule ip " + table_ +
+                                      " input iifname \"aloe-tcp\" ip saddr 10.78.0.2 ip daddr 10.78.0.1 "
+                                      "tcp dport 7007 reject with icmp type port-unreachable'")
+                                         .c_str()) == 0;
+            return installed_;
+        }
+
+        void TearDown() override {
+            if (installed_) {
+                EXPECT_EQ(std::system(("nft delete table ip " + table_).c_str()), 0)
+                    << "remove nftables table " << table_;
+            }
+        }
+
+        static void expect_rejection(ReceiveSide& side) {
+            ASSERT_TRUE(step_until(side, [&side] { return side.ended(); }));
+            ASSERT_TRUE(side.error());
+            EXPECT_EQ(side.error()->reporter, kernel_ip);
+            EXPECT_EQ(side.error()->type, aloe::wire::IcmpType::DestinationUnreachable);
+            EXPECT_EQ(side.error()->code, 3U);
+            EXPECT_EQ(side.counters().icmp_ends, 1U);
+            EXPECT_EQ(side.counters().retransmits, 0U);
+        }
+
+    private:
+        const std::string table_ = "aloe_tcp_test_" + std::to_string(getpid());
+        bool installed_          = false;
+    };
+
     /// Runs `ip link set dev aloe-tcp <arguments>`; true when it ran and succeeded.
     [[nodiscard]] bool ip_link_set(const std::string_view arguments) {
         return std::system(("ip link set dev aloe-tcp " + std::string{arguments} + " >/dev/null 2>&1").c_str()) == 0;
     }
 
-    /// The tap's `gso_max_segs` as sysfs states it, or nothing when it cannot be read.
+    /// Read the cap through the same netlink tool that changes it. Some kernels omit the sysfs attribute.
     [[nodiscard]] std::optional<std::string> tap_gso_max_segs() {
-        std::ifstream file{"/sys/class/net/aloe-tcp/gso_max_segs"};
-        std::string value;
-        if (file >> value) {
-            return value;
+        const auto close_pipe = [](std::FILE* file) { std::ignore = ::pclose(file); };
+        const std::unique_ptr<std::FILE, decltype(close_pipe)> link{
+            ::popen("ip -details link show dev aloe-tcp 2>/dev/null", "r"), close_pipe};
+        if (!link) {
+            return std::nullopt;
+        }
+        std::array<char, 4096> line{};
+        while (std::fgets(line.data(), static_cast<int>(line.size()), link.get()) != nullptr) {
+            std::istringstream fields{line.data()};
+            std::string name;
+            while (fields >> name) {
+                unsigned value = 0;
+                if (name == "gso_max_segs" && fields >> value && value != 0) {
+                    return std::to_string(value);
+                }
+            }
         }
         return std::nullopt;
     }
@@ -1478,7 +1542,7 @@ namespace {
         [[nodiscard]] std::string shape(const std::string_view netem) {
             gso_max_segs_ = tap_gso_max_segs();
             if (!gso_max_segs_) {
-                return "/sys/class/net/aloe-tcp/gso_max_segs cannot be read";
+                return "`ip -details link show dev aloe-tcp` did not report gso_max_segs";
             }
             if (!ip_link_set("gso_max_segs 1")) {
                 gso_max_segs_.reset();
@@ -1608,13 +1672,15 @@ namespace {
             const std::size_t received = queue_.receive(burst_);
             ip_.process(std::span<Port::Packet>{burst_}.first(received), now);
             tcp_.process(ip_.received(aloe::wire::Ipv4Protocol::Tcp), now);
+            tcp_.process_errors(ip_.errors(), now);
             std::ignore = wheel_.advance(now);
             while (const auto event = tcp_.poll_event()) {
                 auto& c = *event->connection;
                 if (event->events.accepted()) {
                     connection_ = &c;
                 }
-                if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
+                if (event->events.closed() || event->events.reset() || event->events.timed_out() ||
+                    event->events.unreachable()) {
                     clean_close_ = event->events.closed() && !event->events.reset() &&
                                    (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait);
                     ended_       = true;
@@ -1933,6 +1999,31 @@ TEST_F(TcpTapLoss, RuntimeClient) {
     LossyDevice<Port> device{*port_};
     runtime_client(device, lossy_size, true);
     EXPECT_GE(device.dropped(), 1U);
+}
+
+TEST_F(TcpTapIcmp, RejectedSynEndsTheConnect) {
+    if (!reject()) {
+        GTEST_SKIP() << "requires nft and kernel support for ICMP reject";
+    }
+    ReceiveSide side{*port_, false};
+    expect_rejection(side);
+}
+
+TEST_F(TcpTapIcmp, RejectedDataEndsAnEstablishedConnection) {
+    const KernelSocket listener{kernel_listener()};
+    ASSERT_GE(listener.fd(), 0);
+    ASSERT_EQ(fcntl(listener.fd(), F_SETFL, O_NONBLOCK), 0);
+    ReceiveSide side{*port_, false};
+    const KernelSocket kernel{kernel_accept(side, listener.fd())};
+    ASSERT_GE(kernel.fd(), 0);
+    ASSERT_NE(side.connection(), nullptr);
+    ASSERT_EQ(side.connection()->state(), aloe::tcp::State::Established);
+    if (!reject()) {
+        GTEST_SKIP() << "requires nft and kernel support for ICMP reject";
+    }
+    const std::array<std::byte, 1> payload{std::byte{42}};
+    ASSERT_EQ(side.send(payload), payload.size());
+    expect_rejection(side);
 }
 
 TEST_F(TcpTapReceive, TheKernelNegotiatesBothOptionsInBothDirections) {

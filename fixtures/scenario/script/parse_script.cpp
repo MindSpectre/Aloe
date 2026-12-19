@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -217,7 +218,7 @@ namespace aloe::scenario {
                 if (word.empty()) {
                     return fail(column, "expected packet flags");
                 }
-                if (word == "udp" || word == "icmp" || word == "gre" || word == "mpls") {
+                if (word == "udp" || word == "gre" || word == "mpls") {
                     return fail(column, "'" + std::string{word} + "' is not supported");
                 }
                 std::uint8_t raw = 0;
@@ -248,8 +249,9 @@ namespace aloe::scenario {
                 return wire::TcpFlags::from_raw(raw);
             }
 
-            /// `first:last(length)`, filled into the packet line.
-            [[nodiscard]] std::expected<void, ParseError> parse_range(Cursor& cursor, PacketLine& packet) {
+            /// `first:last(length)`, for a TCP segment or the TCP segment an ICMP error quotes.
+            template <typename Line>
+            [[nodiscard]] std::expected<void, ParseError> parse_range(Cursor& cursor, Line& packet) {
                 cursor.skip_spaces();
                 const std::size_t column = cursor.column();
                 const auto first         = take_unsigned<std::uint32_t>(cursor, "a sequence number");
@@ -282,6 +284,85 @@ namespace aloe::scenario {
                 packet.last   = *last;
                 packet.length = *length;
                 return {};
+            }
+
+            /// Packetdrill's names in ICMP code order.
+            constexpr std::array<std::string_view, 16> unreachable_codes{"net_unreachable",
+                                                                         "host_unreachable",
+                                                                         "protocol_unreachable",
+                                                                         "port_unreachable",
+                                                                         "frag_needed",
+                                                                         "source_route_failed",
+                                                                         "net_unknown",
+                                                                         "host_unknown",
+                                                                         "source_host_isolated",
+                                                                         "net_prohibited",
+                                                                         "host_prohibited",
+                                                                         "net_unreachable_for_tos",
+                                                                         "host_unreachable_for_tos",
+                                                                         "packet_filtered",
+                                                                         "precedence_violation",
+                                                                         "precedence_cutoff"};
+
+            [[nodiscard]] std::expected<IcmpLine, ParseError> parse_icmp(Cursor& cursor) {
+                cursor.skip_spaces();
+                const auto column = cursor.column();
+                const auto type   = cursor.take_word();
+                IcmpLine line;
+                if (type == "unreachable") {
+                    cursor.skip_spaces();
+                    const auto code_column = cursor.column();
+                    const auto code        = cursor.take_word();
+                    if (!code.empty()) {
+                        const auto found = std::ranges::find(unreachable_codes, code);
+                        if (found == unreachable_codes.end()) {
+                            return fail(code_column, "unknown ICMP unreachable code '" + std::string{code} + "'");
+                        }
+                        line.code = static_cast<std::uint8_t>(found - unreachable_codes.begin());
+                    }
+                    cursor.skip_spaces();
+                    if (line.code == std::to_underlying(wire::UnreachableCode::FragmentationNeeded) &&
+                        cursor.peek() == 'm') {
+                        const auto mtu_column = cursor.column();
+                        if (cursor.take_word() != "mtu") {
+                            return fail(mtu_column, "expected 'mtu' before the next-hop MTU");
+                        }
+                        const auto mtu = take_unsigned<std::uint16_t>(cursor, "an MTU");
+                        if (!mtu) {
+                            return std::unexpected{mtu.error()};
+                        }
+                        line.mtu = *mtu;
+                    }
+                } else if (type == "time_exceeded") {
+                    line.type = wire::IcmpType::TimeExceeded;
+                } else if (type == "parameter_problem") {
+                    line.type = wire::IcmpType::ParameterProblem;
+                } else if (type == "source_quench") {
+                    line.type = wire::IcmpType::SourceQuench;
+                } else if (type == "redirect") {
+                    line.type = wire::IcmpType::Redirect;
+                } else {
+                    return fail(column, "unknown ICMP type '" + std::string{type} + "'");
+                }
+                cursor.skip_spaces();
+                if (cursor.consume('[')) {
+                    const auto start = cursor.column();
+                    if (const auto range = parse_range(cursor, line); !range) {
+                        return std::unexpected{range.error()};
+                    }
+                    if (line.length >
+                        std::numeric_limits<std::uint16_t>::max() - wire::Ipv4Header::size - wire::TcpHeader::size) {
+                        return fail(start, "quoted TCP segment exceeds the IPv4 length limit");
+                    }
+                    cursor.skip_spaces();
+                    if (!cursor.consume(']')) {
+                        return fail(cursor.column(), "expected ']' after the quoted segment");
+                    }
+                }
+                if (!cursor.at_end()) {
+                    return fail(cursor.column(), "unexpected '" + std::string{cursor.rest()} + "'");
+                }
+                return line;
             }
 
             template <typename T>
@@ -868,6 +949,19 @@ namespace aloe::scenario {
                     return Event{.time = *time, .line = 0, .action = *std::move(call)};
                 }
                 cursor.consume(arrow);
+                cursor.skip_spaces();
+                const auto start = cursor.position();
+                if (cursor.take_word() == "icmp") {
+                    if (arrow != '<') {
+                        return fail(start + 1, "outbound ICMP is not supported");
+                    }
+                    const auto icmp = parse_icmp(cursor);
+                    if (!icmp) {
+                        return std::unexpected{icmp.error()};
+                    }
+                    return Event{.time = *time, .line = 0, .action = *icmp};
+                }
+                cursor.move_to(start);
                 auto packet = parse_packet(cursor, arrow == '<' ? Direction::Inbound : Direction::Outbound);
                 if (!packet) {
                     return std::unexpected{packet.error()};

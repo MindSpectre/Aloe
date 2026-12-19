@@ -13,6 +13,13 @@
 
 namespace aloe::net {
 
+    /// The build default for IPv4 collection. A caller can override it for an individual brick.
+#if defined(ALOE_IGNORE_ICMP_ERRORS)
+    inline constexpr bool collect_icmp_errors_by_default = false;
+#else
+    inline constexpr bool collect_icmp_errors_by_default = true;
+#endif
+
     /// What every brick is built with, whichever neighbours it has: the address, the route and the limits.
     struct Ipv4Config {
         wire::Ipv4Address address{};

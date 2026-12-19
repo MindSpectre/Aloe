@@ -13,10 +13,12 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 
 #include <congestion_control.hpp>
 #include <detail/ack_processor.hpp>
 #include <detail/control_block.hpp>
+#include <detail/error_processor.hpp>
 #include <detail/lifecycle.hpp>
 #include <detail/receiver.hpp>
 #include <detail/sent_segment_pool.hpp>
@@ -27,30 +29,39 @@
 #include <tcp_connection.hpp>
 #include <tcp_counters.hpp>
 #include <tcp_fwd.hpp>
+#include <tcp_icmp_errors.hpp>
 
 namespace aloe::tcp {
 
     /**
      * @brief The minimal TCP brick: one per shard, over the IP brick and the shard's wheel.
      *
-     * Four verbs: `process` the segments IP sorted out, `poll_event` to drain notifications, the
-     * connections' non-blocking operations, `flush` for the resends and ACKs that waited. Every segment
-     * that occupies sequence space is kept in its connection's retransmission queue, as the packet it
-     * left in, until an ACK covers it. The stack keeps the
-     * stamp of the last `process`, `flush` or `connect` and uses it for everything a connection
-     * does in between. Everything is allocated at construction; nothing here logs, blocks or
-     * names a clock.
+     * Call `process` for TCP segments, then `process_errors` for IP's ICMP reports. Use `poll_event` to
+     * drain notifications, the connections' non-blocking operations to handle them and `flush` for queued
+     * resends and ACKs. Every segment that occupies sequence space stays in its connection's retransmission
+     * queue until an ACK covers it. The stack keeps the stamp of the last `process`, `apply_error`, `flush`
+     * or `connect` for everything a connection does in between. Everything is allocated at construction.
+     * Nothing here logs, blocks or names a clock.
      *
-     * The stack is a façade over four parts, each a class of its own in `tcp::detail`: the Transmitter (every
-     * segment that leaves, the retransmission queue, the send side and its timers), the Lifecycle (the connection
-     * table and every change of a connection's state), the AckProcessor (what an ACK does to the send side) and the
-     * Receiver (what a datagram does to a connection, and `consume`). The dependency runs one way: the Receiver
-     * calls the other three, the Lifecycle and the AckProcessor call the Transmitter and not each other, and the
-     * Transmitter calls none. They share the `detail::StackContext` (the IP brick, the pool, the counters, the
-     * stamp) and work on the connections' `detail::ControlBlock`s, which the `Connection` handles name.
+     * The stack is a façade over five parts in `tcp::detail`. The Transmitter owns the send side and its
+     * timers. The Lifecycle owns the connection table and changes connection state. The AckProcessor handles
+     * incoming acknowledgements. The Receiver processes TCP datagrams and `consume` and calls those three.
+     * The ErrorProcessor routes reports, checks quotes with the Transmitter and hands matches to the Lifecycle.
+     * The Lifecycle and the AckProcessor call the Transmitter, which depends on none of the others.
+     *
+     * They share the `detail::StackContext` (the IP brick, the pool, the counters, the stamp) and work on
+     * the connections' `detail::ControlBlock`s, which the `Connection` handles name.
      */
-    template <typename Ip, typename CongestionControl>
+    template <typename IpT, typename CongestionControl, typename IcmpErrors>
     class Stack {
+    public:
+        using Ip                                  = IpT;
+        using Policy                              = CongestionControl;
+        using IcmpPolicy                          = IcmpErrors;
+        static constexpr bool handles_icmp_errors = IcmpErrors::enabled;
+
+    private:
+        static_assert(IsIcmpErrorPolicy<IcmpErrors>, "tcp::Stack needs an ICMP error policy");
         static_assert(IsIp<Ip>, "tcp::Stack needs net::Ipv4<Device, Neighbours>, or an IP brick with the same members");
         static_assert(IsCongestionControl<CongestionControl>,
                       "tcp::Stack needs a congestion control: a State and the reset, window, target and on_* hooks");
@@ -58,15 +69,14 @@ namespace aloe::tcp {
                       "every frame's headers, with any option block, fit in front of the payload of a packet from "
                       "allocate()");
         // The connection and its view are templates over the IP brick: checked here, where they first have one.
-        static_assert(stream::IsStream<Connection<Ip, CongestionControl>>);
+        static_assert(stream::IsStream<Connection<Ip, CongestionControl, IcmpErrors>>);
         static_assert(stream::IsReadView<ReadView<typename Ip::Packet>>);
 
     public:
         using Device         = Ip::Device;
         using Packet         = Ip::Packet;
-        using Policy         = CongestionControl;
-        using ConnectionType = Connection<Ip, CongestionControl>;
-        using EventType      = ConnectionEvent<Ip, CongestionControl>;
+        using ConnectionType = Connection<Ip, CongestionControl, IcmpErrors>;
+        using EventType      = ConnectionEvent<Ip, CongestionControl, IcmpErrors>;
         using Sequence       = wire::TcpSequence;
 
         /// Validates and throws std::invalid_argument, for the config and for an IP brick that can resolve no
@@ -128,6 +138,37 @@ namespace aloe::tcp {
                 receiver_.on_datagram(datagram);
                 if (!datagram.packet.empty()) {
                     datagram.packet = Packet{};  // not held: back to the pool now, not at IP's next process
+                }
+            }
+        }
+
+        /// The queue of the quoted flow, or no prediction when RSS readback is incomplete.
+        [[nodiscard]] std::optional<std::uint16_t> error_queue(const net::Ipv4Error& error) const noexcept {
+            if constexpr (handles_icmp_errors) {
+                return errors_.queue(error);
+            } else {
+                return context_.ip.queue().index();
+            }
+        }
+        /// Apply one report after local receive. Returns whether this shard owns the quoted TCP flow.
+        bool apply_error(const net::Ipv4Error& error, const core::TimePoint now) noexcept {
+            if constexpr (handles_icmp_errors) {
+                context_.now = now;
+                return errors_.apply(error);
+            } else {
+                return false;
+            }
+        }
+        /// A single-queue loop can hand the complete error list to TCP.
+        void process_errors(const std::span<const net::Ipv4Error> errors, const core::TimePoint now) noexcept {
+            if constexpr (handles_icmp_errors) {
+                for (const auto& error : errors) {
+                    const auto owner = error_queue(error);
+                    if (!owner || *owner == context_.ip.queue().index()) {
+                        apply_error(error, now);
+                    } else {
+                        ++context_.counters.icmp_wrong_queue;
+                    }
                 }
             }
         }
@@ -238,8 +279,8 @@ namespace aloe::tcp {
             return context_.blocks[index].taken;
         }
         /// For tests and monitoring: the entry at `position` of the connection's retransmission queue, 0 the head.
-        [[nodiscard]] const detail::SentSegment<Packet>& sent_segment(const ConnectionType& conn,
-                                                                      const std::size_t position) const noexcept {
+        [[nodiscard]] const detail::SentSegment<Packet, handles_icmp_errors>&
+        sent_segment(const ConnectionType& conn, const std::size_t position) const noexcept {
             return transmitter_.sent_segment(conn.block_, position);
         }
         [[nodiscard]] std::size_t send_nodes_available() const noexcept {
@@ -258,11 +299,11 @@ namespace aloe::tcp {
         }
 
     private:
-        friend class Connection<Ip, CongestionControl>;
+        friend class Connection<Ip, CongestionControl, IcmpErrors>;
 
-        using ControlBlock = detail::ControlBlock<Ip, CongestionControl>;
+        using ControlBlock = detail::ControlBlock<Stack>;
         using Datagram     = net::Ipv4Datagram<Packet>;
-        using Transmitter  = detail::Transmitter<Ip, CongestionControl>;
+        using Transmitter  = detail::Transmitter<Stack>;
 
         /// The wheel's callback: the node's block, then the Lifecycle's timer handling.
         static void on_timer_fired(loop::Timer& timer) noexcept {
@@ -316,11 +357,17 @@ namespace aloe::tcp {
             lifecycle_.release(block);
         }
 
-        detail::StackContext<Ip, CongestionControl> context_;
-        detail::Transmitter<Ip, CongestionControl> transmitter_;
-        detail::Lifecycle<Ip, CongestionControl> lifecycle_;
-        detail::AckProcessor<Ip, CongestionControl> acks_;
-        detail::Receiver<Ip, CongestionControl> receiver_;
+        detail::StackContext<Stack> context_;
+        detail::Transmitter<Stack> transmitter_;
+        detail::Lifecycle<Stack> lifecycle_;
+        detail::AckProcessor<Stack> acks_;
+        detail::Receiver<Stack> receiver_;
+        struct NoErrorProcessor {
+            NoErrorProcessor(detail::StackContext<Stack>&, detail::Lifecycle<Stack>&, Transmitter&) noexcept {
+            }
+        };
+        [[no_unique_address]] std::conditional_t<handles_icmp_errors, detail::ErrorProcessor<Stack>, NoErrorProcessor>
+            errors_{context_, lifecycle_, transmitter_};
         std::deque<ConnectionType> connections_ = {};
     };
 

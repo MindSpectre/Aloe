@@ -1,6 +1,8 @@
 #pragma once
 
 #include <aloe/core>
+#include <aloe/frames>
+#include <aloe/net>
 #include <aloe/stream>
 #include <chrono>
 #include <cstddef>
@@ -13,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <harness.hpp>
@@ -31,6 +34,12 @@ namespace aloe::scenario {
     struct Failure {
         std::size_t line = 0;
         std::string message{};
+    };
+
+    /// The ICMP error a descriptor received before the runner released the connection.
+    struct Unreachable {
+        std::int64_t descriptor = 0;
+        net::Ipv4Error error{};
     };
 
     /**
@@ -54,11 +63,15 @@ namespace aloe::scenario {
         /// order, those `close` handed to the stack among them under the descriptor they had for as long as their slot
         /// is taken, and the peer, whose ISNs are the bases of the script's relative numbers.
         using Observer = std::function<void(const Event& event, std::span<const Live> live, const Peer& peer)>;
+        using ObserverWithErrors =
+            std::function<void(const Event&, std::span<const Live>, const Peer&, std::span<const Unreachable>)>;
 
         BasicRunner(HarnessT& harness, const Script& script, const RunnerConfig& config = {});
 
         /// Sets the observer; call before `run`. An empty observer is never called.
         void observe(Observer observer);
+        /// Also reports descriptors that ended on an ICMP error during this event.
+        void observe(ObserverWithErrors observer);
 
         /// Runs the script to its end, or to the first failure. Call once.
         [[nodiscard]] std::expected<void, Failure> run();
@@ -81,7 +94,8 @@ namespace aloe::scenario {
             /// A connection's slot; null once its terminal event released it.
             typename HarnessT::Connection* connection = nullptr;
             bool established                          = false;  ///< `Connected` or `Accepted` was seen.
-            std::optional<stream::Event> terminal{};  ///< `Closed`, `Reset`, `TimedOut` or `Unresolved`, once seen.
+            std::optional<stream::Event> terminal{};
+            std::optional<net::Ipv4Error> icmp_error{};  ///< Unreachable survives the slot's release.
         };
 
         /// One try of a call that waits: true when its expected result holds, false while it does not yet.
@@ -98,6 +112,7 @@ namespace aloe::scenario {
         /// Calls the observer with the event and the connections bound to descriptors.
         void notify(const Event& event);
         [[nodiscard]] Outcome run_inbound(const Event& event, const PacketLine& line);
+        [[nodiscard]] Outcome run_icmp(const Event& event, const IcmpLine& line);
         [[nodiscard]] Outcome run_outbound(const Event& event, const PacketLine& line);
         [[nodiscard]] Outcome run_call(const Event& event, const CallLine& call);
         [[nodiscard]] Outcome check_end() const;
@@ -186,13 +201,16 @@ namespace aloe::scenario {
         core::TimePoint now_{};
         core::TimePoint previous_{};  ///< The previous event's actual time.
         std::deque<Seen> queue_{};
+        // Only remember transmissions an ICMP line can quote, indexed by relative sequence and payload length.
+        std::map<std::pair<std::uint32_t, std::uint32_t>, std::optional<frames::ParsedFrame>> quotes_{};
         std::map<std::int64_t, Binding> descriptors_{};
         std::deque<typename HarnessT::Connection*>
             pending_accepts_{};  ///< Accepted, not yet taken by `accept`; oldest first.
         /// The connections `close` handed to the stack, under the descriptor each had, until their slot is free or
         /// holds a new connection: the observer sees them with the live ones.
         std::vector<Live> closed_{};
-        Observer observer_{};
+        ObserverWithErrors observer_{};
+        std::vector<Unreachable> unreachable_{};
     };
 
     using Runner                   = BasicRunner<Harness>;

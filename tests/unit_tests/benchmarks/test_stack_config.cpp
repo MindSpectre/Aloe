@@ -65,6 +65,7 @@ TEST(StackConfig, ALoneOrderIsProbedNoEarlierThanTheRetransmissionTimeout) {
 TEST(StackSanity, FailsOnEveryDropAndRefusal) {
     EXPECT_EQ(failure_for({}, {}, {}), "");
     const Counter<TcpCounters> tcp[] = {
+        {&TcpCounters::icmp_errors,              "tcp.icmp_errors"             },
         {&TcpCounters::dropped_bad_slice,        "tcp.dropped_bad_slice"       },
         {&TcpCounters::dropped_bad_header,       "tcp.dropped_bad_header"      },
         {&TcpCounters::dropped_bad_checksum,     "tcp.dropped_bad_checksum"    },
@@ -130,6 +131,8 @@ TEST(StackSanity, FailsOnEveryDropAndRefusal) {
         {&IpCounters::dropped_bad_checksum,        "ip.dropped_bad_checksum"       },
         {&IpCounters::dropped_fragment,            "ip.dropped_fragment"           },
         {&IpCounters::dropped_protocol,            "ip.dropped_protocol"           },
+        {&IpCounters::icmp_errors,                 "ip.icmp_errors"                },
+        {&IpCounters::dropped_icmp_error,          "ip.dropped_icmp_error"         },
         {&IpCounters::dropped_icmp,                "ip.dropped_icmp"               },
         {&IpCounters::dropped_martian,             "ip.dropped_martian"            },
         {&IpCounters::dropped_tcp_broadcast,       "ip.dropped_tcp_broadcast"      },

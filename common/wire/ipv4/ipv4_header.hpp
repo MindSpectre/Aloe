@@ -56,6 +56,16 @@ namespace aloe::wire {
          */
         [[nodiscard]] static constexpr std::optional<Ipv4Header>
         parse(const std::span<const std::byte> payload) noexcept {
+            const auto header = parse_prefix(payload);
+            if (!header || header->total_length > payload.size()) {
+                return std::nullopt;
+            }
+            return header;
+        }
+
+        /// ICMP may quote just the original header and a transport prefix. The header must still be complete.
+        [[nodiscard]] static constexpr std::optional<Ipv4Header>
+        parse_prefix(const std::span<const std::byte> payload) noexcept {
             if (payload.size() < size) {
                 return std::nullopt;
             }
@@ -68,7 +78,7 @@ namespace aloe::wire {
                 return std::nullopt;
             }
             const std::uint16_t total = load_be16(payload.subspan(2, 2));
-            if (total < length || total > payload.size()) {
+            if (total < length) {
                 return std::nullopt;
             }
             const unsigned flags_fragment = load_be16(payload.subspan(6, 2));

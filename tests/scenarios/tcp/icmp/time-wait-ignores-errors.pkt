@@ -1,0 +1,19 @@
+// An error quoting the local FIN reaches a flow in TIME-WAIT. The peer's repeated FIN
+// still receives the final ACK.
+0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
++0 bind(3, ..., ...) = 0
++0 listen(3, 1) = 0
+
++0 < S 0:0(0) win 65535 <mss 1460>
++0 > S. 0:0(0) ack 1 win 65535 <mss 1460>
++0 < . 1:1(0) ack 1 win 65535
++0 accept(3, ..., ...) = 4
+
++0 close(4) = 0
++0 > F. 1:1(0) ack 1 win 65535
++0 < . 1:1(0) ack 2 win 65535
++0 < F. 1:1(0) ack 2 win 65535
++0 > . 2:2(0) ack 2 win 65534
++0 < icmp unreachable [1:1(0)]
++0.1 < F. 1:1(0) ack 2 win 65535
++0 > . 2:2(0) ack 2 win 65534

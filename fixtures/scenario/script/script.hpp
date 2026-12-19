@@ -63,6 +63,17 @@ namespace aloe::scenario {
         friend bool operator==(const PacketLine&, const PacketLine&) = default;
     };
 
+    /// An inbound ICMP message quoting a TCP segment in the stack's relative sequence numbers.
+    struct IcmpLine {
+        wire::IcmpType type                                      = wire::IcmpType::DestinationUnreachable;
+        std::uint8_t code                                        = 0;
+        std::uint16_t mtu                                        = 0;
+        std::uint32_t first                                      = 0;
+        std::uint32_t last                                       = 0;
+        std::uint32_t length                                     = 0;
+        friend bool operator==(const IcmpLine&, const IcmpLine&) = default;
+    };
+
     /// A segment the stack sent, in the script's relative numbers.
     struct ObservedSegment {
         wire::TcpFlags flags{};
@@ -99,7 +110,7 @@ namespace aloe::scenario {
     struct Event {
         TimeSpec time{};
         std::size_t line = 0;  ///< 1-based source line.
-        std::variant<PacketLine, CallLine> action{};
+        std::variant<PacketLine, CallLine, IcmpLine> action{};
     };
 
     /// Which congestion-control models a script runs under; `Both` when the script names none.

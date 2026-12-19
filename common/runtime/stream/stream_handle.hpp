@@ -127,7 +127,8 @@ namespace aloe::runtime {
             return connection().mss();
         }
 
-        /// `unread().size() >= count`, the bytes; `PeerClosed` with fewer; `Reset`, `TimedOut`.
+        /// `unread().size() >= count`, the bytes; `PeerClosed` with fewer; `Reset`, `TimedOut`, `Unresolved`,
+        /// `Unreachable`.
         [[nodiscard]] detail::StreamSender<Stack, detail::ReadablePolicy> readable(const std::size_t count) noexcept {
             return {owner_, index_, count, {}};
         }
@@ -139,7 +140,7 @@ namespace aloe::runtime {
         [[nodiscard]] detail::StreamSender<Stack, detail::AckedPolicy> acked(const Sequence sequence) noexcept {
             return {owner_, index_, sequence.value, {}};
         }
-        /// A normal `Closed`; `Reset`, `TimedOut`.
+        /// A normal `Closed`; `Reset`, `TimedOut`, `Unresolved`, `Unreachable`.
         [[nodiscard]] detail::StreamSender<Stack, detail::ClosedPolicy> closed() noexcept {
             return {owner_, index_, 0, {.close_first = false}};
         }

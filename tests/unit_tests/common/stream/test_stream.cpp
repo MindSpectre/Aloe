@@ -161,6 +161,8 @@ TEST(StreamEvents, DefaultEmptyNamedQueriesAndRaw) {
     EXPECT_EQ(Events::from_raw(1U << 8U), Events{Event::TimedOut});
     EXPECT_EQ(Events::from_raw(1U << 9U), Events{Event::Unresolved});
     EXPECT_TRUE(Events{Event::Unresolved}.unresolved());
+    EXPECT_EQ(Events::from_raw(1U << 10U), Events{Event::Unreachable});
+    EXPECT_TRUE(Events{Event::Unreachable}.unreachable());
     EXPECT_TRUE(Events{Event::Connected}.connected());
     EXPECT_TRUE(Events{Event::Accepted}.accepted());
 }
@@ -216,6 +218,7 @@ TEST(StreamSend, DoesNotCoalesceCalls) {
 
 TEST(StreamError, HasEveryValue) {
     EXPECT_NE(Error::Reset, Error::Closed);
+    EXPECT_EQ(static_cast<int>(Error::Unreachable), 10);
     EXPECT_EQ(static_cast<int>(Error::Closed), 9)
         << "Reset, TimedOut, Unresolved, PeerClosed, Refused, Unplaceable, TableFull, NoPort, NoRoute, Closed";
 }

@@ -173,3 +173,110 @@ TEST(WireFormats, MulticastMacTakesTheLowTwentyThreeBits) {
     constexpr Ipv4Address lower{224, 0, 1, 2};
     EXPECT_EQ(upper.multicast_mac(), lower.multicast_mac()) << "32 groups share one MAC";
 }
+
+namespace {
+
+    using aloe::wire::IcmpError;
+    using aloe::wire::IcmpHeader;
+    using aloe::wire::IcmpType;
+    using aloe::wire::Ipv4Header;
+
+    constexpr std::array<std::byte, 8> prefix{std::byte{0x04},
+                                              std::byte{0xd2},
+                                              std::byte{0x00},
+                                              std::byte{0x35},
+                                              std::byte{0x00},
+                                              std::byte{0x1c},
+                                              std::byte{0xf7},
+                                              std::byte{0x31}};
+
+    /// The router quotes only the first 28 bytes of a 48-byte datagram.
+    [[nodiscard]] constexpr auto unreachable() {
+        std::array<std::byte, IcmpHeader::size + Ipv4Header::size + prefix.size()> message{};
+        IcmpHeader{.type = IcmpType::DestinationUnreachable,
+                   .code = std::to_underlying(aloe::wire::UnreachableCode::FragmentationNeeded),
+                   .rest = 1400}
+            .write(message);
+        udp_header.write(std::span{message}.subspan(IcmpHeader::size));
+        std::ranges::copy(prefix, std::span{message}.last(prefix.size()).begin());
+        return message;
+    }
+
+}  // namespace
+
+TEST(WireIcmpError, AQuoteMayBeShorterThanTheOriginalDatagram) {
+    constexpr auto message = unreachable();
+    const auto quote       = std::span{message}.subspan(IcmpHeader::size);
+    EXPECT_FALSE(Ipv4Header::parse(quote));
+    EXPECT_EQ(Ipv4Header::parse_prefix(quote), udp_header);
+    const auto parsed = IcmpError::parse(message);
+    ASSERT_TRUE(parsed);
+    EXPECT_EQ(parsed->mtu, 1400);
+    EXPECT_EQ(parsed->original, udp_header) << "the router need not preserve the original checksum";
+    EXPECT_EQ(parsed->prefix, prefix);
+    for (std::size_t length = 0; length < message.size(); ++length) {
+        EXPECT_FALSE(IcmpError::parse(std::span{message}.first(length))) << length;
+    }
+}
+
+TEST(WireIcmpError, OptionsStayWithTheQuotedHeader) {
+    const auto bare = unreachable();
+    std::array<std::byte, bare.size() + 4> message{};
+    std::ranges::copy(bare, message.begin());
+    message[IcmpHeader::size] = std::byte{0x46};
+    std::ranges::copy(prefix, std::span{message}.last(prefix.size()).begin());
+    const auto parsed = IcmpError::parse(message);
+    ASSERT_TRUE(parsed);
+    EXPECT_EQ(parsed->original.header_length, 24);
+    EXPECT_EQ(parsed->prefix, prefix);
+    EXPECT_FALSE(IcmpError::parse(std::span{message}.first(message.size() - 1)));
+}
+
+TEST(WireIcmpError, PaddingAndExtensionsCannotSupplyMissingTransportBytes) {
+    auto message = unreachable();
+    for (const std::byte first : {std::byte{0x65}, std::byte{0x44}, std::byte{0x4f}}) {
+        message[IcmpHeader::size] = first;
+        EXPECT_FALSE(IcmpError::parse(message));
+    }
+    message     = unreachable();
+    auto length = std::span{message}.subspan(IcmpHeader::size + 2, 2);
+    aloe::wire::store_be16(length, 27);
+    EXPECT_FALSE(IcmpError::parse(message)) << "the original has only seven bytes after its header";
+    aloe::wire::store_be16(length, 28);
+    EXPECT_TRUE(IcmpError::parse(message));
+
+    message[5] = std::byte{6};
+    EXPECT_FALSE(IcmpError::parse(message)) << "the last four bytes are beyond the RFC 4884 quote boundary";
+    message[5] = std::byte{8};
+    EXPECT_FALSE(IcmpError::parse(message)) << "the declared quote extends past the message";
+    message[5]        = std::byte{7};
+    const auto parsed = IcmpError::parse(message);
+    ASSERT_TRUE(parsed);
+    EXPECT_EQ(parsed->mtu, 1400) << "only the low half-word carries the MTU";
+}
+
+TEST(WireIcmpError, OnlyFragmentationNeededCarriesAnMtu) {
+    auto message      = unreachable();
+    message[6]        = std::byte{};
+    message[7]        = std::byte{};
+    const auto legacy = IcmpError::parse(message);
+    ASSERT_TRUE(legacy);
+    EXPECT_EQ(legacy->mtu, 0) << "an older router may leave the MTU unspecified";
+
+    for (const auto& [type, last] : {
+             std::pair{IcmpType::DestinationUnreachable, 15U},
+             std::pair{IcmpType::TimeExceeded,           1U },
+             std::pair{IcmpType::ParameterProblem,       2U }
+    }) {
+        IcmpHeader{.type = type, .code = static_cast<std::uint8_t>(last), .rest = 1200}.write(message);
+        const auto parsed = IcmpError::parse(message);
+        ASSERT_TRUE(parsed);
+        EXPECT_EQ(parsed->mtu, 0);
+        message[1] = static_cast<std::byte>(last + 1U);
+        EXPECT_FALSE(IcmpError::parse(message));
+    }
+    for (const auto type : {IcmpType::EchoReply, IcmpType::EchoRequest, IcmpType::SourceQuench, IcmpType::Redirect}) {
+        IcmpHeader{.type = type}.write(message);
+        EXPECT_FALSE(IcmpError::parse(message));
+    }
+}

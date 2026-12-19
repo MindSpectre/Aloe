@@ -10,7 +10,8 @@ receive side and loss recovery with SACK. The first part of step 6 hardens it ag
 sequence numbers no observer can predict, and RFC 5961's checks, under which a forged RST, SYN or old ACK moves counters
 and nothing else. The second gives a connection its end: the side that closes first waits in TIME_WAIT, a `release()`
 after `close()` leaves the rest of the close to the stack, and keepalive, off by default, ends a connection whose peer
-is gone. The brick has four verbs: `process` the segments IP sorted out,
+is gone. With `FailFastIcmpErrors`, matching ICMP reports end a connection with `Unreachable`. Each tick calls `process` for TCP segments
+and `process_errors` for the IPv4 error list, then uses
 `poll_event` to drain notifications, the connections' own non-blocking operations, and `flush` for the resends and
 ACKs that waited. Every connection is a [stream](stream.md): the contract TLS and WebSocket
 reuse later. Everything is reached through the umbrella `#include <aloe/tcp>` (`export/aloe/tcp`), and targets
@@ -20,9 +21,9 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
 
 ## Key types
 
-- **`aloe::tcp::Stack<Ip, CongestionControl = NewReno>`** -- the brick, templated on the IP brick below it
-  (`net::Ipv4<Device, NeighboursT>`, of either neighbour policy) and on a congestion control (see
-  [below](#congestion-control)). Constructed from the IP brick, a `loop::TimerWheel&` and a `TcpConfig`, which it
+- **`aloe::tcp::Stack<Ip, CongestionControl = NewReno, IcmpErrorsT = tcp::IcmpErrors>`** -- the brick, templated on the IP brick below it
+  (`net::Ipv4<Device, NeighboursT>`, of either neighbour policy) with [congestion control](#congestion-control)
+  and an [ICMP policy](#icmp-errors). Constructed from the IP brick, a `loop::TimerWheel&` and a `TcpConfig`, which it
   validates (throwing `std::invalid_argument`); it refuses the same way an IP brick that can resolve no neighbour, a
   static brick with an empty table, whose message says to give `net::StaticNeighbours` its entries or build the brick
   with `net::LearnedNeighbours`. Every slot, node and list is allocated there
@@ -42,9 +43,9 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   retransmission queue with its scoreboard marks, `reported` and `lost`, are for tests and monitoring;
   `force_next_isn(isn)` and `force_recover(connection, recover)` are for tests. The stack keeps the stamp of the last
   `process`, `flush` or `connect` and uses it for everything a connection does in between. It names its types
-  `ConnectionType` (`Connection<Ip, CongestionControl>`), `EventType` (`ConnectionEvent<Ip, CongestionControl>`) and
-  `Policy` (the congestion control).
-- **`aloe::tcp::Connection<Ip, CongestionControl>`** -- one connection, a slot of its stack with a stable `index()` and
+  `ConnectionType` and `EventType` for handles and events, `Policy` for congestion control and `IcmpPolicy`
+  for ICMP errors. The connection and event types default to the same ICMP policy.
+- **`aloe::tcp::Connection<Ip, CongestionControl, IcmpErrors>`** -- one connection, a slot of its stack with a stable `index()` and
   address until `release`. It models `stream::IsStream`: `unread()` and `consume(n)` on the receive side; `writable()`,
   `prepare(n)`, `commit(n)` and the copying convenience `send(bytes)` on the transmit side; `close()`, `abort()` and
   `release()`. `close()` sends a FIN in `Established` and `CloseWait` and does nothing elsewhere; `abort()` closes the
@@ -72,7 +73,7 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   new data does not clear the count, and without SACK it takes off the duplicates its advance accounts for),
   `reordering_window()` (RACK's, as the connection stands), `tail_probe_in_flight()` and `tail_probe_verdict_open()`
   (the tail loss probe's two facts), and `probing()` (zero-window probes running).
-- **`aloe::tcp::ConnectionEvent<Ip, CongestionControl>`** -- what `poll_event` returns: the connection and the
+- **`aloe::tcp::ConnectionEvent<Ip, CongestionControl, IcmpErrors>`** -- what `poll_event` returns: the connection and the
   `stream::Events` taken from it. The flags are edges; `poll_event` and `release` are the only things that
   clear them.
 - **`aloe::tcp::ReadView<Packet>`** -- `unread()`: a forward range of `std::span<const std::byte>`, one span
@@ -147,6 +148,7 @@ while (running) {
     const std::size_t received = queue.receive(burst);
     ip.process(std::span{burst}.first(received), now);
     tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now);
+    tcp.process_errors(ip.errors(), now);
     std::ignore = wheel.advance(now);  // timer events join the receive events before the drain
 
     while (const auto event = tcp.poll_event()) {
@@ -158,7 +160,7 @@ while (running) {
             c.close();
         }
         if (event->events.closed() || event->events.reset() || event->events.timed_out() ||
-            event->events.unresolved()) {
+            event->events.unresolved() || event->events.unreachable()) {
             c.release();
         }
     }
@@ -211,9 +213,9 @@ forward: each knows its neighbours from its own table.
 
 ### As tasks
 
-The [runtime](runtime.md) writes this loop for you. `runtime::TcpStack<Device, CongestionControl, NeighboursT>`
-composes the IP brick, of the neighbour policy its third parameter names, the TCP brick and the stream owner for each
-shard, and a task per connection awaits the senders the [stream page](stream.md) lists:
+The [runtime](runtime.md) writes this loop for you. `runtime::TcpStack` composes the IP brick,
+TCP brick and stream owner for each shard. Its third argument selects the neighbours and its fourth
+selects ICMP handling. A task per connection awaits the senders on the [stream page](stream.md).
 
 ```cpp
 using Stack = aloe::runtime::TcpStack<aloe::ethdev::Port, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
@@ -273,7 +275,71 @@ new on every run, so the tap lines learn it; on a card whose router is known, a 
 it, and a static brick refuses a gateway with no entry at start. The
 client sends one line, prints its echo and closes; the server echoes until interrupted. The kernel's
 listener needs a port the host firewall opens: Fedora's firewalld opens only 1025-65535 on a new interface
-and rejects the SYN with an ICMP message the stack does not read, so the client retries until it times out.
+and can reject the SYN with an ICMP error. A matching report ends the connect with `Unreachable`.
+
+## ICMP errors
+
+The [CMake option](../guides/getting-started.md#options) `DEFAULT_ICMP_ERROR_POLICY` selects the
+`tcp::IcmpErrors` alias. `FAIL_FAST` (the default) selects `FailFastIcmpErrors`, and `IGNORE` selects
+`IgnoreIcmpErrors`. The same choice drives IPv4 collection and the defaults for `tcp::Stack`,
+`tcp::Connection`, `tcp::ConnectionEvent` and `runtime::TcpStack`. Both policies remain available in one build.
+
+When composing the bricks, enable collection explicitly on IPv4 as well as selecting fail-fast on TCP
+to override an `IGNORE` build. The runtime sets both from its fourth template argument.
+
+```cpp
+using ReportingIp = aloe::net::Ipv4<Device, aloe::net::StaticNeighbours, true>;
+using Tcp = aloe::tcp::Stack<ReportingIp, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
+using QuietIp = aloe::net::Ipv4<Device, aloe::net::StaticNeighbours, false>;
+using QuietTcp = aloe::tcp::Stack<QuietIp, aloe::tcp::NewReno, aloe::tcp::IgnoreIcmpErrors>;
+```
+
+`IgnoreIcmpErrors` omits TCP's per-send correlation fields, per-connection report and error processor.
+`process_errors` does nothing, `apply_error` returns false and `icmp_error()` stays empty. TCP timeouts
+and retransmissions still apply. The separate IPv4 switch in the example removes collection for all
+transports while retaining ICMP echo. Leave collection enabled to serve other transports.
+
+A custom `IsIcmpErrorPolicy` provides a compile-time boolean `enabled`. An enabled policy supplies
+`static bool terminates(State, const net::Ipv4Error&) noexcept`. TCP calls it only after matching a
+report. Returning false leaves the connection and its timers alone. The following behavior describes
+`FailFastIcmpErrors`, which returns true for every match.
+
+Run `tcp.process_errors(ip.errors(), now)` after the local segment pass, before advancing timers. On several
+queues, route the validated values from `Ipv4::errors()` by `tcp.error_queue(error)` and call
+`tcp.apply_error(error, now)` on the owner. When the RSS description cannot predict the owner,
+`error_queue` returns `std::nullopt`. Try the local table with `apply_error`. It returns true if the flow
+exists here, including when the quote is stale. On a miss, the [runtime](runtime.md) tries the sibling
+queues within its forwarding budget. A UDP quote has no effect on TCP.
+
+`tcp::detail::ErrorProcessor` reverses the quoted tuple to find the queue and the connection. It ignores
+TIME_WAIT. The quoted number must be a submitted segment start in the outstanding sequence interval
+`[SND.UNA, SND.NXT)`. The IPv4 identification and total length must match the last successful submission
+of that entry. A delayed quote of a pure ACK can share the next segment's sequence, and even a FIN's
+length. The identification distinguishes those datagrams until the 16-bit counter wraps. A successful
+resend or copy replaces the recorded values. A failed attempt leaves them intact. Reports for an earlier
+transmission or with a rewritten identification may therefore be ignored. ICMP does not authenticate
+the reporter. TCP also ignores ACKed bytes, SACK-reported entries, unsent controls and interior bytes.
+
+| Matching state | Result |
+|---|---|
+| Active handshake | End the connect with `Unreachable` and send no reset. |
+| Passive half-open | Free the slot silently and count a failed handshake. |
+| Established or closing, owned | Try a reset, enter `Closed` and raise only `Unreachable` as the terminal event. Earlier unread data stays available. |
+| Closing, released | Try a reset and free the slot without an application event. |
+
+Copy the optional `Connection::icmp_error()` before `release()` to retain the reporter, type, code and
+next-hop MTU. A runtime connect that fails before handover returns `stream::Error::Unreachable`.
+The connection fails promptly even for reports that TCP typically treats as soft errors. This deliberately
+departs from [RFC 9293 §3.9.2.2](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.9.2.2).
+
+Fragmentation needed follows the same policy. The reported MTU can be zero. Check the path and configure
+an appropriate port MTU before reconnecting. The brick keeps its negotiated MSS and performs no live path
+MTU discovery, cached MTU update or resegmentation.
+
+`icmp_errors` counts TCP reports applied on a shard. `icmp_wrong_queue` counts reports skipped by the
+single-queue helper. `icmp_no_connection`, `icmp_time_wait` and `icmp_not_outstanding` distinguish ignored
+reports. `icmp_ends` counts accepted errors, with `icmp_fragmentation_needed` and `released_unreachable`
+counting the corresponding subsets.
 
 ## Congestion control
 
@@ -522,8 +588,8 @@ backoff.
 
 ## Design notes
 
-**One class per concern.** `tcp::Stack` is the brick's façade and owner: the four verbs, the accessors, and the mapping
-from a connection's state to its public handle. What it does is four procedure classes in `tcp::detail`, each in its own
+**One class per concern.** `tcp::Stack` is the brick's façade. It maps connection state to public handles and
+delegates the work to five procedure classes in `tcp::detail`, each in its own
 header in a `detail/` folder, over one `detail::ControlBlock` per connection, RFC 9293's transmission control block as a
 struct with one part per concern, and one `detail::StackContext` per shard, what every part reads: the IP brick, the
 config, the held-segment pool, the counters and the stamp. The `Receiver` is what a datagram does to a connection: the
@@ -533,7 +599,9 @@ the packet cap, and `consume`; it owns nothing. The `AckProcessor` is what an ac
 the order of Linux's `tcp_ack` and `tcp_fastretrans_alert`: the peer's SACK blocks into the scoreboard, the entries the
 cumulative part frees, the round-trip sample, RACK's state, the tail probe's verdict, the undo, detection, the recovery
 state and the resends it allows, the peer's window and the zero-window probes, and the send timer; it owns nothing
-either, and tells the `Receiver` what moved. The `Lifecycle` owns the connection table, the ISN generator, the event
+either, and tells the `Receiver` what moved. The `ErrorProcessor` routes ICMP reports, checks the quoted segment
+against the `Transmitter`'s record of successful sends and passes a match to the `Lifecycle`.
+The `Lifecycle` owns the connection table, the ISN generator, the event
 list and the list of released connections in `TimeWait`: slots in and out, every change of a connection's state from
 the open to `Closed`, through `TimeWait` after a close this side began, `close`, `abort` and `release`, the connection
 `release` hands to the stack and every way it ends, and each connection's third timer, armed for keepalive, the
@@ -547,7 +615,7 @@ keepalive's among them, and resets, the scaled window every segment states and t
 `prepare`, `commit`, and the send timer and the delayed ACK's, the choice and arming of the send timer's kind and what
 each expiry marks and sends, the tail probe among them, and the cap a released connection's expiries are held to; an
 expiry that gives the connection up is returned as a verdict for the `Lifecycle` to carry out. The dependency runs one
-way, read off the includes: the `Receiver` calls the other three, the `Lifecycle` and the `AckProcessor` call the
+way, read off the includes: the `Receiver` calls the `AckProcessor`, `Lifecycle` and `Transmitter`. The `Lifecycle` and the `AckProcessor` call the
 `Transmitter` and not each other, and the `Transmitter` calls none, as Linux's `tcp_input.c` and `tcp_timer.c` call into
 `tcp_output.c` and not back; the triggers from the receive side (an immediate ACK, a resend, the SYN-ACK) are direct
 calls, and state defers work only where it must wait anyway: the ordinary ACK until `flush` or its delay, the retry hint
@@ -579,7 +647,7 @@ in it. The parts an in-order segment and an in-order ACK touch sit together at t
 beside the timestamps, which the same step writes, the window's use, the blocks, the limiter's stamp and the delayed
 ACK's timer behind them, and the third timer and the link of the list of waits at the cold end. The folders:
 `connection/` the handle and its read view, with the control block and the connection's parts in `connection/detail/`;
-`stack/` the façade and the forward header, with the four procedure classes, the context, the connection table, the ISN
+`stack/` the façade and the forward header, with the five procedure classes, the context, the connection table, the ISN
 generator and the segment writer in `stack/detail/`; `pool/detail/` the node pools; `config/` the configuration and
 counters; `congestion/` the policies; `table/` the flow table. A header whose names are all in `tcp::detail` sits in the
 `detail/` folder of the folder it belongs to and is included as `<detail/name.hpp>`.
@@ -623,12 +691,12 @@ reported stays, with its packet, until a cumulative ACK frees it: a receiver may
 and Aloe's own does when it needs room for a lower sequence, so the packet may be needed again; and nothing is ever
 unlinked from the middle of the queue. `delivered()` counts each payload byte once, when a block first reports it or
 when a cumulative ACK first covers it. The MSS is fixed at the handshake, so no kept segment is ever larger than what
-may be sent; path MTU discovery, and the split a resend would then need, are step 6's. Pure ACKs, window updates
+may be sent. A reported MTU reduction ends the session. Pure ACKs, window updates
 and zero-window probes occupy no sequence space: they leave in fresh packets through the same path and are
 forgotten. A commit the queue or the device refuses takes no entry: the bytes are not accepted and a retry hint
 follows. A connection keeps at most `send_segments` data entries, the send cap: `writable()` is zero while it is
 at the cap, and the ACK that frees an entry raises `Writable`. The FIN is the stack's own and may take one entry
-beyond the cap. After a terminal event, `Closed`, `Reset`, `TimedOut` or `Unresolved`, nothing is resent: the
+beyond the cap. After a terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` or `Unreachable`, nothing is resent: the
 queue is dropped at once, each packet back now or when the device returns it, exactly once either way.
 
 **One frame template per connection.** The connection keeps the link and network headers `Ipv4::prebuild` built
@@ -1391,7 +1459,7 @@ peer resends, and cuts the released node's SACK block back in the same step, so 
 gone; its end is remembered as a refused segment's is, so in-order data is acknowledged at once until RCV.NXT
 reaches what the peer was told had arrived. A segment above the gap that would itself be the highest is dropped,
 counted in `dropped_out_of_order`, and its end remembered the same way; an in-order segment with nothing held
-above is dropped as on a clean stream. A terminal event (`Closed`, `Reset`, `TimedOut`, `Unresolved`) returns the
+above is dropped as on a clean stream. A terminal event (`Closed`, `Reset`, `TimedOut`, `Unresolved`, `Unreachable`) returns the
 out-of-order packets at once, since nothing can fill the gap any more.
 
 **SACK blocks ride on pure ACKs only.** A connection that negotiated SACK keeps up to four blocks, Linux's
@@ -1499,7 +1567,7 @@ once. From `prepare` to `commit` (with any count, zero discards) or `release`, t
 a `close`, `abort`, received RST or time-out in between leaves the span writable, and the commit that follows drops the
 packet, returns false, counts `commits_refused` and raises no retry hint, since the events already say why. A commit the
 windows no longer cover is refused the same way but with a retry hint: prepare again for what `writable()` allows. After
-`Closed`, `Reset`, `TimedOut` or `Unresolved` the retransmission queue is gone, the segments held above a gap go back to
+`Closed`, `Reset`, `TimedOut`, `Unresolved` or `Unreachable` the retransmission queue is gone, the segments held above a gap go back to
 the pool, and the in-order held segments stay readable until `release`, the owner's last call. The connection leaves the
 flow table when it becomes `Closed`, by whatever path, so a segment for its four-tuple is one for no connection, reset
 as such and counted in `dropped_no_connection`, and a SYN to a listener opens a new connection in a slot of its own
@@ -1572,7 +1640,7 @@ among them. At the release its pending events are cleared and it leaves the even
 dropped, what it holds above a gap goes back to the pool with its SACK blocks, nothing being unread in order, and
 keepalive stops; `connections_released` counts it. After it the connection raises no event and holds no packet of the
 receive pool. Its handle is invalid by contract, so a test or a monitor reads it through `Stack::connection(index)`, and
-`slots_in_use()` counts its slot. There are six outcomes, each counted separately.
+`slots_in_use()` counts its slot. There are seven outcomes, each counted separately.
 
 1. *The close completes*, counted in `connections_closed`. Once both FINs are acknowledged, `LastAck` frees the
    slot, while `FinWait2` and `Closing` enter TIME_WAIT.
@@ -1594,6 +1662,8 @@ receive pool. Its handle is invalid by contract, so a test or a monitor reads it
 5. *The peer resets it*, at one of the exact positions, counted in `released_reset`.
 6. *The final ACK remains blocked* through `tx_timeout`, counted in `released_final_ack_timeouts`. The final ACK
    rule above determines whether to free the slot or enter TIME_WAIT.
+7. *An ICMP error matches an outstanding transmission*. The connection ends silently and the slot is freed,
+   counted in `released_unreachable`.
 
 The retry cap, local send budgets, FIN-WAIT-2 timer and final ACK deadline bound the close. Each ACK of new
 data clears the retry count. Nothing is queued after release, so at most `send_segments` data segments and the

@@ -20,5 +20,6 @@
 #include <ipv4_config.hpp>
 #include <ipv4_counters.hpp>
 #include <ipv4_datagram.hpp>
+#include <ipv4_error.hpp>
 #include <ipv4_neighbours.hpp>
 #include <ipv4_prebuilt.hpp>

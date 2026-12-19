@@ -37,11 +37,11 @@ namespace aloe::tcp::detail {
      * wait. A wait ends with the mark, when a resend leaves, a block reports the entry or a cumulative ACK frees it,
      * and a new mark starts untried, so neither outlives what it describes.
      */
-    template <device::IsPacket Packet>
+    template <device::IsPacket Packet, bool TrackIcmp = true>
     class RetransmissionQueue {
     public:
-        using Pool  = SentSegmentPool<Packet>;
-        using Entry = SentSegment<Packet>;
+        using Pool  = SentSegmentPool<Packet, TrackIcmp>;
+        using Entry = SentSegment<Packet, TrackIcmp>;
 
         /// What one ACK freed from the head: whole entries only.
         struct Freed {

@@ -93,6 +93,25 @@ TEST(Capture, AWriteIsAnEntryUntilItsAck) {
     EXPECT_TRUE(acknowledged.queue.empty());
 }
 
+TEST(Capture, AReportedMtuIsCapturedOnTheTerminalLineBeforeTheSlotIsReleased) {
+    const auto lines =
+        run_captured(std::string{open_and_write} + "+0 write(4, ..., 1448) = 1448\n"
+                                                   "+0 > P. 1001:2449(1448) ack 1 win 65535\n"
+                                                   "+0 < icmp unreachable frag_needed mtu 1200 [1001:2449(1448)]\n"
+                                                   "+0 > R. 2449:2449(0) ack 1 win 65535\n"
+                                                   "+0 recv(4, ..., 1, 0) = -1 EMSGSIZE\n");
+    ASSERT_EQ(lines.size(), 16U);
+    const auto& terminal = lines.at(13);
+    EXPECT_TRUE(terminal.connections.empty());
+    ASSERT_EQ(terminal.unreachable.size(), 1U);
+    EXPECT_EQ(terminal.unreachable.front().descriptor, 4);
+    EXPECT_EQ(terminal.unreachable.front().error.mtu, 1200U);
+    EXPECT_TRUE(lines.back().unreachable.empty());
+    const auto json = aloe::scenario::to_json("mtu.pkt", "newreno", "static", lines);
+    EXPECT_TRUE(
+        json.contains(R"("unreachable":[{"descriptor":4,"type":3,"code":4,"mtu":1200,"reporter":"10.0.0.1"}])"));
+}
+
 TEST(Capture, JsonUsesTheDesignsNames) {
     const auto lines       = run_captured(open_and_write);
     const std::string json = aloe::scenario::to_json("x.pkt", "newreno", "static", lines);

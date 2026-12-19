@@ -1,0 +1,79 @@
+# Proposed v1 API contract
+
+**Draft for owner review.** The proposed source compatibility guarantee applies to the planned
+`release-v1` branch after rebuilding. Development on `main` may change the public API and ABI at
+any time, including after the branch is cut. This document does not declare a release.
+
+## Proposed public surface
+
+Use the `<aloe/module>` umbrella headers and their CMake targets, such as `Aloe::Common::Tcp` and
+`Aloe::Common::Runtime`. The proposed compatibility promise covers source use of the following interfaces,
+their documented configuration fields, result types and behavior.
+
+| Area | Interfaces |
+|---|---|
+| [Time](core.md) and [wire formats](wire.md) | `core::Clock`, `TimePoint`, `Duration`, clock calibration, protocol values, codecs and checksums. |
+| [Devices](device.md) | `device::IsPacket`, `IsDevice`, packet metadata, capabilities and steering. The DPDK backend provides `ethdev::Eal`, `Port`, `Packet` and `register_thread`. |
+| [Loop](loop.md) and [IP](net.md) | `loop::ShardQueue`, `TimerWheel`, `Timer`, `Work`, `RunQueue`, `Inbox`, `net::Ipv4`, static and learned neighbours, datagrams, sends and error reports. |
+| [Streams](stream.md) and [TCP](tcp.md) | `stream::IsReadView`, `IsStream`, events, errors and `send`, `tcp::Stack`, `Connection`, endpoints, states, `IsIp`, `IsCongestionControl`, `IsIcmpErrorPolicy`, `FailFastIcmpErrors` and `IgnoreIcmpErrors`. |
+| [Runtime](runtime.md) | `runtime::Runtime`, `Shard`, `ShardContext`, `IsStack`, `Scheduler`, `TaskScope`, `task`, `TcpStack`, `Streams`, `Stream` and their sender operations. |
+
+## Applications that own the loop
+
+One thread owns a queue, wheel, IP and TCP stack. Keep the device alive through the last packet and the
+wheel through the last timer. Keep intrusive nodes alive while queued or armed. A refused queue transmit
+leaves the packet with its caller. A lent packet stays read-only until the loan returns.
+
+The [brick echo example](../../examples/tcp_echo/tcp_echo.cpp) uses one stamp per tick. Receive a burst,
+pass it to IP, call TCP's `process` and `process_errors`, advance timers, drain `poll_event()`, then flush TCP
+and the queue. IP's lists expire at the next IP `process`. With several queues, use `error_queue` to route
+a copied report to its owner for `apply_error`. An empty prediction calls for a local lookup, then
+bounded forwarding to siblings on a miss. The runtime handles this on a best-effort basis.
+
+- Setup can throw. Nonblocking `listen` and `connect` report immediate failures through `std::expected`.
+  A successful `connect` gives ownership immediately. Wait for `Connected` before writing. Passive ownership
+  starts at `Accepted`. Event flags can accumulate. Recheck the current levels after polling.
+- `unread()` borrows chunks and counts bytes. Discard the view on `consume`, the next TCP `process` or
+  release. Keep one `prepare` outstanding at most. Its span expires at `commit` or release. A zero commit
+  discards it. A refused commit accepts no bytes. Synchronous `send` copies and returns the accepted prefix.
+  Use `acknowledged()` to track peer acknowledgement separately.
+- `close` ends sending. `PeerClosed` leaves earlier bytes readable. `abort` ends the connection immediately.
+  `release` invalidates the handle even if the stack keeps the slot to finish a close or TIME-WAIT.
+  Releasing an open stream or discarding unread bytes during a pending close aborts it.
+
+## Applications that use the runtime
+
+The [task echo example](../../examples/tcp_echo_tasks/tcp_echo_tasks.cpp) uses the same TCP brick. Submit
+work between `start` and `stop`, then `join`. Keep tasks, streams and their waits on the owning shard.
+The move-only `Stream` releases on destruction. Use its owner for cancellation, deadlines and release.
+
+`accept`, `connect`, `readable`, `writable(n)`, `acked`, `send`, `close` and `closed` return senders.
+They can complete inline and deliver `std::expected<T, stream::Error>`. Cancellation and deadlines use
+the stopped channel. A selected connect result wins over a deadline that has yet to fire. Park one wait
+per kind and one accept per listener. `send` shares the writable wait and borrows its input through
+completion. Success means all bytes were committed. `close` shares the closed wait.
+
+## Terminal outcomes
+
+The TCP brick selects ICMP handling at compile time with its third template argument. The runtime
+accepts the same policy after the neighbour type. `DEFAULT_ICMP_ERROR_POLICY` selects the default
+`tcp::IcmpErrors` alias and IPv4 error collection. Its values are `FAIL_FAST` (the default) and `IGNORE`.
+With `tcp::IgnoreIcmpErrors`, ICMP errors raise no stream event and leave retransmission timers intact.
+ICMP echo continues to work. See [policy selection](tcp.md#icmp-errors).
+
+An owned connection ends with one terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` (ARP) or
+`Unreachable` (ICMP). With `tcp::FailFastIcmpErrors` a matching ICMP report ends the connection.
+Fragmentation needed follows the same rule. The reported MTU is diagnostic only. TCP keeps the negotiated
+MSS and does not split or retry the segment at a smaller size. Copy `icmp_error()` before release, through
+`connection()` on a retained runtime stream. When ICMP ends a runtime connect, the caller gets
+`stream::Error::Unreachable` without the detailed report.
+
+See the tests for [stream operations](../../tests/unit_tests/common/runtime/test_streams.cpp),
+[release](../../tests/unit_tests/common/tcp/test_tcp_release.cpp), [ICMP correlation](../../tests/unit_tests/common/tcp/test_tcp_icmp.cpp)
+and [cross-shard errors](../../tests/integration_tests/runtime/test_runtime_icmp.cpp).
+
+## Outside the proposed promise
+
+Binary compatibility, object layout, internal headers, `detail` names, concrete sender types, test hooks,
+fixture formats, counter layouts, queue algorithms, exact retry timing and performance figures remain
+implementation details.
