@@ -169,7 +169,7 @@ namespace aloe::testing {
     class TcpHarness {
     public:
         using Packet     = typename Device::Packet;
-        using Ipv4       = net::Ipv4<Device, NeighboursT>;
+        using Ipv4       = net::Ipv4<Device, NeighboursT, true>;
         using Tcp        = tcp::Stack<Ipv4, CongestionControl, IcmpErrors>;
         using Connection = typename Tcp::ConnectionType;
         using Event      = typename Tcp::EventType;

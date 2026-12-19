@@ -49,7 +49,7 @@ namespace aloe::runtime {
     template <device::IsDevice Device,
               typename CongestionControl        = tcp::NewReno,
               net::IsNeighbours NeighboursT     = net::Neighbours,
-              tcp::IsIcmpErrorPolicy IcmpErrors = tcp::FailFastIcmpErrors>
+              tcp::IsIcmpErrorPolicy IcmpErrors = tcp::IcmpErrors>
     class TcpStack {
     public:
         using Packet                              = Device::Packet;

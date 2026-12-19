@@ -29,6 +29,9 @@ namespace aloe::tcp {
                                     { P::terminates(state, report) } noexcept -> std::same_as<bool>;
                                 });
 
+    /// The default follows the IP collection setting selected by DEFAULT_ICMP_ERROR_POLICY.
+    using IcmpErrors = std::conditional_t<net::collect_icmp_errors_by_default, FailFastIcmpErrors, IgnoreIcmpErrors>;
+
     static_assert(IsIcmpErrorPolicy<FailFastIcmpErrors>);
     static_assert(IsIcmpErrorPolicy<IgnoreIcmpErrors>);
 

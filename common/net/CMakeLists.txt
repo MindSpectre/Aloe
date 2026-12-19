@@ -39,6 +39,10 @@ add_library(${NET}.Stack INTERFACE
 target_include_directories(${NET}.Stack INTERFACE
         ipv4/stack/
 )
+# Carry the same default to every consumer of the IPv4 headers, including TCP and the runtime.
+if (DEFAULT_ICMP_ERROR_POLICY STREQUAL "IGNORE")
+    target_compile_definitions(${NET}.Stack INTERFACE ALOE_IGNORE_ICMP_ERRORS)
+endif ()
 target_link_libraries(${NET}.Stack INTERFACE
         Aloe::Common::Wire
         ${NET}.Arp

@@ -107,11 +107,11 @@ namespace aloe::testing {
      * offload checksum paths, and over the brick's neighbour policy. Time is `now_`: the epoch, plus whatever a test
      * adds.
      */
-    template <net::IsNeighbours NeighboursT>
+    template <net::IsNeighbours NeighboursT, bool CollectIcmpErrors = net::collect_icmp_errors_by_default>
     class BasicNetFixture : public ::testing::TestWithParam<fabric::EmulatedOffloads> {
     protected:
         using Packet    = fabric::Packet;
-        using Ipv4      = net::Ipv4<fabric::Port, NeighboursT>;
+        using Ipv4      = net::Ipv4<fabric::Port, NeighboursT, CollectIcmpErrors>;
         using TimePoint = aloe::core::TimePoint;
 
         static constexpr std::size_t ring_capacity = 16;

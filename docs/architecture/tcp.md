@@ -10,7 +10,7 @@ receive side and loss recovery with SACK. The first part of step 6 hardens it ag
 sequence numbers no observer can predict, and RFC 5961's checks, under which a forged RST, SYN or old ACK moves counters
 and nothing else. The second gives a connection its end: the side that closes first waits in TIME_WAIT, a `release()`
 after `close()` leaves the rest of the close to the stack, and keepalive, off by default, ends a connection whose peer
-is gone. By default, matching ICMP reports end a connection with `Unreachable`. Each tick calls `process` for TCP segments
+is gone. With `FailFastIcmpErrors`, matching ICMP reports end a connection with `Unreachable`. Each tick calls `process` for TCP segments
 and `process_errors` for the IPv4 error list, then uses
 `poll_event` to drain notifications, the connections' own non-blocking operations, and `flush` for the resends and
 ACKs that waited. Every connection is a [stream](stream.md): the contract TLS and WebSocket
@@ -21,7 +21,7 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
 
 ## Key types
 
-- **`aloe::tcp::Stack<Ip, CongestionControl = NewReno, IcmpErrors = FailFastIcmpErrors>`** -- the brick, templated on the IP brick below it
+- **`aloe::tcp::Stack<Ip, CongestionControl = NewReno, IcmpErrorsT = tcp::IcmpErrors>`** -- the brick, templated on the IP brick below it
   (`net::Ipv4<Device, NeighboursT>`, of either neighbour policy) with [congestion control](#congestion-control)
   and an [ICMP policy](#icmp-errors). Constructed from the IP brick, a `loop::TimerWheel&` and a `TcpConfig`, which it
   validates (throwing `std::invalid_argument`); it refuses the same way an IP brick that can resolve no neighbour, a
@@ -279,11 +279,17 @@ and can reject the SYN with an ICMP error. A matching report ends the connect wi
 
 ## ICMP errors
 
-The third template argument specifies what happens when TCP matches a report. Existing
-`tcp::Stack<Ip>` and `tcp::Stack<Ip, tcp::NewReno>` declarations select `FailFastIcmpErrors`.
+The [CMake option](../guides/getting-started.md#options) `DEFAULT_ICMP_ERROR_POLICY` selects the
+`tcp::IcmpErrors` alias. `FAIL_FAST` (the default) selects `FailFastIcmpErrors`, and `IGNORE` selects
+`IgnoreIcmpErrors`. The same choice drives IPv4 collection and the defaults for `tcp::Stack`,
+`tcp::Connection`, `tcp::ConnectionEvent` and `runtime::TcpStack`. Both policies remain available in one build.
+
+When composing the bricks, enable collection explicitly on IPv4 as well as selecting fail-fast on TCP
+to override an `IGNORE` build. The runtime sets both from its fourth template argument.
 
 ```cpp
-using Tcp = aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
+using ReportingIp = aloe::net::Ipv4<Device, aloe::net::StaticNeighbours, true>;
+using Tcp = aloe::tcp::Stack<ReportingIp, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
 using QuietIp = aloe::net::Ipv4<Device, aloe::net::StaticNeighbours, false>;
 using QuietTcp = aloe::tcp::Stack<QuietIp, aloe::tcp::NewReno, aloe::tcp::IgnoreIcmpErrors>;
 ```
@@ -296,7 +302,7 @@ transports while retaining ICMP echo. Leave collection enabled to serve other tr
 A custom `IsIcmpErrorPolicy` provides a compile-time boolean `enabled`. An enabled policy supplies
 `static bool terminates(State, const net::Ipv4Error&) noexcept`. TCP calls it only after matching a
 report. Returning false leaves the connection and its timers alone. The following behavior describes
-the default policy, which returns true for every match.
+`FailFastIcmpErrors`, which returns true for every match.
 
 Run `tcp.process_errors(ip.errors(), now)` after the local segment pass, before advancing timers. On several
 queues, route the validated values from `Ipv4::errors()` by `tcp.error_queue(error)` and call

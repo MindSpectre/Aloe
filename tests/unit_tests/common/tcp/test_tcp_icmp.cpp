@@ -25,12 +25,13 @@ namespace {
     using TcpIcmp         = aloe::testing::TcpFixture;
     using TcpIcmpRefusing = aloe::testing::TcpRefusingFixture;
     using TcpIcmpHeld     = aloe::testing::TcpHeldFixture;
-    using Ip              = aloe::net::Ipv4<aloe::fabric::Port, aloe::net::LearnedNeighbours>;
+    using Ip              = aloe::net::Ipv4<aloe::fabric::Port, aloe::net::LearnedNeighbours, true>;
     using ExplicitTcp     = aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
-    static_assert(std::same_as<aloe::tcp::Stack<Ip>, ExplicitTcp>);
     static_assert(std::same_as<ExplicitTcp::IcmpPolicy, aloe::tcp::FailFastIcmpErrors>);
-    static_assert(std::same_as<ExplicitTcp::ConnectionType, aloe::tcp::Connection<Ip, aloe::tcp::NewReno>>);
-    static_assert(std::same_as<ExplicitTcp::EventType, aloe::tcp::ConnectionEvent<Ip, aloe::tcp::NewReno>>);
+    static_assert(std::same_as<ExplicitTcp::ConnectionType,
+                               aloe::tcp::Connection<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>>);
+    static_assert(std::same_as<ExplicitTcp::EventType,
+                               aloe::tcp::ConnectionEvent<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>>);
 
     struct KeepEstablishedOnHostUnreachable {
         static constexpr bool enabled = true;

@@ -56,12 +56,13 @@ completion. Success means all bytes were committed. `close` shares the closed wa
 ## Terminal outcomes
 
 The TCP brick selects ICMP handling at compile time with its third template argument. The runtime
-accepts the same policy after the neighbour type. The default is `tcp::FailFastIcmpErrors`.
+accepts the same policy after the neighbour type. `DEFAULT_ICMP_ERROR_POLICY` selects the default
+`tcp::IcmpErrors` alias and IPv4 error collection. Its values are `FAIL_FAST` (the default) and `IGNORE`.
 With `tcp::IgnoreIcmpErrors`, ICMP errors raise no stream event and leave retransmission timers intact.
 ICMP echo continues to work. See [policy selection](tcp.md#icmp-errors).
 
 An owned connection ends with one terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` (ARP) or
-`Unreachable` (ICMP). With the default policy a matching ICMP report ends the connection.
+`Unreachable` (ICMP). With `tcp::FailFastIcmpErrors` a matching ICMP report ends the connection.
 Fragmentation needed follows the same rule. The reported MTU is diagnostic only. TCP keeps the negotiated
 MSS and does not split or retry the segment at a smaller size. Copy `icmp_error()` before release, through
 `connection()` on a retained runtime stream. When ICMP ends a runtime connect, the caller gets

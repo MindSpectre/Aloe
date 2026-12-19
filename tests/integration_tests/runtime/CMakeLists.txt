@@ -22,6 +22,9 @@ target_link_libraries(${INTEGRATION_TESTING_TARGET}.Runtime.Ring
 add_integration_test(${INTEGRATION_TESTING_TARGET}.Runtime.Icmp
         test_runtime_icmp.cpp
 )
+target_compile_definitions(${INTEGRATION_TESTING_TARGET}.Runtime.Icmp PRIVATE
+        ALOE_EXPECTED_FAIL_FAST_ICMP=$<STREQUAL:${DEFAULT_ICMP_ERROR_POLICY},FAIL_FAST>
+)
 target_link_libraries(${INTEGRATION_TESTING_TARGET}.Runtime.Icmp
         PRIVATE
         Aloe::Common::Runtime

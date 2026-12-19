@@ -53,8 +53,9 @@ namespace aloe::scenario {
     class BasicHarness {
     public:
         using Packet     = fabric::Packet;
-        using Ip         = net::Ipv4<fabric::Port, NeighboursT>;
-        using Tcp        = tcp::Stack<Ip, CongestionControl>;
+        // Scripts exercise ICMP diagnostics independently of the application's build default.
+        using Ip         = net::Ipv4<fabric::Port, NeighboursT, true>;
+        using Tcp        = tcp::Stack<Ip, CongestionControl, tcp::FailFastIcmpErrors>;
         using Connection = Tcp::ConnectionType;
         using Event      = Tcp::EventType;
 

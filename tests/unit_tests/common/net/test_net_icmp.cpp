@@ -36,7 +36,7 @@ namespace {
                                                   .code            = 4,
                                                   .mtu             = 1280};
 
-    class NetIcmp : public aloe::testing::NetFixture {
+    class NetIcmp : public aloe::testing::BasicNetFixture<aloe::net::LearnedNeighbours, true> {
     protected:
         /// An echo request from the harness to the stack, identifier 0x1234, sequence 1.
         [[nodiscard]] static aloe::frames::EchoSpec echo() {

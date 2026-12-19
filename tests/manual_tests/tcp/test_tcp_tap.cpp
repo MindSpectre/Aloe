@@ -120,11 +120,12 @@ namespace {
     using namespace std::chrono_literals;
     using Port = aloe::ethdev::Port;
     template <typename Device>
-    using Ipv4T = aloe::net::Ipv4<Device, aloe::net::LearnedNeighbours>;
+    using Ipv4T = aloe::net::Ipv4<Device, aloe::net::LearnedNeighbours, true>;
     template <typename Device>
-    using TcpT = aloe::tcp::Stack<Ipv4T<Device>>;
+    using TcpT = aloe::tcp::Stack<Ipv4T<Device>, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
     template <typename Device>
-    using StackT = aloe::runtime::TcpStack<Device, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
+    using StackT = aloe::runtime::
+        TcpStack<Device, aloe::tcp::NewReno, aloe::net::LearnedNeighbours, aloe::tcp::FailFastIcmpErrors>;
     template <typename Device>
     using RuntimeT = aloe::runtime::Runtime<Device, StackT<Device>>;
 

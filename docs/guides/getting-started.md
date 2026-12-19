@@ -349,6 +349,11 @@ invocation or override them per preset in `CMakePresets.json`. Boolean options t
   their type names none, is `net::StaticNeighbours`; ON by default. OFF makes it `net::LearnedNeighbours`. It moves
   that alias and nothing else: every test, fixture, example and the benchmark names its policy, so both bricks are
   built and tested either way, and a build with it off passes the same tests
+- `DEFAULT_ICMP_ERROR_POLICY` accepts `FAIL_FAST` (the default) or `IGNORE`. Configure with
+  `cmake --preset release -DDEFAULT_ICMP_ERROR_POLICY=IGNORE` and rebuild to omit ICMP error
+  collection, TCP correlation and runtime forwarding in stacks that use the defaults. ICMP echo
+  still works. Set the option back to `FAIL_FAST` and rebuild to end connections on matching reports.
+  [Explicit policy arguments](../architecture/tcp.md#icmp-errors) override the build choice.
 - `ASSUME_RSS_DEFAULT_ALGORITHM` accepts `UNKNOWN` (the default) or `TOEPLITZ`. With `UNKNOWN`,
   Aloe declines to predict the queue when a DPDK port reports `RTE_ETH_HASH_FUNCTION_DEFAULT`.
   Configure with `cmake --preset release -DASSUME_RSS_DEFAULT_ALGORITHM=TOEPLITZ` and rebuild only

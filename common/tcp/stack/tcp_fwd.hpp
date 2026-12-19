@@ -12,18 +12,19 @@
 #include <type_traits>
 #include <utility>
 
+#include <tcp_icmp_errors.hpp>
+
 namespace aloe::tcp {
 
     struct NewReno;
-    struct FailFastIcmpErrors;
 
-    template <typename Ip, typename CongestionControl, typename IcmpErrors = FailFastIcmpErrors>
+    template <typename Ip, typename CongestionControl, typename IcmpErrorsT = IcmpErrors>
     class Connection;
 
-    template <typename Ip, typename CongestionControl, typename IcmpErrors = FailFastIcmpErrors>
+    template <typename Ip, typename CongestionControl, typename IcmpErrorsT = IcmpErrors>
     struct ConnectionEvent;
 
-    template <typename Ip, typename CongestionControl = NewReno, typename IcmpErrors = FailFastIcmpErrors>
+    template <typename Ip, typename CongestionControl = NewReno, typename IcmpErrorsT = IcmpErrors>
     class Stack;
 
     /// What the brick asks of the IP layer below it: `net::Ipv4<Device, Neighbours>` of either neighbour policy, or

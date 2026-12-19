@@ -45,7 +45,9 @@ namespace aloe::net {
      * only for an existing entry. Every member runs on the owning thread. Nothing here is synchronised, blocks,
      * throws after construction, logs, reads a clock, or allocates after construction except packets.
      */
-    template <device::IsDevice DeviceT, IsNeighbours NeighboursT = Neighbours, bool CollectIcmpErrors = true>
+    template <device::IsDevice DeviceT,
+              IsNeighbours NeighboursT = Neighbours,
+              bool CollectIcmpErrors   = collect_icmp_errors_by_default>
     class Ipv4 {
     public:
         using Device          = DeviceT;

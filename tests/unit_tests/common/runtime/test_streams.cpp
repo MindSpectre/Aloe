@@ -35,8 +35,8 @@ namespace {
     using aloe::wire::TcpFlag;
     using aloe::wire::TcpSequence;
     using Device    = aloe::testing::TcpTestDevice;
-    using Ipv4      = aloe::net::Ipv4<Device, aloe::net::LearnedNeighbours>;
-    using Tcp       = aloe::tcp::Stack<Ipv4>;
+    using Ipv4      = aloe::net::Ipv4<Device, aloe::net::LearnedNeighbours, true>;
+    using Tcp       = aloe::tcp::Stack<Ipv4, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
     using Streams   = aloe::runtime::Streams<Tcp>;
     using Stream    = aloe::runtime::Stream<Tcp>;
     using TimePoint = aloe::core::TimePoint;

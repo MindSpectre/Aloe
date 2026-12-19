@@ -36,9 +36,6 @@ namespace {
     using Stack = aloe::runtime::
         TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours, aloe::tcp::FailFastIcmpErrors>;
     static_assert(
-        std::same_as<Stack,
-                     aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>>);
-    static_assert(
         std::same_as<Stack::Tcp, aloe::tcp::Stack<Stack::Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>>);
     using Shard     = aloe::runtime::Shard<aloe::fabric::Port, Stack>;
     using Context   = aloe::runtime::ShardContext;
@@ -153,6 +150,43 @@ namespace {
     };
 
 }  // namespace
+
+TEST(IcmpDefault, TheBricksAndRuntimeUseTheBuildChoice) {
+    using Ip      = aloe::net::Ipv4<aloe::fabric::Port>;
+    using Tcp     = aloe::tcp::Stack<Ip>;
+    using Runtime = aloe::runtime::TcpStack<aloe::fabric::Port>;
+    static_assert(std::same_as<Tcp, Runtime::Tcp>);
+    static_assert(std::same_as<Tcp::IcmpPolicy, aloe::tcp::IcmpErrors>);
+    static_assert(std::same_as<Tcp, aloe::tcp::Stack<Ip, aloe::tcp::NewReno>>);
+    static_assert(std::same_as<Tcp::ConnectionType, aloe::tcp::Connection<Ip, aloe::tcp::NewReno>>);
+    static_assert(std::same_as<Tcp::EventType, aloe::tcp::ConnectionEvent<Ip, aloe::tcp::NewReno>>);
+    constexpr bool fail_fast = ALOE_EXPECTED_FAIL_FAST_ICMP != 0;
+    EXPECT_EQ(Ip::collects_icmp_errors, fail_fast);
+    EXPECT_EQ(Tcp::handles_icmp_errors, fail_fast);
+    EXPECT_EQ(Runtime::handles_icmp_errors, fail_fast);
+    EXPECT_EQ((std::same_as<Tcp::IcmpPolicy, aloe::tcp::FailFastIcmpErrors>), fail_fast);
+    EXPECT_EQ((std::same_as<Tcp::IcmpPolicy, aloe::tcp::IgnoreIcmpErrors>), !fail_fast);
+}
+
+TEST_F(RuntimeIcmp, TheBuildChoiceControlsAMatchingReportForAnOutstandingSyn) {
+    using DefaultStack = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
+    aloe::runtime::Shard<aloe::fabric::Port, DefaultStack> shard{
+        {}, port_, 1, start, ip_, aloe::tcp::TcpConfig{}, table_};
+    auto& tcp         = shard.stack().tcp();
+    const auto opened = tcp.connect({.address = harness_ip, .port = aloe::testing::tcp_peer_port}, start);
+    ASSERT_TRUE(opened);
+    std::ignore    = shard.step(start);
+    const auto syn = receive();
+    ASSERT_FALSE(syn.empty());
+    inject(report(syn, 1));
+    ASSERT_TRUE(shard.step(start + 1ms));
+
+    constexpr bool fail_fast = ALOE_EXPECTED_FAIL_FAST_ICMP != 0;
+    EXPECT_EQ(shard.stack().ip().errors().size(), fail_fast ? 1U : 0U);
+    EXPECT_EQ((*opened)->state(), fail_fast ? aloe::tcp::State::Closed : aloe::tcp::State::SynSent);
+    EXPECT_EQ((*opened)->icmp_error().has_value(), fail_fast);
+    (*opened)->release();
+}
 
 TEST_F(RuntimeIcmp, LocalErrorWinsOnTheConnectDeadlineStep) {
     connect();
@@ -327,7 +361,8 @@ TEST_F(RuntimeIcmp, APassiveOpenGetsItsReportWithIncompleteRssReadback) {
     for (const bool missing_key : {false, true}) {
         SCOPED_TRACE(missing_key);
         using Device       = aloe::testing::TcpTestDevice;
-        using WrappedStack = aloe::runtime::TcpStack<Device, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
+        using WrappedStack = aloe::runtime::
+            TcpStack<Device, aloe::tcp::NewReno, aloe::net::StaticNeighbours, aloe::tcp::FailFastIcmpErrors>;
         using WrappedShard = aloe::runtime::Shard<Device, WrappedStack>;
         Device device{port_};
         device.steering_override = port_.steering();

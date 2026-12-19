@@ -6,15 +6,21 @@ option(USE_TSC_CLOCK "core::Clock reads the TSC (x86-64, invariant TSC, kernel c
 option(USE_STATIC_ARP "net::Ipv4's default neighbour policy is the static table; OFF: learned on the wire" ON)
 option(BUILD_DOCS "Generate API documentation with Doxygen (target: docs)" OFF)
 
-set(ASSUME_RSS_DEFAULT_ALGORITHM "UNKNOWN" CACHE STRING
-        "RSS algorithm to assume when a DPDK port reports DEFAULT")
-set(_rss_algorithms UNKNOWN TOEPLITZ)
-set_property(CACHE ASSUME_RSS_DEFAULT_ALGORITHM PROPERTY STRINGS ${_rss_algorithms})
-if (NOT "${ASSUME_RSS_DEFAULT_ALGORITHM}" IN_LIST _rss_algorithms)
-    list(JOIN _rss_algorithms ", " _rss_choices)
-    message(FATAL_ERROR "Invalid ASSUME_RSS_DEFAULT_ALGORITHM='${ASSUME_RSS_DEFAULT_ALGORITHM}'. "
-            "Choose one of ${_rss_choices}.")
-endif ()
+# STRINGS offers choices in CMake GUIs. Validate command-line and preset values too.
+function(aloe_feature_choice name default_value description)
+    set(${name} "${default_value}" CACHE STRING "${description}")
+    set(choices "${default_value}" ${ARGN})
+    set_property(CACHE ${name} PROPERTY STRINGS ${choices})
+    if (NOT "${${name}}" IN_LIST choices)
+        list(JOIN choices ", " allowed)
+        message(FATAL_ERROR "Invalid ${name}='${${name}}'. Choose one of ${allowed}.")
+    endif ()
+endfunction()
+
+aloe_feature_choice(ASSUME_RSS_DEFAULT_ALGORITHM UNKNOWN
+        "RSS algorithm to assume when a DPDK port reports DEFAULT" TOEPLITZ)
+aloe_feature_choice(DEFAULT_ICMP_ERROR_POLICY FAIL_FAST
+        "Default ICMP error handling for IPv4, TCP and the runtime" IGNORE)
 
 # Build-wide flags the code reads, set for every target so that every
 # translation unit sees the same choice.

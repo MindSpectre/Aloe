@@ -47,9 +47,10 @@ is cut. The stack makes no deployment or latency claim yet.
   close that throws data away, and keepalive, off by default). Its benchmark
   rerun waits for hugepages, and its run of the tap suite for a machine with
   root.
-- **Step 6, ICMP errors.** The default `tcp::FailFastIcmpErrors` ends the
-  connection with `Unreachable` and reports the MTU for fragmentation needed.
-  [`tcp::IgnoreIcmpErrors`](docs/architecture/tcp.md#icmp-errors) compiles out TCP error handling.
+- **Step 6, ICMP errors.** `tcp::FailFastIcmpErrors` ends the connection with
+  `Unreachable` and reports the MTU for fragmentation needed. Set
+  [`DEFAULT_ICMP_ERROR_POLICY`](docs/guides/getting-started.md#options) to `IGNORE` to select
+  `tcp::IgnoreIcmpErrors` by default. The standard build selects `FAIL_FAST`.
 - **Next:** finish the phase checks and review the [proposed v1 contract](docs/architecture/v1-contract.md).
   TLS and HTTP/1.1 with WebSocket follow.
 

@@ -121,7 +121,7 @@ per packet.
 
 ### The ready-made TCP stack
 
-- **`aloe::runtime::TcpStack<Device, CongestionControl = tcp::NewReno, NeighboursT = net::Neighbours, IcmpErrors = tcp::FailFastIcmpErrors>`** -- the IP
+- **`aloe::runtime::TcpStack<Device, CongestionControl = tcp::NewReno, NeighboursT = net::Neighbours, IcmpErrors = tcp::IcmpErrors>`** -- the IP
   brick, the TCP brick and the stream owner composed for one shard, with the tick glue; it models `IsStack` with both
   hooks. It is constructed by the shard from the context, the queue, a `net::Ipv4Config`, a `tcp::TcpConfig` and the
   neighbour policy's configuration, `NeighboursT::Config`, which a learning stack may leave out for the learned table's
@@ -142,10 +142,12 @@ per packet.
   `forwards_rejected()` counts the forwards that arrived after the destination closed admission.
   **Over a static brick** (`net::StaticNeighbours`) every shard knows its neighbours from its own table: the stack
   registers no ARP sink, forwards no ARP resolutions and has neither ARP counter. Both neighbour policies support either ICMP policy.
-- **ICMP opt-out.** Supply `tcp::IgnoreIcmpErrors` as the fourth argument to omit the IP error list,
+- **ICMP opt-out.** The fourth argument defaults to [`tcp::IcmpErrors`](tcp.md#icmp-errors).
+  Configure `-DDEFAULT_ICMP_ERROR_POLICY=IGNORE` or supply `tcp::IgnoreIcmpErrors` to omit the IP error list,
   TCP correlation data, forwarding queue and rate limiter. The shard skips its pre-timer ICMP poll.
   There is no `icmp_forwards()` accessor in this mode. The shared context still has its registration
   fields and the general IP and TCP counter types retain their error counters. ICMP echo stays active.
+  An explicit `tcp::FailFastIcmpErrors` enables both IPv4 collection and TCP handling in either build.
 - **Its tick.** `on_receive(burst)` runs IP then TCP at the context's stamp. It routes `ip.errors()` and, on a
   learning brick, forwards `ip.resolved()`. `on_tick(now)` runs an empty TCP `process`, which publishes retry hints,
   then the wake pass. The context calls the stack again before timers when a sibling has forwarded errors.
