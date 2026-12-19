@@ -147,7 +147,8 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    only as lateness and waits, so the counters stay the signal. Linux answered the keepalive probes in the tap suite. The third part handles [ICMP errors](architecture/tcp.md#icmp-errors).
    The default `FailFastIcmpErrors` ends the connection on a match and reports the cause. `IgnoreIcmpErrors`
    omits this handling at compile time. Fragmentation needed exposes the reported MTU in fail-fast mode.
-   Live MSS changes, resegmentation and path MTU caching are outside this design. In the
+   The v1 [`FixedMtu` policy](architecture/tcp.md#fixed-mtu) leaves the negotiated MSS unchanged. Live
+   resegmentation and path MTU caching are deferred. In the
    [local comparison](benchmarks/tick-to-trade.md#icmp-handling-on-2026-12-14), the level 0 cross-core
    64-byte tick held its p99 at 769 ns. The phase close still needs
    the performance and soak checks below and owner review of the [proposed v1 contract](architecture/v1-contract.md).

@@ -8,6 +8,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include <fixed_mtu.hpp>
+
 namespace aloe::tcp {
 
     struct Endpoint {
@@ -234,11 +236,11 @@ namespace aloe::tcp {
             if (retries >= 63 || rto_initial.count() > (core::Duration::max().count() / 4) >> retries) {
                 throw std::invalid_argument{"TcpConfig: rto_initial doubled retries times must fit core::Duration"};
             }
-            if (max_l4_size <= wire::TcpHeader::size) {
+            const std::uint16_t local_mss = FixedMtu::advertised_mss(max_l4_size);
+            if (local_mss == 0) {
                 throw std::invalid_argument{"TcpConfig: the MTU leaves no room for a TCP segment"};
             }
-            if (min_peer_mss < smallest_min_peer_mss ||
-                std::size_t{min_peer_mss} > std::size_t{max_l4_size} - wire::TcpHeader::size) {
+            if (min_peer_mss < smallest_min_peer_mss || min_peer_mss > local_mss) {
                 throw std::invalid_argument{"TcpConfig: min_peer_mss must be at least 48 and at most the stack's MSS"};
             }
             return *this;

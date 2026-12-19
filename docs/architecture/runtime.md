@@ -121,13 +121,13 @@ per packet.
 
 ### The ready-made TCP stack
 
-- **`aloe::runtime::TcpStack<Device, CongestionControl = tcp::NewReno, NeighboursT = net::Neighbours, IcmpErrors = tcp::FailFastIcmpErrors>`** -- the IP
+- **`aloe::runtime::TcpStack<Device, CongestionControl = tcp::NewReno, NeighboursT = net::Neighbours, IcmpErrors = tcp::FailFastIcmpErrors, Mtu = tcp::FixedMtu>`** -- the IP
   brick, the TCP brick and the stream owner composed for one shard, with the tick glue; it models `IsStack` with both
   hooks. It is constructed by the shard from the context, the queue, a `net::Ipv4Config`, a `tcp::TcpConfig` and the
   neighbour policy's configuration, `NeighboursT::Config`, which a learning stack may leave out for the learned table's
   defaults and a static stack must name: without it the constructor does not compile, since an empty table is one the
   TCP brick refuses. It names its parts `Ip` (`net::Ipv4<Device, NeighboursT, IcmpErrors::enabled>`), `Tcp`
-  (`tcp::Stack<Ip, CongestionControl, IcmpErrors>`), `StreamsType` (`Streams<Tcp>`) and `StreamType` (`Stream<Tcp>`); `ip()`,
+  (`tcp::Stack<Ip, CongestionControl, IcmpErrors, Mtu>`), `StreamsType` (`Streams<Tcp>`) and `StreamType` (`Stream<Tcp>`); `ip()`,
   `tcp()` and `streams()` reach them. Its constructor passes on what either brick's refuses with
   `std::invalid_argument`, the IP brick's configuration or the TCP brick's IP brick that can resolve no neighbour, a
   static one with an empty table, so `Runtime`'s constructor throws it before any thread starts. The congestion control
@@ -142,6 +142,8 @@ per packet.
   `forwards_rejected()` counts the forwards that arrived after the destination closed admission.
   **Over a static brick** (`net::StaticNeighbours`) every shard knows its neighbours from its own table: the stack
   registers no ARP sink, forwards no ARP resolutions and has neither ARP counter. Both neighbour policies support either ICMP policy.
+- **MTU.** The fifth template argument passes through to the TCP brick. Both ICMP policies use
+  [`tcp::FixedMtu`](tcp.md#fixed-mtu), the only MTU policy in v1.
 - **ICMP opt-out.** Supply `tcp::IgnoreIcmpErrors` as the fourth argument to omit the IP error list,
   TCP correlation data, forwarding queue and rate limiter. The shard skips its pre-timer ICMP poll.
   There is no `icmp_forwards()` accessor in this mode. The shared context still has its registration

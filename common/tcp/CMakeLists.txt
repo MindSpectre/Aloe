@@ -21,6 +21,7 @@ target_link_libraries(${TCP}.Table PUBLIC
 # parts and the stack that drives them
 ##############################################################################
 add_library(${TCP}.Stack INTERFACE
+        config/fixed_mtu.hpp
         config/tcp_config.hpp
         config/tcp_counters.hpp
         config/tcp_icmp_errors.hpp

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <aloe/core>
 #include <aloe/loop>
 #include <aloe/net>
@@ -111,11 +110,7 @@ namespace aloe::tcp::detail {
         /// The payload a segment carries: the smaller of the peer's MSS option and ours, less the timestamp option
         /// once the connection sends it. The SYN's MSS option keeps the full value.
         [[nodiscard]] std::uint16_t mss() const noexcept {
-            const std::uint16_t negotiated = std::min(send.peer_mss, local_mss);
-            const std::uint16_t options    = timestamps_negotiated()
-                                                 ? static_cast<std::uint16_t>(wire::TcpOptions::timestamps_size)
-                                                 : std::uint16_t{0};
-            return static_cast<std::uint16_t>(negotiated - std::min(negotiated, options));
+            return StackT::MtuPolicy::payload_mss(local_mss, send.peer_mss, timestamps_negotiated());
         }
         /// RFC 7323 timestamps were negotiated: both ends offered them in the handshake and the config allows them.
         [[nodiscard]] bool timestamps_negotiated() const noexcept {
