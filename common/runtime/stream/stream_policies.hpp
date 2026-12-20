@@ -94,12 +94,12 @@ namespace aloe::runtime::detail {
         template <typename Op>
         [[nodiscard]] static std::optional<WaitOutcome> begin(Op& op) noexcept {
             const auto& c = op.owner->tcp().connection(op.index);
-            assert(op.threshold <= c.mss() && "writable(n): n is at most the MSS");
+            assert(op.threshold <= c.payload_mss() && "writable(n): n is at most the MSS");
             if (const auto error = op.owner->terminal(op.index)) {
                 return WaitOutcome{.error = *error};
             }
-            if (c.writable() >= op.threshold) {
-                return WaitOutcome{.value = c.writable()};
+            if (const auto available = c.writable_bytes(); available >= op.threshold) {
+                return WaitOutcome{.value = available};
             }
             return std::nullopt;
         }
@@ -149,7 +149,7 @@ namespace aloe::runtime::detail {
         }
     };
 
-    /// `closed()`, and `close()` when `close_first`: the brick's close, then the wait.
+    /// `closed()`, and `close()` when `close_first`: initiate a write shutdown, then wait.
     struct ClosedPolicy {
         using Result               = std::expected<void, stream::Error>;
         static constexpr auto kind = WaitKind::Closed;
@@ -160,7 +160,7 @@ namespace aloe::runtime::detail {
         [[nodiscard]] std::optional<WaitOutcome> begin(Op& op) const noexcept {
             auto& c = op.owner->tcp().connection(op.index);
             if (close_first) {
-                c.close();
+                c.shutdown_write();
             }
             // A timer can end the connection in run_once before the wake pass drains its flags.
             const auto terminal =

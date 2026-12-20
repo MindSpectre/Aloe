@@ -408,7 +408,7 @@ TEST_P(TcpSack, TheBlocksGoWithThePeersFinOnDataInOrder) {
 TEST_P(TcpSackRefusing, AFinBelowHeldDataIsAcknowledgedOnceAfterASecondFullSegment) {
     auto* c = open();
     ASSERT_NE(c, nullptr);
-    const std::uint16_t full = c->mss();
+    const std::uint16_t full = c->payload_mss();
     receive(segment_at(0, full));  // the first full segment: its ACK waits for the flush
     refuse();
     receive(segment_at(3U * full, 100));  // held above the gap; its answer at once is refused, so the count stays
@@ -427,7 +427,7 @@ TEST_P(TcpSackRefusing, AFinBelowHeldDataIsAcknowledgedOnceAfterTwoSegmentsUnder
     configure_tcp({.delayed_ack = std::chrono::milliseconds{40}});
     auto* c = open();
     ASSERT_NE(c, nullptr);
-    const std::uint16_t full = c->mss();
+    const std::uint16_t full = c->payload_mss();
     receive(segment_at(0, full));  // a full segment's worth: the delay starts
     refuse();
     receive(segment_at(3U * full, 100));  // held above the gap; its answer at once is refused, so the bytes stay owed

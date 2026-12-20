@@ -247,7 +247,7 @@ TEST_P(TcpReceive, ChecksumVerdicts) {
 TEST_P(TcpMaximumMtu, PartialReadsCrossTheLastSixteenBitOffset) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    const auto payload = aloe::frames::pattern(tcp_->mss());
+    const auto payload = aloe::frames::pattern(tcp_->advertised_mss());
     ASSERT_EQ(payload.size(), 65495U);
     receive(peer_.data(payload));
     ASSERT_EQ(c->unread().size_bytes(), payload.size());
@@ -261,9 +261,9 @@ TEST_P(TcpMaximumMtu, PartialReadsCrossTheLastSixteenBitOffset) {
 TEST_P(TcpMaximumMtu, JoiningAnOverlapKeepsTheTailOfTheHeldPacket) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    const auto bytes = aloe::frames::pattern(tcp_->mss() + 1U);
+    const auto bytes = aloe::frames::pattern(tcp_->advertised_mss() + 1U);
     receive(peer_.segment(data_flags, std::span{bytes}.subspan(1), peer_.snd_nxt() + 1U, peer_.rcv_nxt()));
-    ASSERT_EQ(c->out_of_order_bytes(), tcp_->mss());
+    ASSERT_EQ(c->out_of_order_bytes(), tcp_->advertised_mss());
     // Filling the one-byte gap trims the held packet to its last 13 bytes, starting at frame offset 65536.
     receive(peer_.data(std::span{bytes}.first(bytes.size() - 13)));
     EXPECT_EQ(c->out_of_order_bytes(), 0U);
@@ -273,7 +273,7 @@ TEST_P(TcpMaximumMtu, JoiningAnOverlapKeepsTheTailOfTheHeldPacket) {
 TEST_P(TcpMaximumMtu, TrimmingAnIncomingOverlapKeepsTheTailOfTheNewPacket) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    const auto bytes = aloe::frames::pattern(tcp_->mss());
+    const auto bytes = aloe::frames::pattern(tcp_->advertised_mss());
     const auto start = peer_.snd_nxt();
     receive(peer_.data(std::span{bytes}.first(bytes.size() - 13)));
     receive(peer_.segment(data_flags, bytes, start, peer_.rcv_nxt()));
@@ -283,7 +283,7 @@ TEST_P(TcpMaximumMtu, TrimmingAnIncomingOverlapKeepsTheTailOfTheNewPacket) {
 TEST_P(TcpMaximumMtu, AnOverlapAboveAGapTrimsTheNewPacketBeforeInsertion) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    const auto bytes = aloe::frames::pattern(tcp_->mss() + 2U);
+    const auto bytes = aloe::frames::pattern(tcp_->advertised_mss() + 2U);
     const auto first = std::span{bytes}.subspan(1, bytes.size() - 14);
     receive(peer_.segment(data_flags, first, peer_.snd_nxt() + 1U, peer_.rcv_nxt()));
     receive(peer_.segment(data_flags, std::span{bytes}.subspan(2), peer_.snd_nxt() + 2U, peer_.rcv_nxt()));
@@ -808,17 +808,17 @@ TEST_P(TcpSend, PrepareCommitWritesInPlace) {
     auto* c = open_active(peer_);
     ASSERT_NE(c, nullptr);
     const TcpSequence first = c->committed();
-    EXPECT_EQ(c->writable(), aloe::testing::tcp_fabric_mss) << "min(mss, the peer's 65535)";
+    EXPECT_EQ(c->writable_bytes(), aloe::testing::tcp_fabric_mss) << "min(mss, the peer's 65535)";
     const auto out = c->prepare(5);
     ASSERT_TRUE(out.has_value());
     EXPECT_EQ(out->size(), 5U);
-    EXPECT_EQ(c->writable(), 0U) << "a prepare is open";
+    EXPECT_EQ(c->writable_bytes(), 0U) << "a prepare is open";
     std::ranges::copy(text("hello"), out->begin());
     (*out)[0] = static_cast<std::byte>('j');  // written after prepare, before commit: the span is the packet
     ASSERT_TRUE(c->commit(5));
     EXPECT_EQ(c->committed(), first + 5U);
     EXPECT_EQ(c->unacknowledged(), 5U);
-    EXPECT_EQ(c->writable(), aloe::testing::tcp_fabric_mss);
+    EXPECT_EQ(c->writable_bytes(), aloe::testing::tcp_fabric_mss);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->flags, (TcpFlags{TcpFlag::Psh, TcpFlag::Ack}));
@@ -852,14 +852,14 @@ TEST_P(TcpSend, ClampedByPeerMssAndWindow) {
     peer_.spec().window = 100;
     auto* c             = open_active(peer_);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->mss(), 536U);
-    EXPECT_EQ(c->writable(), 100U) << "the peer's window, smaller than its MSS";
+    EXPECT_EQ(c->payload_mss(), 536U);
+    EXPECT_EQ(c->writable_bytes(), 100U) << "the peer's window, smaller than its MSS";
     const auto out = c->prepare(2000);
     ASSERT_TRUE(out.has_value());
     EXPECT_EQ(out->size(), 100U);
     ASSERT_TRUE(c->commit(0));
     EXPECT_EQ(c->try_send(aloe::frames::pattern(300)), 100U) << "the window, then prepare gives nothing";
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(payload_of(frames[0]).size(), 100U);
@@ -869,11 +869,11 @@ TEST_P(TcpSend, ClampedByPeerMssAndWindow) {
     ASSERT_TRUE(event.has_value());
     EXPECT_TRUE(event->events.acked());
     EXPECT_TRUE(event->events.writable());
-    EXPECT_EQ(c->writable(), 100U);
+    EXPECT_EQ(c->writable_bytes(), 100U);
     EXPECT_EQ(c->acknowledged(), c->committed());
     peer_.spec().window = 65535;
     receive(peer_.ack());
-    EXPECT_EQ(c->writable(), 536U) << "now the MSS";
+    EXPECT_EQ(c->writable_bytes(), 536U) << "now the MSS";
 }
 
 TEST_P(TcpSend, PeerWindowShrinkBelowInFlight) {
@@ -885,11 +885,11 @@ TEST_P(TcpSend, PeerWindowShrinkBelowInFlight) {
     ASSERT_EQ(frames.size(), 1U);
     peer_.spec().window = 500;
     receive(peer_.ack());  // acknowledges nothing new, shrinks the window below what is in flight
-    EXPECT_EQ(c->writable(), 0U) << "clamped, not wrapped";
+    EXPECT_EQ(c->writable_bytes(), 0U) << "clamped, not wrapped";
     EXPECT_EQ(tcp_->pending_events(), 0U) << "no Writable: nothing increased";
     peer_.see(frames[0]);
     receive(peer_.ack());  // acknowledges the 600 with window 500
-    EXPECT_EQ(c->writable(), 500U);
+    EXPECT_EQ(c->writable_bytes(), 500U);
     const auto event = poll();
     ASSERT_TRUE(event.has_value());
     EXPECT_TRUE(event->events.writable());
@@ -909,7 +909,7 @@ TEST_P(TcpSend, CommitRefusedWhenTheWindowShrankSinceThePrepare) {
     EXPECT_EQ(tcp_->counters().commits_refused, 1U);
     EXPECT_EQ(tcp_->counters().data_segments_sent, 0U);
     EXPECT_TRUE(collect().empty()) << "nothing left for the peer to drop";
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     advance(0ms);
     auto event = poll();
     ASSERT_TRUE(event.has_value());
@@ -933,14 +933,14 @@ TEST_P(TcpSend, StaleAckDoesNotRewriteTheWindow) {
     receive(peer_.data(aloe::frames::pattern(10)));  // acknowledges our 100 bytes with data of its own
     EXPECT_EQ(c->acknowledged(), old_una + 100U);
     std::ignore              = poll();
-    const std::size_t credit = c->writable();
+    const std::size_t credit = c->writable_bytes();
     // The next segment in sequence, but its acknowledgement has gone backwards: a broken peer or an injected
     // segment. RFC 793 updates the window only when SND.UNA <= SEG.ACK.
     peer_.spec().window      = 0;
     receive(peer_.segment({TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(1), peer_.snd_nxt(), old_una));
     peer_.spec().window = 65535;
     EXPECT_EQ(c->unread().size_bytes(), 11U) << "the data itself is in sequence: accepted";
-    EXPECT_EQ(c->writable(), credit) << "the stale acknowledgement's window is ignored";
+    EXPECT_EQ(c->writable_bytes(), credit) << "the stale acknowledgement's window is ignored";
 }
 
 TEST_P(TcpSend, CommitZeroCancelsAndEmptySendPreparesNothing) {
@@ -950,7 +950,7 @@ TEST_P(TcpSend, CommitZeroCancelsAndEmptySendPreparesNothing) {
     ASSERT_TRUE(c->prepare(10).has_value());
     EXPECT_TRUE(c->commit(0));
     EXPECT_EQ(c->committed(), before);
-    EXPECT_EQ(c->writable(), aloe::testing::tcp_fabric_mss);
+    EXPECT_EQ(c->writable_bytes(), aloe::testing::tcp_fabric_mss);
     EXPECT_EQ(c->try_send({}), 0U);
     EXPECT_TRUE(collect().empty());
     EXPECT_EQ(tcp_->counters().data_segments_sent, 0U);
@@ -1015,21 +1015,21 @@ TEST_P(TcpSend, AckProgressRaisesWritableFromZeroAndAcrossAPositiveValue) {
     EXPECT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     const TcpSequence start = frames[0].tcp->sequence;
     receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt(), start + 40U));
     auto event = poll();
     ASSERT_TRUE(event.has_value());
     EXPECT_TRUE(event->events.acked());
     EXPECT_TRUE(event->events.writable()) << "from zero";
-    EXPECT_EQ(c->writable(), 40U);
+    EXPECT_EQ(c->writable_bytes(), 40U);
     EXPECT_EQ(c->acknowledged(), start + 40U);
     EXPECT_EQ(c->unacknowledged(), 60U);
     receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt(), start + 100U));
     event = poll();
     ASSERT_TRUE(event.has_value());
     EXPECT_TRUE(event->events.writable()) << "from forty to a hundred";
-    EXPECT_EQ(c->writable(), 100U);
+    EXPECT_EQ(c->writable_bytes(), 100U);
     receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt(), start + 100U));
     EXPECT_EQ(tcp_->pending_events(), 0U) << "a duplicate ACK increases nothing";
     receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt(), start + 200U));
@@ -1041,7 +1041,7 @@ TEST_P(TcpSendRefusing, RefusalPreservesNumbersAndRaisesOneHint) {
     auto* c = open_active(peer_);
     ASSERT_NE(c, nullptr);
     const TcpSequence sequence = c->committed();
-    const std::size_t eligible = c->writable();
+    const std::size_t eligible = c->writable_bytes();
     refuse();
     const auto out = c->prepare(5);
     ASSERT_TRUE(out.has_value());
@@ -1049,7 +1049,7 @@ TEST_P(TcpSendRefusing, RefusalPreservesNumbersAndRaisesOneHint) {
     EXPECT_FALSE(c->commit(5));
     EXPECT_EQ(c->committed(), sequence);
     EXPECT_EQ(c->unacknowledged(), 0U);
-    EXPECT_EQ(c->writable(), eligible) << "eligibility is unchanged; the device is the problem";
+    EXPECT_EQ(c->writable_bytes(), eligible) << "eligibility is unchanged; the device is the problem";
     EXPECT_EQ(tcp_->counters().send_refused, 1U);
     EXPECT_EQ(tcp_->counters().data_segments_sent, 0U);
     EXPECT_EQ(tcp_->pending_events(), 0U) << "the hint is deferred to the next process";
@@ -1072,7 +1072,7 @@ TEST_P(TcpSendRefusing, AllocationFailureRaisesAHintAndRetainsNothing) {
     device.fail_allocations = 1;
     EXPECT_FALSE(c->prepare(5).has_value());
     EXPECT_EQ(tcp_->counters().allocation_failures, 1U);
-    EXPECT_EQ(c->writable(), aloe::testing::tcp_fabric_mss) << "no prepare is open";
+    EXPECT_EQ(c->writable_bytes(), aloe::testing::tcp_fabric_mss) << "no prepare is open";
     advance(0ms);
     const auto event = poll();
     ASSERT_TRUE(event.has_value());

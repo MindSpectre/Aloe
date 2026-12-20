@@ -92,13 +92,13 @@ TEST_P(TcpIgnoreIcmp, EvenAParsedReportCannotEndTheConnectOrDataFlight) {
     ASSERT_EQ(c->try_send(pattern(100)), 100U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
-    const auto original_mss = c->mss();
+    const auto original_mss = c->payload_mss();
     auto mtu                = unreachable;
     mtu.code                = 4;
     mtu.mtu                 = 96;
     receive(icmp_error_frame(mtu, sent[0]));
     EXPECT_EQ(c->state(), State::Established);
-    EXPECT_EQ(c->mss(), original_mss);
+    EXPECT_EQ(c->payload_mss(), original_mss);
     EXPECT_FALSE(c->icmp_error());
     EXPECT_FALSE(poll());
     EXPECT_TRUE(collect().empty());
@@ -165,7 +165,7 @@ TEST_P(TcpIcmp, TheRouterReportEndsAnActiveOpenWithoutAReset) {
 TEST_P(TcpIcmp, FragmentationNeededReportsTheMtuAndPreservesUnreadData) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->mss(), 1460U);
+    ASSERT_EQ(c->payload_mss(), 1460U);
     receive(peer_.data(pattern(20)));
     ASSERT_TRUE(poll());
     ASSERT_EQ(c->try_send(pattern(1400)), 1400U);
@@ -181,8 +181,8 @@ TEST_P(TcpIcmp, FragmentationNeededReportsTheMtuAndPreservesUnreadData) {
     EXPECT_EQ(c->state(), State::Closed);
     ASSERT_TRUE(c->icmp_error());
     EXPECT_EQ(c->icmp_error()->mtu, 1200U);
-    EXPECT_EQ(c->mss(), 1460U);
-    EXPECT_EQ(tcp_->mss(), 1460U);
+    EXPECT_EQ(c->payload_mss(), 1460U);
+    EXPECT_EQ(tcp_->advertised_mss(), 1460U);
     EXPECT_EQ(c->icmp_error()->code, 4U);
     EXPECT_EQ(tcp_->counters().icmp_fragmentation_needed, 1U);
     EXPECT_EQ(c->unread().size_bytes(), 20U);
@@ -195,7 +195,7 @@ TEST_P(TcpIcmp, FragmentationNeededReportsTheMtuAndPreservesUnreadData) {
 
     auto* fresh = open_passive(peer_);
     ASSERT_NE(fresh, nullptr);
-    EXPECT_EQ(fresh->mss(), 1460U) << "a reported path MTU does not carry over into a new connection";
+    EXPECT_EQ(fresh->payload_mss(), 1460U) << "a reported path MTU does not carry over into a new connection";
     fresh->release();
 }
 
@@ -239,7 +239,7 @@ TEST_P(TcpIcmp, AReportForASynAckFreesTheHalfOpenSlot) {
 TEST_P(TcpIcmp, ReleasedFinEndsSilentlyAndTimeWaitIgnoresOldReports) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     c->release();
@@ -251,7 +251,7 @@ TEST_P(TcpIcmp, ReleasedFinEndsSilentlyAndTimeWaitIgnoresOldReports) {
     aloe::frames::TcpPeer second{aloe::testing::peer_spec(40001), aloe::wire::TcpSequence{5000}};
     auto* other = open_passive(second);
     ASSERT_NE(other, nullptr);
-    other->close();
+    other->shutdown_write();
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     second.see(sent[0]);
@@ -337,7 +337,7 @@ TEST_P(TcpIcmp, AnAckAndAFinCanHaveTheSameSequenceAndLength) {
     receive(peer_.data(pattern(10)));
     const auto ack = collect();
     ASSERT_EQ(ack.size(), 1U);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     ASSERT_EQ(ack[0].tcp->sequence, fin[0].tcp->sequence);

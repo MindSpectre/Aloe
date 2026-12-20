@@ -91,9 +91,9 @@ namespace aloe::tcp {
         /// SYNs a listener took that carried payload, which is neither held nor acknowledged: the peer sends it again
         /// after the handshake. A SYN refused before it takes a slot counts only where it was refused.
         std::uint64_t syn_payload_discarded           = 0;
-        /// Connections `release()` handed to the stack before their close was complete: released after `close()` in
-        /// FinWait1, FinWait2, Closing or LastAck with nothing unread. Each ends in `connections_closed` or in one of
-        /// the `released_*` counters below.
+        /// Connections `release()` handed to the stack before their close was complete: released after
+        /// `shutdown_write()` in FinWait1, FinWait2, Closing or LastAck with nothing unread. Each ends in
+        /// `connections_closed` or in one of the `released_*` counters below.
         std::uint64_t connections_released            = 0;
         /// RSTs `release()` sent, or tried to send, because bytes were unread on a connection whose close was under
         /// way (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's TCPAbortOnClose). Not counted in `connections_released`.

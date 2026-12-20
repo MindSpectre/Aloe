@@ -116,7 +116,7 @@ Aloe.trace({
       "from": "lifecycle",
       "call": "Receiver::open_receive",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "Back in passive_open, the SYN's options settle the connection: the peer's MSS 1460, its window 65535 (a SYN's window is never scaled), TS.Recent 100, SACK in use, and window scaling both ways: the peer shifts by 7, we by 3. mss() is now final, 1460 less the 12 bytes of the timestamp option. open_receive sets RCV.NXT past the SYN and the budget: half of 512 slots of 1448 bytes, 370688.",
+      "text": "Back in passive_open, the SYN's options settle the connection: the peer's MSS 1460, its window 65535 (a SYN's window is never scaled), TS.Recent 100, SACK in use, and window scaling both ways: the peer shifts by 7, we by 3. payload_mss() is now final, 1460 less the 12 bytes of the timestamp option. open_receive sets RCV.NXT past the SYN and the budget: half of 512 slots of 1448 bytes, 370688.",
       "set": {
         "connection": {
           "mss": 1448,
@@ -334,7 +334,7 @@ Aloe.trace({
       "from": "receiver",
       "call": "Lifecycle::accepted",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
-      "text": "Established. A node of the send pool is set aside for the FIN, which only close() may take, so a full queue can never keep a connection from closing. The congestion window starts at ten segments, 14480, and the connection is the application's: Accepted is raised and the block linked on the stack's event list.",
+      "text": "Established. A node of the send pool is set aside for the FIN, which only shutdown_write() may take, so a full queue can never keep a connection from closing. The congestion window starts at ten segments, 14480, and the connection is the application's: Accepted is raised and the block linked on the stack's event list.",
       "set": {
         "connection": {
           "state": "Established",

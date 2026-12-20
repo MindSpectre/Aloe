@@ -93,7 +93,7 @@ TEST_P(TcpLoan, NothingNewIsOfferedWhileTheHeadsResendWaitsAfterATimeout) {
     EXPECT_EQ(c->congestion_window(), 1460U);
     EXPECT_EQ(c->in_flight(), 0U);
     EXPECT_EQ(c->lost_bytes(), 1460U);
-    EXPECT_EQ(c->writable(), 0U) << "the window's one segment is the head's";
+    EXPECT_EQ(c->writable_bytes(), 0U) << "the window's one segment is the head's";
     EXPECT_EQ(c->try_send(aloe::frames::pattern(1460)), 0U) << "new data would take the window and starve the resend";
     advance(1ms);
     const auto head = collect();  // the flush: the bound reached, the copy goes
@@ -118,7 +118,7 @@ TEST_P(TcpLoan, NothingNewIsOfferedWhileTheHeadsResendWaitsInRecovery) {
     EXPECT_TRUE(collect().empty()) << "the head's resend waits for its packet";
     EXPECT_EQ(c->in_flight(), 8760U);
     EXPECT_EQ(c->congestion_window(), 9490U) << "730 above what is in flight, for the head";
-    EXPECT_EQ(c->writable(), 0U) << "an entry that owes a resend goes before anything new";
+    EXPECT_EQ(c->writable_bytes(), 0U) << "an entry that owes a resend goes before anything new";
     EXPECT_EQ(c->try_send(aloe::frames::pattern(730)), 0U);
     advance(1ms);
     const auto head = collect();  // the flush: the copy goes, on the window it was allowed
@@ -144,18 +144,18 @@ TEST_P(TcpLoan, WritableIsRaisedWhenTheFlushSendsTheLastEntryThatOwedAResend) {
         return count;
     };
     advance(200ms);  // the RTO marks both; the head's resend waits for its packet
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     EXPECT_EQ(c->try_send(aloe::frames::pattern(1460)), 0U) << "a writer is refused here, and waits for Writable";
     advance(1ms);
     ASSERT_EQ(collect().size(), 1U) << "the head's copy; the second entry still owes its resend";
     receive(peer_.ack(sent[0]));  // slow start to two segments; the second entry's first try waits for its packet
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     EXPECT_EQ(writables(), 0) << "nothing rose: an entry still owes a resend";
     advance(1ms);
     ASSERT_EQ(collect().size(), 1U) << "its copy, at the flush: nothing owes a resend any more";
-    EXPECT_EQ(c->writable(), 1460U) << "one segment in flight in a window of two";
+    EXPECT_EQ(c->writable_bytes(), 1460U) << "one segment in flight in a window of two";
     process_pending();  // a rise outside an ACK is published at the next process, as a retry hint is
-    EXPECT_EQ(writables(), 1) << "writable() rose at the flush";
+    EXPECT_EQ(writables(), 1) << "writable_bytes() rose at the flush";
     process_pending();
     EXPECT_EQ(writables(), 0) << "once";
     EXPECT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U) << "the writer that was refused can write";
@@ -171,9 +171,9 @@ TEST_P(TcpLoan, AFlushThatLeavesMarkedEntriesBehindRaisesNoWritable) {
     advance(1ms);
     ASSERT_EQ(collect().size(), 1U) << "the head's copy";
     EXPECT_EQ(c->lost_bytes(), 2920U) << "two entries still owe a resend";
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     process_pending();
-    EXPECT_FALSE(poll().has_value()) << "writable() did not rise: no event";
+    EXPECT_FALSE(poll().has_value()) << "writable_bytes() did not rise: no event";
     return_loans();
 }
 
@@ -184,17 +184,17 @@ TEST_P(TcpLoan, WritableIsRaisedWhenAnExpirysResendClearsTheLastLostMark) {
     ASSERT_EQ(collect().size(), 1U);
     advance(200ms);  // the first expiry marks the segment; its resend waits, and no flush follows
     EXPECT_EQ(c->lost_bytes(), 100U);
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     EXPECT_EQ(c->try_send(aloe::frames::pattern(100)), 0U);
     EXPECT_FALSE(poll().has_value());
     advance(1ms);  // the local retry reaches the copy bound without a flush
     EXPECT_EQ(tcp_->counters().retransmits, 1U);
     EXPECT_EQ(c->retransmit_count(), 1U);
     EXPECT_EQ(c->lost_bytes(), 0U);
-    EXPECT_EQ(c->writable(), 1360U) << "a window of one segment, 100 bytes of it in flight";
+    EXPECT_EQ(c->writable_bytes(), 1360U) << "a window of one segment, 100 bytes of it in flight";
     process_pending();
     const auto event = poll();
-    ASSERT_TRUE(event.has_value()) << "writable() rose at the expiry";
+    ASSERT_TRUE(event.has_value()) << "writable_bytes() rose at the expiry";
     EXPECT_TRUE(event->events.writable());
     EXPECT_FALSE(poll().has_value());
     ASSERT_EQ(collect().size(), 1U);

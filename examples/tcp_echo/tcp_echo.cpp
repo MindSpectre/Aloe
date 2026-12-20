@@ -305,11 +305,11 @@ namespace {
                     }
                 }
                 if (arguments.connect && (echoed >= greeting.size() || c.peer_closed())) {
-                    c.close();  // a FIN alone raises only PeerClosed; a no-op once closing
+                    c.shutdown_write();  // a FIN alone raises only PeerClosed; a no-op once closing
                 }
                 if (arguments.listen && c.peer_closed() && c.unread().empty() &&
                     c.state() == aloe::tcp::State::CloseWait) {
-                    c.close();  // everything the peer sent went back: our FIN follows it
+                    c.shutdown_write();  // everything the peer sent went back: our FIN follows it
                 }
                 if (events.terminal()) {
                     c.release();

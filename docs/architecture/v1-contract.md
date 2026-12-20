@@ -37,7 +37,8 @@ bounded forwarding to siblings on a miss. The runtime handles this on a best-eff
   release. Keep one `prepare` outstanding at most. Its span expires at `commit` or release. A zero commit
   discards it. A refused commit accepts no bytes. Synchronous `try_send` copies and returns the accepted byte count.
   Use `acknowledged()` to track peer acknowledgement separately.
-- `close` ends sending. `PeerClosed` leaves earlier bytes readable. `abort` ends the connection immediately.
+- `shutdown_write()` ends sending and leaves reads open. `PeerClosed` leaves earlier bytes readable.
+  `abort` ends the connection immediately.
   `release` invalidates the handle even if the stack keeps the slot to finish a close or TIME-WAIT.
   Releasing an open stream or discarding unread bytes during a pending close aborts it.
 
@@ -52,6 +53,7 @@ They can complete inline and deliver `std::expected<T, stream::Error>`. Cancella
 the stopped channel. A selected connect result wins over a deadline that has yet to fire. Park one wait
 per kind and one accept per listener. `send` shares the writable wait and borrows its input through
 completion. Success means all bytes were committed. `close` shares the closed wait.
+The synchronous `shutdown_write()` initiates a half-close. The `close()` sender also waits for completion.
 
 ## Terminal outcomes
 

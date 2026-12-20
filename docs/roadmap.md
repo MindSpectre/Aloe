@@ -139,7 +139,7 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    490 ns both, and in a second rerun its p99 too, 720 against 740 ns: the 50 ns at p99 the first rerun's headline runs
    gave did not recur, as its page records. The net and TCP tap suites ran in private network namespaces. The second pull request, the life cycle, is built. The side that closes
    first waits in TIME_WAIT, a state of the connection's own slot, for 60 seconds, acknowledges a FIN that comes again,
-   and lets a new connection take the same four-tuple only by RFC 6191's rule; a `release()` after `close()` hands the
+   and lets a new connection take the same four-tuple only by RFC 6191's rule; a `release()` after `shutdown_write()` hands the
    connection to the stack, which finishes the close with no RST and frees the slot within a time the configuration
    fixes once the peer falls silent, the FIN-WAIT-2 timer among those bounds; a close that throws received data away
    says so with a RST, at `release()` and when data arrives after it; and keepalive (RFC 1122 4.2.3.6) is set per stack

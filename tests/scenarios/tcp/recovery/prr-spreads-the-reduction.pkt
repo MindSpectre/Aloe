@@ -18,7 +18,7 @@
 // The ACK of everything ends recovery with the window at the target, so a write accepts 10000.
 //
 // RFC 9937's Figure 1 is this recovery drawn in whole segments, a target of 10 for 20 in flight: one new segment for
-// every second duplicate. In bytes writable() offers what the window leaves, a part of a segment too, so a little
+// every second duplicate. In bytes writable_bytes() offers what the window leaves, a part of a segment too, so a little
 // under half a segment leaves at every duplicate; under half, because the figure's sender reads the peer's blocks,
 // which makes its RecoverFS 20 where a count of duplicates leaves 22. Linux counts whole segments, as the figure
 // does; its reno halves the window too, 10 segments, and its PRR divides by the window it had on entry, 20, where

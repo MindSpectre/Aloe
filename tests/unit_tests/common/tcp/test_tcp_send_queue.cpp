@@ -110,7 +110,7 @@ TEST_P(TcpSendQueue, TheSendCapRefusesPrepareAndTheFreeingAckRaisesWritable) {
     ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
     ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U) << "one byte per segment: two entries";
     EXPECT_EQ(c->queued_segments(), 2U);
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     EXPECT_FALSE(c->prepare(1).has_value());
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 2U);
@@ -118,7 +118,7 @@ TEST_P(TcpSendQueue, TheSendCapRefusesPrepareAndTheFreeingAckRaisesWritable) {
     const auto event = poll();
     ASSERT_TRUE(event.has_value());
     EXPECT_TRUE(event->events.writable());
-    EXPECT_GT(c->writable(), 0U);
+    EXPECT_GT(c->writable_bytes(), 0U);
 }
 
 TEST_P(TcpSendQueue, PureAcksTakeNoEntryAndAreForgotten) {
@@ -181,7 +181,7 @@ TEST_P(TcpSendQueue, TheFinIsTheLastEntryAndTheTimerResendsTheHead) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
-    c->close();
+    c->shutdown_write();
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 2U);
     EXPECT_EQ(c->queued_segments(), 2U);
@@ -296,7 +296,7 @@ TEST_P(TcpSendPoolExhausted, CloseWithThePoolEmptySendsTheFinFromItsReservation)
     ASSERT_EQ(tcp_->send_nodes_available(), 0U);
     ASSERT_EQ(collect().size(), segments);
     const aloe::wire::TcpSequence fin_sequence = c->committed();
-    c->close();
+    c->shutdown_write();
     EXPECT_EQ(c->state(), aloe::tcp::State::FinWait1);
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U) << "the FIN leaves at once, on the node reserved for it";
@@ -315,7 +315,7 @@ TEST_P(TcpRefusingNextHopGone, AFinTheDeviceRefusedFindsNoNextHopOnRetryAndPolls
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     refuse();
-    c->close();  // the FIN's first send was refused by the device
+    c->shutdown_write();  // the FIN's first send was refused by the device
     EXPECT_EQ(c->queued_segments(), 1U);
     allow();
     std::ignore         = collect();
@@ -341,7 +341,7 @@ TEST_P(TcpRefusingNextHopGone, AFinTheDeviceRefusedLeavesAtTheNextPollOnceTheNex
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     refuse();
-    c->close();
+    c->shutdown_write();
     allow();
     std::ignore = collect();
     advance(200ms);  // the expiry: the retry finds no next hop and asks
@@ -363,7 +363,7 @@ TEST_P(TcpRefusingNextHopGone, AFinTheDeviceRefusedLeavesAtTheNextPollOnceTheNex
 TEST_P(TcpRefusingNextHopGone, AFinResendUsesTheArpPollAndKeepsTheTcpRetryStreak) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     for (const auto wait : {200ms, 400ms}) {
@@ -448,7 +448,7 @@ TEST_P(TcpSendQueue, EstablishedSetsANodeAsideForTheFin) {
     ASSERT_NE(c, nullptr);
     const std::size_t pool = tcp_->config().send_pool;
     EXPECT_EQ(tcp_->send_nodes_available(), pool - 1) << "one node reserved at Established: a commit cannot take it";
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     EXPECT_EQ(tcp_->send_nodes_available(), pool - 1) << "the FIN holds the node it was given";
@@ -483,8 +483,8 @@ TEST_P(TcpSendQueue, IdleFinReservationsLeaveRoomForPayload) {
     EXPECT_EQ(second->try_send(aloe::frames::pattern(1)), 1U);
     ASSERT_EQ(collect().size(), 1U);
     ASSERT_EQ(tcp_->send_nodes_available(), 0U);
-    first->close();
-    second->close();
+    first->shutdown_write();
+    second->shutdown_write();
     const auto fins = collect();
     ASSERT_EQ(fins.size(), 2U);
     for (const auto& frame : fins) {

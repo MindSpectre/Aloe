@@ -275,7 +275,7 @@ TEST_P(RunnerTest, CloseWithNothingUnreadSendsAFinAndFreesTheNumberAtOnce) {
     Runner runner{harness, *script};
     const auto result = runner.run();
     EXPECT_TRUE(result.has_value()) << result.error().message;
-    EXPECT_EQ(harness.tcp().counters().resets_sent, 0) << "close(fd) is close() then release(): no RST";
+    EXPECT_EQ(harness.tcp().counters().resets_sent, 0) << "close(fd) is shutdown_write() then release(): no RST";
     EXPECT_EQ(harness.tcp().counters().connections_released, 1);
     EXPECT_EQ(harness.tcp().counters().connections_closed, 1);
 }

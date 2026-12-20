@@ -200,7 +200,7 @@ namespace {
             }
             while (!stream.unread().empty()) {
                 const auto chunk       = stream.unread().front();
-                const std::size_t size = std::min(chunk.size(), stream.writable());
+                const std::size_t size = std::min(chunk.size(), stream.writable_bytes());
                 const auto room        = size == 0 ? std::nullopt : stream.prepare(size);
                 if (!room) {
                     co_return;
@@ -263,7 +263,7 @@ namespace {
             co_return;
         }
         seen->index = stream->index();
-        stream->connection().close();
+        stream->shutdown_write();
     }
 
     /// Accepts one connection and returns with it open.
@@ -408,7 +408,7 @@ TEST_F(TcpRuntime, AHandleDestroyedAfterCloseLeavesTheSlotWaiting) {
     EXPECT_TRUE(on_the_wire().empty()) << "the wait ends in silence";
 }
 
-// The life-cycle design, "The runtime": "a task that called the brick's `close()` and returned without waiting leaves
+// The life-cycle design, "The runtime": "a task that called `shutdown_write()` and returned without waiting leaves
 // a released connection that the stack finishes".
 TEST_F(TcpRuntime, ATaskThatReturnsAfterTheBricksCloseLeavesAReleasedConnection) {
     const auto& tcp = shard_.stack().tcp();

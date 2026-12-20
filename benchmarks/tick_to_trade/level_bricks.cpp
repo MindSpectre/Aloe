@@ -146,7 +146,8 @@ namespace aloe::benchmarks {
                 c.consume(view.size_bytes());
                 const auto out = c.prepare(order_size);
                 if (!out) {
-                    state_.fail(std::format("level 0, round {}: prepare refused, writable {}", round, c.writable()));
+                    state_.fail(
+                        std::format("level 0, round {}: prepare refused, writable {}", round, c.writable_bytes()));
                     return std::nullopt;
                 }
                 write_order(*out, round);

@@ -62,7 +62,7 @@ namespace {
         /// acknowledging them whole: SND.UNA moves by `count`, and the sum of its advances with it.
         void send_acknowledged(Connection& c, TcpPeer& peer, const std::size_t count) {
             for (std::size_t sent = 0; sent < count;) {
-                const std::size_t accepted = c.try_send(payload(std::min(count - sent, c.writable())));
+                const std::size_t accepted = c.try_send(payload(std::min(count - sent, c.writable_bytes())));
                 ASSERT_GT(accepted, 0U) << "the windows let nothing go";
                 for (const ParsedFrame& frame : collect()) {
                     peer.see(frame);
@@ -122,13 +122,13 @@ namespace {
         void reach(Connection& c) {
             const State state = std::get<1>(GetParam());
             if (state == State::Closing) {
-                c.close();
+                c.shutdown_write();
                 std::ignore = collect();
             }
             receive(peer_.fin());
             std::ignore = collect();
             if (state == State::LastAck) {
-                c.close();
+                c.shutdown_write();
                 std::ignore = collect();
             }
             ASSERT_EQ(c.state(), state);

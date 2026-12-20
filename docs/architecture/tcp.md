@@ -9,7 +9,7 @@ and by time, RACK-TLP: phase 1 of the [roadmap](../roadmap.md), and steps 3 to 5
 receive side and loss recovery with SACK. The first part of step 6 hardens it against a peer off the path: initial
 sequence numbers no observer can predict, and RFC 5961's checks, under which a forged RST, SYN or old ACK moves counters
 and nothing else. The second gives a connection its end: the side that closes first waits in TIME_WAIT, a `release()`
-after `close()` leaves the rest of the close to the stack, and keepalive, off by default, ends a connection whose peer
+after `shutdown_write()` leaves the rest of the close to the stack, and keepalive, off by default, ends a connection whose peer
 is gone. With `FailFastIcmpErrors`, matching ICMP reports end a connection with `Unreachable`. Each tick calls `process` for TCP segments
 and `process_errors` for the IPv4 error list, then uses
 `poll_event` to drain notifications, the connections' own non-blocking operations, and `flush` for the resends and
@@ -37,7 +37,7 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   table), `slots_in_use()` (the slots taken, owned or not: a `Closed` connection holds its slot until `release()`, and
   no flow), `in_use(index)` (whether one slot is taken), `released_in_time_wait()` (the released connections waiting in
   `TimeWait`), `nodes_available()` (free shared receive nodes), `reserved_nodes_available()` (unused in-order
-  reservations across all slots), `send_nodes_available()`, `byte_budget()`, the largest receive budget the
+  reservations across all slots), `send_nodes_available()`, `max_receive_budget()`, the largest receive budget the
   configuration allows, counted in the stack's own MSS without timestamps (373760 bytes with the defaults, where a
   timestamped connection's is 370688), and `sent_segment(connection, position)`, one entry of a connection's
   retransmission queue with its scoreboard marks, `reported` and `lost`, are for tests and monitoring;
@@ -46,15 +46,15 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `ConnectionType` and `EventType` for handles and events, `Policy` for congestion control,
   `IcmpPolicy` for ICMP errors and `MtuPolicy` for segment sizing. Connection and event types use the same defaults.
 - **`aloe::tcp::Connection<Ip, CongestionControl, IcmpErrors, Mtu>`** -- one connection, a slot of its stack with a stable `index()` and
-  address until `release`. It models `stream::IsStream`: `unread()` and `consume(n)` on the receive side; `writable()`,
-  `prepare(n)`, `commit(n)` and the copying convenience `try_send(bytes)` on the transmit side; `close()`, `abort()` and
-  `release()`. `close()` sends a FIN in `Established` and `CloseWait` and does nothing elsewhere; `abort()` closes the
+  address until `release`. It models `stream::IsStream`: `unread()` and `consume(n)` on the receive side; `writable_bytes()`,
+  `prepare(n)`, `commit(n)` and the copying convenience `try_send(bytes)` on the transmit side; `shutdown_write()`, `abort()` and
+  `release()`. `shutdown_write()` queues a FIN in `Established` and `CloseWait` and does nothing elsewhere. `abort()` closes the
   connection at once, with a RST in every state but `SynSent`, and does nothing in `Closed` and `TimeWait`. `release()`
   is the owner's last call, after which the handle is invalid and no event for the connection is raised again: in
   `FinWait1`, `FinWait2`, `Closing` or `LastAck` with nothing unread, and in `TimeWait`, the stack takes the connection,
   sends no RST and frees the slot when the connection ends; anywhere else it frees the slot at once, after `abort()`'s
   RST unless the connection is `Closed` or in `SynSent` (see "Ownership is logical state" under
-  [design notes](#design-notes)). TCP adds `state()`, `local()`, `remote()`, `mss()`, `timestamps()`, `sack()`,
+  [design notes](#design-notes)). TCP adds `state()`, `local()`, `remote()`, `payload_mss()`, `timestamps()`, `sack()`,
   `window_scaling()`, `committed()`, `acknowledged()` and `unacknowledged()`. For tests and monitoring it reports
   whether an application holds it, `owned()`, false before `Accepted` and once `release()` handed it to the stack, and
   the receive side:
@@ -157,7 +157,7 @@ while (running) {
             echo(c);
         }
         if (c.peer_closed() && c.unread().empty() && c.state() == aloe::tcp::State::CloseWait) {
-            c.close();
+            c.shutdown_write();
         }
         if (event->events.terminal()) {
             c.release();
@@ -279,11 +279,15 @@ and can reject the SYN with an ICMP error. A matching report ends the connect wi
 
 ## Fixed MTU
 
-`tcp::FixedMtu` is the default and only supported fourth argument of `tcp::Stack`. It computes the
-advertised MSS from the IP payload limit at construction, subtracting the fixed TCP header. Data uses
-the smaller of the local and peer MSS, less the timestamp option when negotiated. For example, an
-IPv4 MTU of 1500 gives an advertised MSS of 1460 and allows 1448 data bytes with timestamps when the
-peer offers at least 1460.
+`tcp::FixedMtu` is the default and only supported fourth argument of `tcp::Stack`.
+`stack.advertised_mss()` is the MSS sent on SYN and SYN-ACK, computed from the IP payload limit
+less the fixed TCP header. After the handshake, `connection.payload_mss()` is the smaller of the
+two MSS values less the timestamp option when negotiated. With an IPv4 MTU of 1500, a peer MSS
+of at least 1460 and timestamps, the stack advertises 1460 and each segment carries up to 1448
+data bytes. `connection.writable_bytes()` can be smaller as the windows and send queue fill.
+
+`stack.max_receive_budget()` gives the configured upper bound. Read `connection.receive_budget()`
+for the budget that the handshake settled on this connection.
 
 A fragmentation-needed report never changes these limits. With `FailFastIcmpErrors` a matched report
 ends the connection with `Unreachable`. The owner can read the reported MTU, which may be zero, before
@@ -367,7 +371,7 @@ notes from "Loss recovery" on, under [design notes](#design-notes)).
 | Hook                                | Called                                                                                                                                         |
 |-------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
 | `reset(state, mss)`                 | When the connection reaches `Established`: the initial window.                                                                                 |
-| `window(state)`                     | By `writable()` and the resend pass: the congestion window in bytes; in recovery the rate reduction's is used, unless the target is unbounded. |
+| `window(state)`                     | By `writable_bytes()` and the resend pass: the congestion window in bytes; in recovery the rate reduction's is used, unless the target is unbounded. |
 | `on_ack(state, info)`               | On an ACK of new data, open or in the loss state; never in recovery. `info` says whether the window was in use.                                |
 | `on_congestion(state, flight, mss)` | A loss was found, or a timeout is due a new reduction: the policy sets its target.                                                             |
 | `target(state)`                     | By the rate reduction: the target, RFC 5681's `ssthresh`; the largest value when unbounded.                                                    |
@@ -537,7 +541,7 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 |-------------------------------------|--------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
 | `connections`                       | 1024         | Connection slots per shard; the flow table has at least twice as many buckets.                                                                                       | zero, or more than 2^30                                                                                               |
 | `listeners`                         | 8            | Listening ports per shard.                                                                                                                                           | zero                                                                                                                  |
-| `receive_segments`                  | 512          | Packets one connection may hold, in order and out of order together; half of what they hold at `mss()` is the default window.                                        | zero, or above `receive_reserved + receive_pool`                                                                      |
+| `receive_segments`                  | 512          | Packets one connection may hold, in order and out of order together; half of what they hold at `payload_mss()` is the default window.                                        | zero, or above `receive_reserved + receive_pool`                                                                      |
 | `receive_window`                    | 0            | The byte window when set, capped at what the slots hold; zero is half of what they hold.                                                                             | above 65535 shifted by 14                                                                                             |
 | `receive_pool`                      | 2048         | Shared nodes for in-order overflow and packets held above gaps.                                                                                                      | zero, or `receive_pool + connections * receive_reserved` above 2^32 - 2                                               |
 | `receive_reserved`                  | 1            | Nodes per connection slot for in-order data, used first. Zero shares all receive nodes.                                                                              | above `receive_segments`                                                                                              |
@@ -615,7 +619,7 @@ either, and tells the `Receiver` what moved. The `ErrorProcessor` routes ICMP re
 against the `Transmitter`'s record of successful sends and passes a match to the `Lifecycle`.
 The `Lifecycle` owns the connection table, the ISN generator, the event
 list and the list of released connections in `TimeWait`: slots in and out, every change of a connection's state from
-the open to `Closed`, through `TimeWait` after a close this side began, `close`, `abort` and `release`, the connection
+the open to `Closed`, through `TimeWait` after a close this side began, `shutdown_write`, `abort` and `release`, the connection
 `release` hands to the stack and every way it ends, and each connection's third timer, armed for keepalive, the
 FIN-WAIT-2 timer, the final ACK grace period or TIME_WAIT. Only the `Lifecycle` writes the state. The `Receiver`
 reports a handshake answer, the peer's FIN or RST, an ACK of our FIN or data for a released connection. The
@@ -623,7 +627,7 @@ reports a handshake answer, the peer's FIN or RST, an ACK of our FIN or data for
 the ACK, retry and deferred lists: every segment that leaves, the retransmission queue's entries, the resend of any
 entry with the busy rule and the copy and the resend pass over those marked lost, what is in flight and the window it
 is held to, the pure ACKs with the SACK option, probes,
-keepalive's among them, and resets, the scaled window every segment states and the edge it records, `writable`,
+keepalive's among them, and resets, the scaled window every segment states and the edge it records, `writable_bytes`,
 `prepare`, `commit`, and the send timer and the delayed ACK's, the choice and arming of the send timer's kind and what
 each expiry marks and sends, the tail probe among them, and the cap a released connection's expiries are held to; an
 expiry that gives the connection up is returned as a verdict for the `Lifecycle` to carry out. The dependency runs one
@@ -693,7 +697,7 @@ marked lost         by RACK, by the third duplicate ACK or a partial ACK without
 the tail is silent  the last segment sent goes again as the tail probe, ahead of the RTO
 retries run out     TimedOut; or earlier, at the user timeout's deadline
 release / abort     every entry is dropped; a lent packet is freed when the device returns it. A release
-                    after close() with nothing unread keeps them, and the stack resends them (below)
+                    after shutdown_write() with nothing unread keeps them, and the stack resends them (below)
 ```
 
 A cumulative ACK frees every entry it covers from the head and stops at the first it does not, as Linux's
@@ -706,7 +710,7 @@ when a cumulative ACK first covers it. The MSS is fixed at the handshake, so no 
 may be sent. A reported MTU reduction ends the session. Pure ACKs, window updates
 and zero-window probes occupy no sequence space: they leave in fresh packets through the same path and are
 forgotten. A commit the queue or the device refuses takes no entry: the bytes are not accepted and a retry hint
-follows. A connection keeps at most `send_segments` data entries, the send cap: `writable()` is zero while it is
+follows. A connection keeps at most `send_segments` data entries, the send cap: `writable_bytes()` is zero while it is
 at the cap, and the ACK that frees an entry raises `Writable`. The FIN is the stack's own and may take one entry
 beyond the cap. After a terminal event, `Closed`, `Reset`, `TimedOut`, `NeighbourUnresolved` or `Unreachable`, nothing is resent: the
 queue is dropped at once, each packet back now or when the device returns it, exactly once either way.
@@ -758,7 +762,7 @@ resend clears and counts none of these. When the entry that left is the head, th
 re-arms it on resending the head, so that the timer an earlier send armed does not fire before the resend's ACK can
 return; a pending reordering timer stays, and only the RTO's moment moves.
 
-**Resends go before new data.** While any entry is marked lost and not yet resent, `writable()` is zero. Such an entry
+**Resends go before new data.** While any entry is marked lost and not yet resent, `writable_bytes()` is zero. Such an entry
 is not in flight, so its share of the window would otherwise be offered to new data, which would then hold the window
 against the resend, at the flush when its packet comes back or at the next ACK; Linux too runs its resends before it
 sends new data. A sender that writes right after a loss is found therefore sees nothing accepted until the marked
@@ -867,7 +871,7 @@ before `Last.ACK.sent`, the acknowledgement the connection last sent, which the 
 arithmetic, is dropped, answered at once and counted as `dropped_paws`, unless `TS.Recent` is older than 24 days; the
 answer goes through the limiter when the segment occupies no sequence space or carries a SYN, and a SYN that fails PAWS
 past `SynReceived` is challenged and counted as a SYN (see the note on the first checks). A segment without the option
-on a connection that negotiated it is accepted, as Linux accepts it, where RFC 7323 would have it dropped. `mss()` is
+on a connection that negotiated it is accepted, as Linux accepts it, where RFC 7323 would have it dropped. `payload_mss()` is
 the payload a segment carries, the negotiated MSS less the option, 1448 at an MSS of 1460, while the SYN's MSS option
 keeps the full value as RFC 6691 prescribes: with timestamps a 1460-byte payload no longer fits a 1500-byte MTU.
 
@@ -978,7 +982,7 @@ first as always. Linux's `tcp_retransmit_timer` too stops counting these resends
 probes", and bounds them by time instead, 240 seconds since the last ACK it accepted and since the resends began; the
 count is used here so that one rule covers a closed window with data in flight and without.
 
-**A FIN waits for the window.** `close` gives its FIN a sequence number and an entry at once but transmits it
+**A FIN waits for the window.** `shutdown_write` gives its FIN a sequence number and an entry at once but transmits it
 only when the peer's window covers it, Linux's `tcp_snd_wnd_test`: a Linux peer drops a FIN that arrives inside
 its zero window and answers with a duplicate ACK, after which only the RTO would resend it. A FIN the window does
 not cover, at a zero window or behind data that fills it, waits in the queue unsent; with nothing in flight the
@@ -1074,7 +1078,7 @@ as in flight again. Without SACK nothing is reported, and one segment per duplic
 counted since `acknowledged()` last moved, which in recovery an ACK of new data does not clear but takes the segments
 its advance covers off (`tcp_remove_reno_sacks`), capped so that the holes, at least one segment, stay counted, as Linux
 emulates the blocks (`tcp_add_reno_sack`, `tcp_limit_reno_sacked`); after a timeout a duplicate stands for nothing.
-`writable()` holds the congestion window against what is in flight and the peer's window against the sequence space
+`writable_bytes()` holds the congestion window against what is in flight and the peer's window against the sequence space
 outstanding. That is where RFC 3042's limited transmit comes from: a report, or a duplicate ACK, lowers what is in
 flight and lets new data out, with no separate allowance and no cap of two segments, as in Linux (`tcp_cwnd_test`); the
 recovery that begins at the third report or duplicate is what bounds it.
@@ -1199,8 +1203,8 @@ delivered and not yet sent, plus a segment on an ACK that moved `acknowledged()`
 SafeACK), never past the target. The first step of an episode always allows a segment, so the first resend leaves at
 once. The window, `congestion_window()`, is what is in flight plus what the step allows, and resends and new data
 both count against it and into what the episode sent. Because it counts bytes, the rate reduction lets out part of a
-segment where a stack that counts packets lets out one segment every second ACK: `writable()` in recovery can offer
-less than `mss()`, and a sender that writes only whole messages waits for room for one. A policy whose target is
+segment where a stack that counts packets lets out one segment every second ACK: `writable_bytes()` in recovery can offer
+less than `payload_mss()`, and a sender that writes only whole messages waits for room for one. A policy whose target is
 unbounded, `NoCongestionControl`, has no rate reduction: what is marked lost goes again as soon as it is marked.
 
 **The undo gives a needless reduction back.** When a recovery or timeout sets a target, it records `acknowledged()`,
@@ -1255,7 +1259,7 @@ pending probe, the probe's verdict, reneging and the undo's record are a branch 
 the head, and it computes no reordering window and writes no counter; the policy's growth returns at once when the
 window was not in use; the resend pass returns without a walk; and the timer is cancelled when nothing is left in
 flight, else armed once, for the probe, at a deadline the RTO's moment bounds. The send of an order makes two
-subtractions more in `writable()`, reads what is in flight and the congestion window once for its check, its entry and
+subtractions more in `writable_bytes()`, reads what is in flight and the congestion window once for its check, its entry and
 the window's use, records that use, computes the probe's deadline and arms the wheel for it in place of the RTO, with
 the RTO's moment kept beside it. No entry is walked, no block read, no state entered, nothing copied. It is not free,
 and it misses the bar of 10 to 20 ns set for the step: on the [tick-to-trade benchmark](../benchmarks/tick-to-trade.md),
@@ -1291,7 +1295,7 @@ and idle, at least one node remains available for payload. Outstanding data can 
 their packets, until `data_retries` or the user timeout ends the connection. `send_segments` bounds what one
 connection holds and `send_pool` what the shard's connections hold together. When the pool is empty a `connect`
 fails `TableFull`, a SYN to a listener is dropped as `dropped_no_node`, and a commit is refused with a retry hint
-and counted in `allocation_failures`; a `close` is never short of a node, since Established set one aside for its
+and counted in `allocation_failures`; a `shutdown_write` is never short of a node, since Established set one aside for its
 FIN, as Linux's FIN takes memory its accounting cannot refuse. So `send_pool / (send_segments + 1)` stalled
 connections, 62 with the defaults, can hold the whole of a shard's pool, and with the user timeout off each holds
 its share for about fifteen minutes, the
@@ -1324,29 +1328,29 @@ not counted in `connections_reset`, which counts RSTs received. Both count in `h
 constructor refuses a floor below 48 or above the stack's own MSS. Linux raises such an MSS to its floor,
 `tcp_min_snd_mss`, and goes on, which sends the peer segments larger than it said it accepts (RFC 9293's MUST-16) and
 leaves a venue that states a broken MSS running on segments nobody notices are tiny; refusing fails the open at once
-with a counter that names the cause. With the floor at its default the smallest `mss()` a connection can have is 36
-bytes with timestamps and 48 without, so its receive budget and `writable()` are never zero.
+with a counter that names the cause. With the floor at its default the smallest `payload_mss()` a connection can have is 36
+bytes with timestamps and 48 without. This leaves room for data even at the minimum MSS.
 
 **The payload of a SYN** to a listener is neither held nor acknowledged, as in Linux without Fast Open: the SYN-ACK
 acknowledges the SYN's number alone and the peer sends the payload again after the handshake. `syn_payload_discarded`
 counts such SYNs once the listener took a slot for them; one refused before that counts under its refusal alone.
 
-**A budget per connection, counted in `mss()`.** The receive window is a byte window over a budget fixed once the
+**A budget per connection, counted in `payload_mss()`.** The receive window is a byte window over a budget fixed once the
 handshake has settled the peer's MSS and the options: half of what `receive_segments` segments of the
-connection's `mss()` hold, or `receive_window` when set, never more than the slots hold, and never more than the
+connection's `payload_mss()` hold, or `receive_window` when set, never more than the slots hold, and never more than the
 field states, 65535 shifted by our scale to a peer that accepted scaling and 65535 to one that did not. With the
 defaults that is 512 * 1448 / 2 = 370688 bytes with timestamps and 373760 without. Both opens compute it only
-after the peer's MSS is stored and the connection has left `SynSent`, because `mss()` reads both. The half is
+after the peer's MSS is stored and the connection has left `SynSent`, because `payload_mss()` reads both. The half is
 the margin for what real streams carry: a short segment takes a whole slot, and every message that ends with a
 push ends with one, so a stream of full-sized segments closes the window with half the slots still free, and the
-slots outlast the window for any stream whose segments average half a full one or more. The same `mss()` is the
+slots outlast the window for any stream whose segments average half a full one or more. The same `payload_mss()` is the
 full-sized segment wherever the receive side asks, so a peer with a small MSS is acknowledged every second
 segment too.
 
 **The offer grows by full segments.** A segment that carries an ACK normally offers the edge
 `rcv_nxt + (budget - unread)`, with `unread` the in-order bytes. What is held above a gap sits between RCV.NXT
 and the edge and changes nothing. The offer grows only while a packet slot is free across both chains and the
-new edge lies at least `min(budget / 2, mss())` beyond the previous one. This is RFC 1122's rule against silly
+new edge lies at least `min(budget / 2, payload_mss())` beyond the previous one. This is RFC 1122's rule against silly
 windows (4.2.3.3). A read queues a window update of its own only when the window it could
 offer is at least twice the one on offer, Linux's rule in `__tcp_cleanup_rbuf`: that covers a window that had
 closed or nearly closed, and leaves every other movement of the edge to the segments that leave anyway, so a
@@ -1507,7 +1511,7 @@ Linux clears it on entry to `tcp_data_queue`. A Linux sender uses the report to 
 made spurious, as Aloe's own sender does (see the undo above), which keeps a venue's stream fast on a path that
 reorders.
 
-**The peer's window comes from current acknowledgements.** `writable()` is the MSS, within what the two windows allow
+**The peer's window comes from current acknowledgements.** `writable_bytes()` is the MSS, within what the two windows allow
 beyond what is out: the peer's window less `unacknowledged()`, and the congestion window less `in_flight()`; it is zero
 at the send cap and while an entry is marked lost and not yet resent. The peer's window is updated by RFC 793's rule, a
 newer sequence or the same one with a newer acknowledgement, and only from a segment whose acknowledgement is at or past
@@ -1515,15 +1519,15 @@ newer sequence or the same one with a newer acknowledgement, and only from a seg
 may have retracted its right edge, or a loss shrunk the congestion window, since the prepare; RFC 1122 asks the sender
 to cope with a retracted edge by not sending into it. The window field of every segment on a synchronized connection is
 shifted left by the peer's scale before anything reads it, the window update, the duplicate-ACK test, zero-window
-probing and `writable()`; the field of a SYN or SYN-ACK is taken as it is, and so is that of a SYN-ACK that carries
+probing and `writable_bytes()`; the field of a SYN or SYN-ACK is taken as it is, and so is that of a SYN-ACK that carries
 data, since the peer's shift is stored only once the SYN-ACK has been processed. A peer that did not offer scaling has a
-shift of zero. `snd_wnd` was already 32 bits wide, so a window past 65535 lets `writable()` and the congestion window
+shift of zero. `snd_wnd` was already 32 bits wide, so a window past 65535 lets `writable_bytes()` and the congestion window
 decide.
 
 **ACKs wait, with exceptions.** With `delayed_ack` zero, the default, an ordinary acknowledgement of in-order data
 is queued and sent by `flush`, unless a segment carrying an ACK leaves first, so a request answered in the same
 tick costs one segment. It goes at once for every second full-sized segment, a full-sized segment being the
-connection's `mss()`, the smaller of the two MSS less the timestamp option on a connection that carries it. A venue
+connection's `payload_mss()`, the smaller of the two MSS less the timestamp option on a connection that carries it. A venue
 that left Nagle on would stall behind a delayed ACK, and a client that answers ticks within the tick gains nothing
 from one, which is why the delay is off by default. With `delayed_ack` set, at most 500 ms, the ACK of in-order
 data waits instead on the connection's second wheel timer, counted from the first segment it covers and never
@@ -1576,7 +1580,7 @@ duplicates can see fewer than three.
 **Ownership is logical state.** A passive open belongs to the stack until the handshake completes and `Accepted` hands
 it to the application; one that fails before then is freed silently. A connection from `connect` is the caller's at
 once. From `prepare` to `commit` (with any count, zero discards) or `release`, the prepared packet is the application's:
-a `close`, `abort`, received RST or time-out in between leaves the span writable, and the commit that follows drops the
+a `shutdown_write`, `abort`, received RST or time-out in between leaves the span writable, and the commit that follows drops the
 packet, returns false, counts `commits_refused` and raises no retry hint, since the events already say why. A commit the
 windows no longer cover raises a retry hint. Prepare again for the available credit. After
 a terminal event, TCP drops the retransmission queue and returns the segments held above a gap to
@@ -1598,9 +1602,9 @@ peer's FIN do not count, as in Linux.
 | `Established`, `CloseWait`                   | any          | A RST, as `abort` sends it, and the slot is freed.                                      |
 | `SynSent`                                    | any          | The slot is freed, with no RST, as `abort` sends none there.                            |
 
-So a program calls `close()` when it has nothing more to send, reads what it wants, and calls `release()` when it wants
+So a program calls `shutdown_write()` when it has nothing more to send, reads what it wants, and calls `release()` when it wants
 nothing more. One that releases with bytes still unread while its close is under way, or on a connection still open
-with no `close()`, resets the connection, which is the truth: something was thrown away (RFC 1122 4.2.2.13, RFC 2525
+with no `shutdown_write()`, resets the connection, which is the truth: something was thrown away (RFC 1122 4.2.2.13, RFC 2525
 2.17; Linux's `__tcp_close`). Whichever row applies, the handle is invalid after `release()`, and no event for the
 connection is raised or delivered again.
 
@@ -1716,7 +1720,7 @@ Linux's `tcp_timewait_state_process` takes it:
 The acknowledgement number is never read and no challenge ACK is sent; every segment but the SYN that step 2 takes
 counts in `dropped_time_wait`. The wait ends by its timer, by step 1's RST or by step 2's SYN: a released connection's
 slot is freed, and an owned connection becomes `Closed` and leaves the flow table with no second event, its slot and
-its unread bytes the owner's until `release()`. In `TimeWait` `close()` and `abort()` do nothing, and `release()` hands
+its unread bytes the owner's until `release()`. In `TimeWait` `shutdown_write()` and `abort()` do nothing, and `release()` hands
 the wait to the stack with no RST, whatever is unread. A wait holds its slot: when `connect` or a passive open finds no
 free slot, it takes the slot of the released wait that has been the stack's longest, whose wait ends, counted in
 `time_wait_taken`. The released waits are listed in the order they were handed to the stack in `TimeWait`, not by the
@@ -1895,8 +1899,8 @@ Where an RFC leaves the choice and Aloe does not do what Linux does:
   the card's steering stays as it is.
 - **`TimeWait` is a state of the connection's own slot**, by the author's decision, which its owner reads through
   `state()`; Linux's socket reads CLOSE at once and a separate timewait sock keeps the four-tuple (`tcp_time_wait`).
-- **`release()` without `close()` resets**, by the author's decision: Linux's `close(2)` on an established socket with
-  nothing unread sends a FIN. Aloe's two calls, `close()` then `release()`, are that, and `release()` alone on an
+- **`release()` without `shutdown_write()` resets**, by the author's decision: Linux's `close(2)` on an established socket with
+  nothing unread sends a FIN. Aloe's two calls, `shutdown_write()` then `release()`, are that, and `release()` alone on an
   established connection aborts it, with `abort()`'s RST, and frees the slot at once.
 - **At a full table the released wait that has been the stack's longest gives way**, by the author's decision; Linux
   instead skips TIME_WAIT altogether for a closing connection once `tcp_max_tw_buckets` are in use (`inet_twsk_alloc`).

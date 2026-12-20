@@ -315,11 +315,11 @@ basenames are unique across modules: `packet.hpp` is the concept,
   which the loan allows, rather than `collect()`ing it, as `test_tcp_template.cpp` does.
 - `TcpConfig::rto_min` must be at least the timer wheel's resolution, or the `Stack` constructor throws: a test
   that sets a small `rto_min` builds a finer wheel too.
-- With timestamps on, the default, a full segment carries 1448 bytes, not 1460: `mss()` subtracts the 12-byte
+- With timestamps on, the default, a full segment carries 1448 bytes, not 1460: `payload_mss()` subtracts the 12-byte
   option, and a 1460-byte payload no longer fits a 1500-byte MTU. The benchmark's payload sweep ends at 1448 for
-  that reason; a test of full-sized segments reads `mss()` rather than the constant.
+  that reason; a test of full-sized segments reads `payload_mss()` rather than the constant.
 - A `frames::TcpPeer` offers no timestamps until `set_timestamps(value)`, so the stack's connection to it runs
-  without them and its `mss()` is the whole 1460; a test that expects timestamped segments sets them on the peer
+  without them and its `payload_mss()` is the whole 1460; a test that expects timestamped segments sets them on the peer
   first.
 - A connection whose peer falls silent after the handshake times out after about fifteen minutes under the
   defaults, 15 data resends backing off from 200 ms to `rto_max`, not phase 1's 63 seconds. A test that waits for
@@ -346,10 +346,10 @@ basenames are unique across modules: `packet.hpp` is the concept,
   packets and the scenario harness's 256. A test or script that reaches the cap pins it,
   `configure_tcp({.receive_segments = 4})` or `--tcp_receive_segments=4`, rather than growing a pool; and since the
   `Stack` constructor refuses a cap above `receive_pool`, a test that shrinks the pool pins `receive_segments` too.
-- `tcp::Stack::byte_budget()` is the largest budget the configuration allows, counted in the stack's own MSS without
+- `tcp::Stack::max_receive_budget()` is the largest budget the configuration allows, counted in the stack's own MSS without
   timestamps: 373760 with the defaults, where a connection with timestamps offers 370688, half of 512 segments of
-  `mss()`. Between two Aloe stacks a full segment carries 1448 bytes; a test of what a connection offers reads
-  `Connection::receive_budget()`, not `byte_budget()`.
+  `payload_mss()`. Between two Aloe stacks a full segment carries 1448 bytes; a test of what a connection offers reads
+  `Connection::receive_budget()`, not `max_receive_budget()`.
 - Each inbound script line is its own tick: the runner drains, flushes and collects after every one, so two inbound
   lines are never one `process` call. The answers to a burst above a gap on a connection that uses SACK, three at
   once and one at the flush, need the burst in one call, and so are a test of the brick, not a script.
@@ -360,7 +360,7 @@ basenames are unique across modules: `packet.hpp` is the concept,
 - The offered edge creeps right: every segment that leaves after RCV.NXT moved rounds the scaled field up again, so the
   edge can stand ahead of the budget by more than a unit, and what is unread can pass the budget before the window
   closes. No test bounds the window or what is held by the budget; a test bounds what is held by what the slots hold,
-  `receive_segments * mss()`, as the tap window case does.
+  `receive_segments * payload_mss()`, as the tap window case does.
 - The SYN-ACK's field is unscaled while every later field is scaled and rounded up, so an edge recorded from a scaled
   field can stand one unit ahead of the handshake's: 65535 restated to a peer at shift 3 is 8192 units, 65536 bytes. A
   handshake segment sent again states the old field and must not record an edge behind the one recorded, which
@@ -404,7 +404,7 @@ basenames are unique across modules: `packet.hpp` is the concept,
   and a frame the impairment delays is not delivered when it is sent, so on a port with `delay` set the held frame goes
   at the next `advance`, with no delay of its own, ahead of the frames it was held behind. A test of a frame held
   behind the next on a path with a delay scripts that frame a longer `Delay`, as `test_tcp_two_stacks.cpp` does.
-- `writable()` is zero while an entry is marked lost and not yet resent: resends go before new data. A test that writes
+- `writable_bytes()` is zero while an entry is marked lost and not yet resent: resends go before new data. A test that writes
   right after a mark sees nothing accepted until the marked entries have left, and when they leave at the flush or at
   a timer, outside an ACK, `Writable` comes at the next `process`.
 - An ACK that moves `acknowledged()` and leaves at the head an entry the peer had reported received is reneging: it arms

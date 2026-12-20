@@ -48,7 +48,7 @@ namespace aloe::tcp::detail {
         /// What an acceptable ACK did, for the Receiver to publish.
         struct Outcome {
             bool advanced = false;  ///< SND.UNA moved forward: `Acked`, and our FIN may be acknowledged.
-            bool writable = false;  ///< `writable()` grew: `Writable`.
+            bool writable = false;  ///< `writable_bytes()` grew: `Writable`.
         };
 
         AckProcessor(Context& context, Transmitter& transmitter) noexcept
@@ -128,7 +128,7 @@ namespace aloe::tcp::detail {
                                      const std::optional<std::uint32_t> echo,
                                      const std::span<const std::byte> sack) noexcept {
             const Sequence ack                = header.acknowledgement;
-            const std::size_t writable_before = transmitter_.writable(block);
+            const std::size_t writable_before = transmitter_.writable_bytes(block);
             const Found found{.state    = block.recovery.state(),
                               .reported = block.queue.reported_bytes(),
                               .highest  = block.queue.highest_reported()};
@@ -200,7 +200,7 @@ namespace aloe::tcp::detail {
             if (!reneged && (detecting || outcome.advanced)) {
                 transmitter_.set_timer(block, detected.wait);
             }
-            outcome.writable = transmitter_.writable(block) > writable_before;
+            outcome.writable = transmitter_.writable_bytes(block) > writable_before;
             return outcome;
         }
 
@@ -208,8 +208,8 @@ namespace aloe::tcp::detail {
          * The end of an acceptable ACK, after its window update: the peer answered, so the probes' count and stamp
          * clear (`ZeroWindowProbe::answered`). A window that opened ends probing; a zero window with nothing in flight
          * starts it: in Established or CloseWait whether or not the application has data, and in any state while a
-         * FIN the window did not cover waits in the queue (`close`). A FIN that never left must wait for the window
-         * again if it closed during a local wait.
+         * FIN the window did not cover waits in the queue (`shutdown_write`). A FIN that never left must wait for the
+         * window again if it closed during a local wait.
          */
         void update_probing(ControlBlock& block) noexcept {
             block.probe.answered();
@@ -344,7 +344,7 @@ namespace aloe::tcp::detail {
         [[nodiscard]] static bool reports_probe(const ControlBlock& block, const Blocks& blocks) noexcept {
             const std::optional<Sequence> end = block.probe_state.end();
             return end && blocks.recognised && blocks.recognised->end == *end &&
-                   static_cast<std::uint32_t>(blocks.recognised->end - blocks.recognised->first) <= block.mss();
+                   static_cast<std::uint32_t>(blocks.recognised->end - blocks.recognised->first) <= block.payload_mss();
         }
 
         /**
@@ -372,7 +372,7 @@ namespace aloe::tcp::detail {
                     ++context_.counters.tail_probes_needless;
                     break;
                 case TailProbe::Verdict::Repaired:
-                    block.recovery.on_repaired(block.send.flight(), block.mss());
+                    block.recovery.on_repaired(block.send.flight(), block.payload_mss());
                     ++context_.counters.tail_probe_recoveries;
                     break;
             }
@@ -599,7 +599,7 @@ namespace aloe::tcp::detail {
             return Acknowledged{
                 .info       = AckInfo{.acked             = acked,
                                       .flight            = flight_before,
-                                      .mss               = block.mss(),
+                                      .mss               = block.payload_mss(),
                                       .rtt               = cumulative.rtt,
                                       .now               = context_.now,
                                       .sent              = cumulative.freed.newest_sent,
@@ -682,7 +682,7 @@ namespace aloe::tcp::detail {
                     // Settled first: what is in flight reads the duplicate count.
                     const std::uint32_t delivery  = settle_delivery(block, found, advance, duplicate);
                     const std::uint32_t in_flight = transmitter_.in_flight_bytes(block);
-                    block.recovery.on_recovery_ack(delivery, in_flight, info && !marked, block.mss());
+                    block.recovery.on_recovery_ack(delivery, in_flight, info && !marked, block.payload_mss());
                     break;
                 }
                 case RecoveryState::Loss: {
@@ -757,10 +757,10 @@ namespace aloe::tcp::detail {
                 return advance + (block.queue.reported_bytes() - found.reported);
             }
             if (found.state != RecoveryState::Recovery) {
-                return duplicate ? block.mss() : advance;
+                return duplicate ? block.payload_mss() : advance;
             }
-            const std::uint32_t estimate = advance > 0 ? block.recovery.remove_duplicates(advance, block.mss())
-                                           : duplicate ? block.mss()
+            const std::uint32_t estimate = advance > 0 ? block.recovery.remove_duplicates(advance, block.payload_mss())
+                                           : duplicate ? block.payload_mss()
                                                        : 0;
             return std::min(estimate, block.recovery.undelivered());
         }

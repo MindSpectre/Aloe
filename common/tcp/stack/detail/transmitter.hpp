@@ -60,8 +60,8 @@ namespace aloe::tcp::detail {
      * writer, the retransmission queue's entries on the shard's send pool, the resend of any entry with the busy rule
      * and the copy fallback and the pass over those marked lost, what is in flight and the window it is held to, the
      * pure ACKs, zero-window probes and resets, the timers' arming and what an expiry marks and resends, the tail loss
-     * probe among them, the delayed ACK's timer, and the application's `writable`, `prepare` and `commit`. It owns the
-     * ACK, retry and deferred lists; the Receiver and the Lifecycle call down into it, and it calls neither.
+     * probe among them, the delayed ACK's timer, and the application's `writable_bytes`, `prepare` and `commit`. It
+     * owns the ACK, retry and deferred lists; the Receiver and the Lifecycle call down into it, and it calls neither.
      */
     template <typename StackT>
     class Transmitter {
@@ -123,7 +123,7 @@ namespace aloe::tcp::detail {
         void flush_deferred() noexcept {
             for (ControlBlock* block = deferred_.front(); block != nullptr;) {
                 ControlBlock* next       = DeferredList::next_of(*block);  // a resend that leaves may unlink block
-                const std::size_t before = writable(*block);
+                const std::size_t before = writable_bytes(*block);
                 // A loan can come back before the local retry tick. Never bypass an ARP wait or an expired deadline.
                 if (block->timer_kind == TimerKind::TxRetry && head(*block).waiting &&
                     context_.now < block->send_wait.tx_deadline && !user_timed_out(*block)) {
@@ -357,7 +357,7 @@ namespace aloe::tcp::detail {
          */
         void begin_recovery(ControlBlock& block, const std::uint32_t delivered) noexcept {
             const std::uint32_t flight = block.send.flight();
-            const std::uint16_t mss    = block.mss();
+            const std::uint16_t mss    = block.payload_mss();
             const std::uint32_t recover_fs =
                 block.sack.in_use() ? flight - block.queue.reported_bytes() + delivered : flight;
             block.recovery.begin_recovery(block.send.nxt, flight, recover_fs, mss, earlier_resends(block));
@@ -409,7 +409,7 @@ namespace aloe::tcp::detail {
                                                        const wire::TcpSackBlock& first,
                                                        const std::optional<wire::TcpSackBlock>& second,
                                                        const Sequence ack) noexcept {
-            return block.queue.duplicate_report(first, second, ack, block.send.max_wnd, block.mss());
+            return block.queue.duplicate_report(first, second, ack, block.send.max_wnd, block.payload_mss());
         }
 
         /// `sack_block` names a resent entry a block reported (`RetransmissionQueue::names_reported_resend`).
@@ -501,9 +501,9 @@ namespace aloe::tcp::detail {
             if (block.sack.in_use()) {
                 return in_flight;
             }
-            const std::uint32_t holes = std::max<std::uint32_t>(block.queue.lost_bytes(), block.mss());
+            const std::uint32_t holes = std::max<std::uint32_t>(block.queue.lost_bytes(), block.payload_mss());
             return in_flight -
-                   std::min(block.recovery.duplicate_bytes(block.mss()), flight > holes ? flight - holes : 0);
+                   std::min(block.recovery.duplicate_bytes(block.payload_mss()), flight > holes ? flight - holes : 0);
         }
 
         /// Only submitted, outstanding sequence space is evidence for a quoted segment. A failed retransmit
@@ -763,17 +763,17 @@ namespace aloe::tcp::detail {
         // The application.
         /// The MSS, within what the two windows allow (`room`), in Established or CloseWait with no prepare open, the
         /// queue below the send cap and no entry that owes a resend; else zero.
-        [[nodiscard]] std::size_t writable(const ControlBlock& block) const noexcept {
+        [[nodiscard]] std::size_t writable_bytes(const ControlBlock& block) const noexcept {
             if (!takes_data(block)) {
                 return 0;
             }
-            return static_cast<std::size_t>(std::min<std::uint64_t>(block.mss(), room(block)));
+            return static_cast<std::size_t>(std::min<std::uint64_t>(block.payload_mss(), room(block)));
         }
 
         /**
-         * A span of `min(count, writable())` bytes inside a fresh packet. The packet belongs to the application until
-         * `commit` (with any count) or `release`: the span stays valid through any state change in between. Nothing,
-         * without allocating, for a count of zero or nothing writable; an allocation failure counts one
+         * A span of `min(count, writable_bytes())` bytes inside a fresh packet. The packet belongs to the application
+         * until `commit` (with any count) or `release`: the span stays valid through any state change in between.
+         * Nothing, without allocating, for a count of zero or nothing writable; an allocation failure counts one
          * `allocation_failures`, marks a retry hint and retains nothing. An offer the congestion window cut short is
          * a send the window held back, whatever is committed of it (`record_held_back`). What is in flight and the
          * congestion window are read once, for both.
@@ -786,8 +786,8 @@ namespace aloe::tcp::detail {
             }
             const std::uint32_t in_flight = in_flight_bytes(block);
             const std::uint32_t window    = block.recovery.window();
-            const std::size_t room        = writable(block, in_flight, window);
-            if (room < std::min<std::size_t>(count, block.mss())) {
+            const std::size_t room        = writable_bytes(block, in_flight, window);
+            if (room < std::min<std::size_t>(count, block.payload_mss())) {
                 record_held_back(block, count, in_flight, window);
             }
             if (room == 0) {
@@ -819,10 +819,10 @@ namespace aloe::tcp::detail {
          * connection that left Established and CloseWait since the prepare drops the packet and refuses the commit
          * with no hint: the events say why. A window that no longer covers `count`, because the peer retracted its
          * right edge or a loss shrank the congestion window since the prepare, refuses the commit with a hint: prepare
-         * again for what `writable()` allows. No queue node free refuses it with a hint too. A segment that left in
-         * recovery counts against the rate reduction (`LossRecovery::on_sent`), and every segment that left is recorded
-         * for the window's use (`WindowUse::on_send`), limited when the congestion window leaves less than a segment
-         * after it.
+         * again for what `writable_bytes()` allows. No queue node free refuses it with a hint too. A segment that left
+         * in recovery counts against the rate reduction (`LossRecovery::on_sent`), and every segment that left is
+         * recorded for the window's use (`WindowUse::on_send`), limited when the congestion window leaves less than a
+         * segment after it.
          *
          * What is in flight and the congestion window are read before the send: the window's check, the entry's record
          * of whether the windows allowed more than it carries, and the record for the window's use read them. The idle
@@ -850,7 +850,7 @@ namespace aloe::tcp::detail {
             const std::uint32_t in_flight = in_flight_bytes(block);
             std::uint32_t window          = block.recovery.window();
             // The preparation is released, so this is the credit the peer offers now.
-            if (count > writable(block, in_flight, window)) {
+            if (count > writable_bytes(block, in_flight, window)) {
                 // RFC 1122: a sender copes with a shrunk window by not sending into it.
                 ++context_.counters.commits_refused;
                 mark_retry(block);
@@ -858,8 +858,8 @@ namespace aloe::tcp::detail {
             }
             packet.trim_back(prepared - count);
             if (block.queue.idle(context_.now, block.rtt.rto())) {
-                block.recovery.on_idle(block.mss());  // RFC 5681's restart after an idle RTO
-                window = block.recovery.window();     // lowered; nothing is in flight
+                block.recovery.on_idle(block.payload_mss());  // RFC 5681's restart after an idle RTO
+                window = block.recovery.window();             // lowered; nothing is in flight
             }
             const auto payload                       = static_cast<std::uint16_t>(count);
             const std::uint32_t previous_tail        = block.queue.tail();
@@ -891,7 +891,7 @@ namespace aloe::tcp::detail {
             // `packets_out` in `max_packets_out`: everything outstanding, the segments reported and lost included.
             const std::uint32_t after = in_flight_after_send(block, in_flight, payload);
             block.window_use.on_send(
-                block.send.una, block.send.nxt, after, congestion_room(window, after) < block.mss());
+                block.send.una, block.send.nxt, after, congestion_room(window, after) < block.payload_mss());
             ++context_.counters.data_segments_sent;
             return true;
         }
@@ -918,13 +918,13 @@ namespace aloe::tcp::detail {
             }
         }
 
-        /// `writable()` rose outside an ACK, above `before`, its value before a resend at the flush or at the timer:
-        /// that resend sent the last entry that owed one, and new data is offered again (`room`). The stream
+        /// `writable_bytes()` rose outside an ACK, above `before`, its value before a resend at the flush or at the
+        /// timer: that resend sent the last entry that owed one, and new data is offered again (`room`). The stream
         /// contract owes a Writable for every rise; an ACK's is raised as it is processed, this one as the hint a
         /// refused commit leaves, at the next process. Nothing when it did not rise, which is always so on a
         /// connection that cannot write.
         void hint_if_writable_rose(ControlBlock& block, const std::size_t before) noexcept {
-            if (writable(block) > before) {
+            if (writable_bytes(block) > before) {
                 mark_retry(block);
             }
         }
@@ -1009,7 +1009,7 @@ namespace aloe::tcp::detail {
             return window > in_flight ? std::uint64_t{window} - in_flight : 0;
         }
 
-        /// Established or CloseWait with no prepare open and the queue below the send cap: what `writable()` asks
+        /// Established or CloseWait with no prepare open and the queue below the send cap: what `writable_bytes()` asks
         /// before the windows.
         [[nodiscard]] bool takes_data(const ControlBlock& block) const noexcept {
             if (block.prepared || (block.state != State::Established && block.state != State::CloseWait)) {
@@ -1018,13 +1018,15 @@ namespace aloe::tcp::detail {
             return block.queue.size() < context_.config.send_segments;  // the ACK that frees an entry raises Writable
         }
 
-        /// `writable()` with what is in flight and the congestion window read by the caller (`room`).
-        [[nodiscard]] std::size_t
-        writable(const ControlBlock& block, const std::uint32_t in_flight, const std::uint32_t window) const noexcept {
+        /// `writable_bytes()` with what is in flight and the congestion window read by the caller (`room`).
+        [[nodiscard]] std::size_t writable_bytes(const ControlBlock& block,
+                                                 const std::uint32_t in_flight,
+                                                 const std::uint32_t window) const noexcept {
             if (!takes_data(block)) {
                 return 0;
             }
-            return static_cast<std::size_t>(std::min<std::uint64_t>(block.mss(), room(block, in_flight, window)));
+            return static_cast<std::size_t>(
+                std::min<std::uint64_t>(block.payload_mss(), room(block, in_flight, window)));
         }
 
         /// What is in flight once a send of `count` new bytes left, from `before`, what was in flight before it, with
@@ -1054,7 +1056,8 @@ namespace aloe::tcp::detail {
             if (block.state != State::Established && block.state != State::CloseWait) {
                 return;
             }
-            if (congestion_room(window, in_flight) < std::min<std::uint64_t>({count, block.mss(), peer_room(block)})) {
+            if (congestion_room(window, in_flight) <
+                std::min<std::uint64_t>({count, block.payload_mss(), peer_room(block)})) {
                 block.window_use.on_send(block.send.una, block.send.nxt, in_flight, /*limited=*/true);
             }
         }
@@ -1146,7 +1149,7 @@ namespace aloe::tcp::detail {
                                                   .acknowledgement  = with_ack ? next : Sequence{},
                                                   .flags            = flags,
                                                   .window           = offer.field},
-                .mss            = handshake ? std::optional{context_.mss}
+                .mss            = handshake ? std::optional{context_.advertised_mss}
                           : std::nullopt,
                 .timestamps     = timestamp_option(block),
                 .sack_permitted = handshake && block.sack.in_use(),
@@ -1478,7 +1481,7 @@ namespace aloe::tcp::detail {
          */
         void probe_left(ControlBlock& block, const wire::TcpSackBlock range) noexcept {
             if (block.probe_state.verdict_open()) {
-                block.recovery.on_repaired(block.send.flight(), block.mss());
+                block.recovery.on_repaired(block.send.flight(), block.payload_mss());
                 ++context_.counters.tail_probe_recoveries;
                 ++context_.counters.tail_probes_early;
             }
@@ -1550,7 +1553,7 @@ namespace aloe::tcp::detail {
             if (context_.now >= block.send_wait.tx_deadline) {
                 return TimerExpiry::TxTimedOut;
             }
-            const std::size_t before = writable(block);
+            const std::size_t before = writable_bytes(block);
             const TimerExpiry result = submit_head(block, arp_poll);
             hint_if_writable_rose(block, before);
             return result;
@@ -1598,14 +1601,14 @@ namespace aloe::tcp::detail {
             } else if (block.retransmit_count >= (handshake ? context_.config.retries : data_retry_cap(block))) {
                 return TimerExpiry::TimedOut;
             }
-            const std::size_t writable_before = writable(block);
+            const std::size_t writable_before = writable_bytes(block);
             mark_timeout(block);
             if (!handshake) {
                 block.recovery.on_timeout(block.send.una,
                                           block.send.nxt,
                                           block.send.flight(),
                                           in_flight_bytes(block),
-                                          block.mss(),
+                                          block.payload_mss(),
                                           first,
                                           earlier_resends(block));
             }
@@ -1642,12 +1645,12 @@ namespace aloe::tcp::detail {
                 return TimerExpiry::UserTimedOut;
             }
             ++context_.counters.reorder_timeouts;
-            const std::size_t writable_before = writable(block);
+            const std::size_t writable_before = writable_bytes(block);
             if (const Rack::Detected detected = detect(block); detected.marked > 0) {
                 if (!block.recovery.in_recovery()) {
                     begin_recovery(block, 0);
                 } else {
-                    block.recovery.on_recovery_timer(in_flight_bytes(block), block.mss());
+                    block.recovery.on_recovery_timer(in_flight_bytes(block), block.payload_mss());
                 }
             }
             resend_lost(block);

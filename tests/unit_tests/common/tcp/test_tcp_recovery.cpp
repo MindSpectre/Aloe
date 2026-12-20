@@ -16,7 +16,7 @@
 // by a segment and so lets new data out (RFC 3042's limited transmit); the third duplicate, which marks the head lost
 // under RFC 6582's guard and begins recovery, with PRR (RFC 9937) for the window; the partial ACK, which marks the new
 // head; the loss state after a timeout, where the marked entries leave as slow start opens the window; and the window
-// in writable(); and the window's growth, only while it limits what is sent. The peer offers no timestamps and no
+// in writable_bytes(); and the window's growth, only while it limits what is sent. The peer offers no timestamps and no
 // SACK, so a segment carries 1460 bytes, NewReno's initial window is ten of them, and the duplicates stand for what the
 // peer holds; a handshake with a zero round trip leaves the RTO at rto_min, 200 ms. The recorder's tests check which
 // hook the stack calls, when, with what.
@@ -209,7 +209,7 @@ TEST_P(TcpRecovery, WritableIsBoundedByTheCongestionWindow) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->try_send(aloe::frames::pattern(20000)), 14600U) << "ten segments of 1460: RFC 6928";
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
 }
 
 TEST_P(TcpRecovery, AnApplicationLimitedFlowKeepsItsInitialWindow) {
@@ -239,7 +239,7 @@ TEST_P(TcpRecovery, AWindowLimitedFlowGrows) {
 
 TEST_P(TcpRecovery, MessagesSentWhileWritableCoversOneGrowTheWindowInCongestionAvoidance) {
     // A recovery from nine segments in flight sets the target, and then the window, to max(13140 / 2, 2920) = 6570:
-    // congestion avoidance. The sender writes a 1460-byte message only while writable() covers one, and never
+    // congestion avoidance. The sender writes a 1460-byte message only while writable_bytes() covers one, and never
     // prepares in between: four go, 5840 in flight, and the 730 left is less than a segment, so the fourth send is
     // limited by the window though what is in flight is below it. The round's ACK adds 5840 to the avoidance count;
     // the second round's makes it 11680, a window of 6570 and 5110 over: one segment more, 8030.
@@ -259,7 +259,7 @@ TEST_P(TcpRecovery, MessagesSentWhileWritableCoversOneGrowTheWindowInCongestionA
     ASSERT_EQ(c->congestion_state().ssthresh, 6570U) << "congestion avoidance";
     const auto round = [&] {
         int messages = 0;
-        while (messages < 8 && c->writable() >= 1460) {
+        while (messages < 8 && c->writable_bytes() >= 1460) {
             EXPECT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
             ++messages;
         }
@@ -342,11 +342,12 @@ TEST_P(TcpRecovery, LimitedTransmitAllowsTwoSegmentsBeyondTheWindowThenTheThirdD
     const auto dup  = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
     EXPECT_TRUE(poll()->events.writable());
-    EXPECT_EQ(c->writable(), 1460U);
+    EXPECT_EQ(c->writable_bytes(), 1460U);
     ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     receive(dup());
     ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
-    EXPECT_EQ(c->writable(), 0U) << "each duplicate took one segment out of what is in flight, and one went back in";
+    EXPECT_EQ(c->writable_bytes(), 0U)
+        << "each duplicate took one segment out of what is in flight, and one went back in";
     EXPECT_EQ(c->in_flight(), 14600U);
     receive(dup());
     EXPECT_TRUE(c->in_recovery());
@@ -366,7 +367,7 @@ TEST_P(TcpRecovery, LimitedTransmitAllowsTwoSegmentsBeyondTheWindowThenTheThirdD
     receive(dup());
     // Four duplicates: 11680 in flight; 2920 delivered allow 1217, less than the head's resend already used.
     EXPECT_EQ(c->congestion_window(), 11680U);
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
 }
 
 TEST_P(TcpRecovery, LimitedTransmitStaysWithinThePeersWindow) {
@@ -378,7 +379,7 @@ TEST_P(TcpRecovery, LimitedTransmitStaysWithinThePeersWindow) {
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
     EXPECT_EQ(c->duplicate_acks(), 1U);
-    EXPECT_EQ(c->writable(), 0U) << "RFC 3042: new data only where the peer's window allows it";
+    EXPECT_EQ(c->writable_bytes(), 0U) << "RFC 3042: new data only where the peer's window allows it";
 }
 
 TEST_P(TcpRecovery, APartialAckResendsTheNewHeadAndTheFullAckEndsRecovery) {
@@ -455,7 +456,7 @@ TEST_P(TcpRecovery, WithSackWhatTheBlocksReportIsWhatIsDelivered) {
     };
     receive(report(2920));
     EXPECT_EQ(c->in_flight(), 13140U);
-    EXPECT_EQ(c->writable(), 1460U) << "a report takes what it covers out of what is in flight: limited transmit";
+    EXPECT_EQ(c->writable_bytes(), 1460U) << "a report takes what it covers out of what is in flight: limited transmit";
     receive(report(4380));
     EXPECT_EQ(c->lost_bytes(), 0U) << "two reported: the head waits 10 + 10 + 2.5 - 20 = 2.5 ms more";
     receive(report(5840));
@@ -486,7 +487,7 @@ TEST_P(TcpRecovery, WithSackDuplicatesThatReportNothingMarkNothing) {
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
     EXPECT_EQ(c->in_flight(), 14600U) << "with SACK only a block takes anything out of what is in flight";
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     receive(dup());
     receive(dup());
     // A connection that uses SACK detects by RACK alone: three duplicates with no block move nothing RACK reads.
@@ -514,7 +515,7 @@ TEST_P(TcpRecovery, ATimeoutInRecoveryKeepsTheTarget) {
     receive(dup());
     // Five duplicates: 4380 delivered allow ceil(4380 * 7300 / 17520) = 1825, of which the head took 1460. The 365
     // left go as new data, so the flight a timeout would halve is no longer the one recovery halved.
-    ASSERT_EQ(c->writable(), 365U);
+    ASSERT_EQ(c->writable_bytes(), 365U);
     ASSERT_EQ(c->try_send(aloe::frames::pattern(365)), 365U);
     ASSERT_EQ(c->unacknowledged(), 17885U);
     std::ignore = collect();  // let the device return the fast retransmit on the next step
@@ -758,7 +759,8 @@ TEST_P(TcpRecovery, AfterATimeoutNothingNewIsOfferedWhileMarkedEntriesWaitForThe
     EXPECT_EQ(c->congestion_window(), 1460U);
     EXPECT_EQ(c->in_flight(), 100U);
     EXPECT_EQ(c->lost_bytes(), 400U);
-    EXPECT_EQ(c->writable(), 0U) << "the rest of the window is the marked entries': a resend goes before anything new";
+    EXPECT_EQ(c->writable_bytes(), 0U)
+        << "the rest of the window is the marked entries': a resend goes before anything new";
     EXPECT_EQ(c->try_send(aloe::frames::pattern(100)), 0U);
     // The head's ACK grows nothing: no send before the timeout was limited by the window, and the most in flight was
     // 500, so slow start would grow only a window below 1000. Linux, counting packets, grows here: five against one.
@@ -767,7 +769,7 @@ TEST_P(TcpRecovery, AfterATimeoutNothingNewIsOfferedWhileMarkedEntriesWaitForThe
     EXPECT_EQ(c->congestion_window(), 1460U);
     EXPECT_EQ(collect().size(), 4U);
     EXPECT_EQ(c->lost_bytes(), 0U);
-    EXPECT_EQ(c->writable(), 1060U) << "nothing owes a resend any more: 1460 less the 400 in flight";
+    EXPECT_EQ(c->writable_bytes(), 1060U) << "nothing owes a resend any more: 1460 less the 400 in flight";
 }
 
 TEST_P(TcpRecovery, TheAckThatEndsTheLossStateGrowsTheWindowToo) {
@@ -783,7 +785,7 @@ TEST_P(TcpRecovery, TheAckThatEndsTheLossStateGrowsTheWindowToo) {
     receive(peer_.ack(sent[0]));  // covers everything sent before the timeout
     EXPECT_EQ(c->recovery_state(), RecoveryState::Open);
     EXPECT_EQ(c->congestion_window(), 2920U) << "an ACK of new data in the loss state: slow start, as Linux grows too";
-    EXPECT_EQ(c->writable(), 1460U);
+    EXPECT_EQ(c->writable_bytes(), 1460U);
 }
 
 TEST_P(TcpRecoveryRefusing, AResendTheDeviceRefusedIsTriedAgainByTheNextPassAndCountedOnce) {
@@ -825,10 +827,10 @@ TEST_P(TcpUnbounded, NoPolicyTargetMeansNoRateReduction) {
     EXPECT_EQ(resent[0].tcp->sequence, sent[0].tcp->sequence);
     EXPECT_EQ(tcp_->counters().fast_retransmits, 1U);
     EXPECT_EQ(c->congestion_window(), unbounded) << "the policy's window stands through recovery";
-    EXPECT_EQ(c->writable(), 1460U) << "the peer's window alone: 65535 less the 4380 outstanding";
+    EXPECT_EQ(c->writable_bytes(), 1460U) << "the peer's window alone: 65535 less the 4380 outstanding";
     peer_.set_window(4380);
     receive(peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()));
-    EXPECT_EQ(c->writable(), 0U) << "and nothing once the peer's window is full";
+    EXPECT_EQ(c->writable_bytes(), 0U) << "and nothing once the peer's window is full";
     receive(peer_.ack(sent[2]));
     EXPECT_EQ(c->recovery_state(), RecoveryState::Open);
     EXPECT_EQ(c->congestion_window(), unbounded);

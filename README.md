@@ -42,7 +42,7 @@ is cut. The stack makes no deployment or latency claim yet.
   benchmark's 64-byte tick kept its p50 and, in a second rerun, its p99: the
   50 ns at p99 the first rerun's headline runs gave did not recur.
 - **Step 6, its second part built:** the life cycle (TIME_WAIT for the side
-  that closes first, a `release()` after `close()` that leaves the close to
+  that closes first, a `release()` after `shutdown_write()` that leaves the close to
   the stack, the FIN-WAIT-2 timer of a released connection, the reset for a
   close that throws data away, and keepalive, off by default). Its benchmark
   rerun waits for hugepages, and its run of the tap suite for a machine with
@@ -133,7 +133,7 @@ for (;;) {
             echo(c);  // prepare, copy from c.unread(), commit, consume
         }
         if (c.peer_closed() && c.unread().empty()) {
-            c.close();
+            c.shutdown_write();
         }
         if (event->events.terminal()) {
             c.release();

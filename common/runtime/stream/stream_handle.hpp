@@ -27,12 +27,12 @@ namespace aloe::runtime {
      * The release is the brick's: a stream closed before it is dropped, with nothing unread while its close is
      * under way, is left to the stack, with no RST, and its slot is freed when the connection ends. A task that
      * awaited `close()` leaves its connection in TimeWait until the wait ends, whatever is unread, or Closed when the
-     * peer closed first or the close failed; one that called the brick's `close()` and returned leaves a close under
+     * peer closed first or the close failed; one that called `shutdown_write()` and returned leaves a close under
      * way, which the stack finishes, provided nothing is unread. A task that returns with the connection still open,
      * or with bytes unread during the close, resets it and frees the slot at once; one whose connection already
      * ended frees the slot with nothing sent.
      *
-     * Use `connection().try_send(bytes)` for an immediate write and `connection().close()` for a synchronous
+     * Use `connection().try_send(bytes)` for an immediate write and `shutdown_write()` for a synchronous
      * half-close. The handle's `send` and `close` return senders. A moved-from or released handle is inert.
      */
     template <typename Stack>
@@ -93,8 +93,8 @@ namespace aloe::runtime {
         [[nodiscard]] bool peer_closed() const noexcept {
             return connection().peer_closed();
         }
-        [[nodiscard]] std::size_t writable() const noexcept {
-            return connection().writable();
+        [[nodiscard]] std::size_t writable_bytes() const noexcept {
+            return connection().writable_bytes();
         }
         [[nodiscard]] std::optional<std::span<std::byte>> prepare(const std::size_t count) noexcept {
             return connection().prepare(count);
@@ -123,8 +123,12 @@ namespace aloe::runtime {
         [[nodiscard]] tcp::Endpoint remote() const noexcept {
             return connection().remote();
         }
-        [[nodiscard]] std::uint16_t mss() const noexcept {
-            return connection().mss();
+        [[nodiscard]] std::uint16_t payload_mss() const noexcept {
+            return connection().payload_mss();
+        }
+        /// Stop accepting writes and queue a FIN. The stream stays readable.
+        void shutdown_write() noexcept {
+            connection().shutdown_write();
         }
 
         /// `unread().size_bytes() >= count`, the bytes; `PeerClosed` with fewer; `Reset`, `TimedOut`,
@@ -132,7 +136,7 @@ namespace aloe::runtime {
         [[nodiscard]] detail::StreamSender<Stack, detail::ReadablePolicy> readable(const std::size_t count) noexcept {
             return {owner_, index_, count, {}};
         }
-        /// `writable() >= count`, at most the MSS, the credit; `Closed` once closed.
+        /// Wait for at least `count` bytes of credit. The threshold must fit in `payload_mss()`.
         [[nodiscard]] detail::StreamSender<Stack, detail::WritablePolicy> writable(const std::size_t count) noexcept {
             return {owner_, index_, count, {}};
         }
@@ -149,7 +153,7 @@ namespace aloe::runtime {
         send(const std::span<const std::byte> bytes) noexcept {
             return {owner_, index_, 1, {.bytes = bytes}};
         }
-        /// The brick's close, then `closed()`.
+        /// On start, call `shutdown_write()` and wait for `closed()`.
         [[nodiscard]] detail::StreamSender<Stack, detail::ClosedPolicy> close() noexcept {
             return {owner_, index_, 0, {.close_first = true}};
         }

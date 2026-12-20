@@ -448,7 +448,7 @@ TEST_P(TcpTailProbeBrick, AFinThatIsTheTailIsProbed) {
     advance(10ms);
     receive(peer_.ack(one[0]));
     ASSERT_EQ(c->queued_segments(), 0U);
-    c->close();  // at 20 ms: the FIN alone in flight
+    c->shutdown_write();  // at 20 ms: the FIN alone in flight
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     ASSERT_TRUE(fin[0].tcp->flags.has(aloe::wire::TcpFlag::Fin));
@@ -470,7 +470,7 @@ TEST_P(TcpTailProbeBrick, AFinWaitingForTheWindowIsNotTheProbe) {
     receive(peer_.ack());  // the peer's window: 100 bytes, which the data fills
     Frames one;
     ASSERT_TRUE(send(*c, 1, one));
-    c->close();
+    c->shutdown_write();
     EXPECT_TRUE(collect().empty()) << "the FIN waits for the window";
     ASSERT_EQ(c->queued_segments(), 2U);
     advance(59ms);

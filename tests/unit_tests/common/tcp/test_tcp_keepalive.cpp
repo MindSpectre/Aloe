@@ -428,7 +428,7 @@ TEST_P(TcpKeepaliveBrick, ItProbesInCloseWaitAndAnOwnedFinWait2) {
     receive(peer_.fin());
     ASSERT_EQ(waiting->state(), State::CloseWait);
     ASSERT_EQ(collect().size(), 1U) << "the FIN's ACK";
-    closing->close();
+    closing->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(other.ack(fin[0]));
@@ -467,13 +467,13 @@ TEST_P(TcpKeepaliveBrick, ItDoesNotProbeAReleasedConnectionOrAWait) {
     auto* waiting = open_passive(other);
     ASSERT_NE(waiting, nullptr);
     const std::uint32_t index = released->index();
-    released->close();
+    released->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
     ASSERT_EQ(released->state(), State::FinWait2);
     released->release();
-    waiting->close();
+    waiting->shutdown_write();
     const auto other_fin = collect();
     ASSERT_EQ(other_fin.size(), 1U);
     receive(other.ack(other_fin[0]));
@@ -493,7 +493,7 @@ TEST_P(TcpKeepaliveBrick, AReleaseBeforeTheAckOfTheFinStopsKeepalive) {
     auto* c = open();
     ASSERT_NE(c, nullptr);
     const std::uint32_t index = c->index();
-    c->close();
+    c->shutdown_write();
     ASSERT_EQ(collect().size(), 1U) << "the FIN";
     c->release();
     ASSERT_EQ(tcp_->connection(index).state(), State::FinWait1);

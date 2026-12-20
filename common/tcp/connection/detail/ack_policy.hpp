@@ -32,7 +32,7 @@ namespace aloe::tcp::detail {
 
         /// In-order data of `accepted` bytes moved RCV.NXT to `next`. At once while a refused end is ahead, while
         /// anything is held above, and for the second full-sized segment; with `delay`, at once when two full segments'
-        /// worth of bytes is unacknowledged and `Delayed` otherwise. `full_size` is the connection's `mss()`.
+        /// worth of bytes is unacknowledged and `Delayed` otherwise. `full_size` is the connection's `payload_mss()`.
         [[nodiscard]] Ack on_data(const std::size_t accepted,
                                   const std::size_t full_size,
                                   const wire::TcpSequence next,

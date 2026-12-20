@@ -48,7 +48,7 @@ namespace {
         void close_window() {
             peer_.set_window(0);
             receive(peer_.ack());
-            ASSERT_EQ(c_->writable(), 0U);
+            ASSERT_EQ(c_->writable_bytes(), 0U);
             ASSERT_FALSE(c_->probing()) << "data in flight: the RTO's, not the probes'";
         }
 
@@ -255,7 +255,7 @@ TEST_P(TcpRto, DataRetriesEndInTimedOut) {
 TEST_P(TcpRto, TheFinIsResentOnTheRtoAndItsAckCancelsTheTimer) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     advance(200ms);
@@ -337,7 +337,7 @@ TEST_P(TcpRto, TheFirstExpiryTellsTheCongestionControl) {
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     std::ignore = collect();
-    EXPECT_GT(c->congestion_window(), c->mss()) << "the initial window";
+    EXPECT_GT(c->congestion_window(), c->payload_mss()) << "the initial window";
     advance(200ms);
     EXPECT_EQ(c->recovery_state(), aloe::tcp::RecoveryState::Loss);
     EXPECT_EQ(c->congestion_window(), 1460U) << "NewReno's on_timeout: nothing in flight after the marking, plus one "
@@ -520,7 +520,7 @@ TEST_P(TcpRtoRefusing, TxStallFreesAReleasedFinWithoutUsingItsRetryCap) {
     configure_tcp({.released_retries = 1, .tx_timeout = 5ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     ASSERT_EQ(collect().size(), 1U);
     c->release();
     refuse();

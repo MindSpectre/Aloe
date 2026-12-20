@@ -630,7 +630,7 @@ namespace aloe::scenario {
         if (binding.kind == Binding::Kind::Connection && binding.connection != nullptr) {
             typename HarnessT::Connection& connection = *binding.connection;
             if (connection.unread().empty()) {
-                connection.close();  // a FIN after what was committed; with nothing unread, release() resets nothing
+                connection.shutdown_write();  // release() leaves the FIN exchange to the stack
             }
             connection.release();  // the slot stays the stack's until the connection ends, which no event announces
             closed_.push_back(Live{.descriptor = number, .connection = &connection});
@@ -656,7 +656,7 @@ namespace aloe::scenario {
         if (auto zero = expect_zero(event, call); !zero) {
             return zero;
         }
-        (*found)->connection->close();  // a FIN after what was committed; the connection stays readable
+        (*found)->connection->shutdown_write();  // a FIN after what was committed; the connection stays readable
         return {};
     }
 

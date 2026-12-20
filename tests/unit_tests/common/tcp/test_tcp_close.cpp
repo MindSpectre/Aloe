@@ -49,9 +49,9 @@ TEST_P(TcpClose, LocalFirst) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     const TcpSequence committed = c->committed();
-    c->close();
+    c->shutdown_write();
     EXPECT_EQ(c->state(), State::FinWait1);
-    EXPECT_EQ(c->writable(), 0U) << "no more sends";
+    EXPECT_EQ(c->writable_bytes(), 0U) << "no more sends";
     EXPECT_EQ(wheel_.pending(), 1U);
     auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
@@ -101,8 +101,8 @@ TEST_P(TcpClose, KeepsAnOpenPreparationForTheApplication) {
     const auto discard = d->prepare(10);
     ASSERT_TRUE(span.has_value());
     ASSERT_TRUE(discard.has_value());
-    c->close();
-    d->close();
+    c->shutdown_write();
+    d->shutdown_write();
     EXPECT_EQ(c->state(), State::FinWait1);
     EXPECT_EQ(d->state(), State::FinWait1);
     EXPECT_EQ(collect_queued().size(), 2U) << "both FINs left with the preparations still open";
@@ -128,7 +128,7 @@ TEST_P(TcpClose, PeerFirstWithUnreadData) {
     ASSERT_TRUE(event.has_value());
     EXPECT_EQ(event->events, (Events{aloe::stream::Event::Readable, aloe::stream::Event::PeerClosed}));
     c->consume(3);
-    c->close();
+    c->shutdown_write();
     EXPECT_EQ(c->state(), State::LastAck);
     auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
@@ -145,7 +145,7 @@ TEST_P(TcpClose, PeerFirstWithUnreadData) {
 TEST_P(TcpClose, Simultaneous) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect_queued();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.fin());  // the peer's FIN crossed ours: it acknowledges nothing new
@@ -313,7 +313,7 @@ TEST_P(TcpClose, AnInOrderFinWithDataDoesNotJoinWhatIsHeldAbove) {
 TEST_P(TcpClose, AJoinThatReachesTheFinInFinWait2SendsOneAckAndCloses) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect_queued();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -408,7 +408,7 @@ TEST_P(TcpClose, FinRetransmitKeepsItsSequenceThenTimesOut) {
     configure_tcp({.data_retries = 2});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto first = collect_queued();
     ASSERT_EQ(first.size(), 1U);
     // A handshake with a zero round trip leaves the RTO at rto_min, 200 ms, doubling from there: the FIN again at 200
@@ -442,7 +442,7 @@ TEST_P(TcpClose, CloseInOtherStatesDoesNothing) {
         tcp_->connect({.address = aloe::testing::harness_ip, .port = aloe::testing::tcp_peer_port}, now_);
     ASSERT_TRUE(connected.has_value());
     std::ignore = collect();
-    (*connected)->close();
+    (*connected)->shutdown_write();
     EXPECT_EQ((*connected)->state(), State::SynSent);
     EXPECT_TRUE(collect().empty());
     (*connected)->release();
@@ -542,7 +542,7 @@ TEST_P(TcpClose, AClosedConnectionLeavesTheFlowTable) {
                 break;
             case Ending::LastAck: {
                 receive(peer.fin());
-                c->close();
+                c->shutdown_write();
                 ASSERT_EQ(c->state(), State::LastAck);
                 const auto fin = collect_queued();
                 ASSERT_EQ(fin.size(), 1U);
@@ -662,7 +662,7 @@ TEST_P(TcpClose, ReleaseTwiceIsRejected) {
 TEST_P(TcpCloseRefusing, FinalAckSurvivesRefusalAndClosedWaitsForIt) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect_queued();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -690,7 +690,7 @@ TEST_P(TcpCloseRefusing, FinalAckSurvivesRefusalAndClosedWaitsForIt) {
 TEST_P(TcpCloseRefusing, DuplicateFinAfterRefusedAckFinishesTheClose) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect_queued();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -718,7 +718,7 @@ TEST_P(TcpCloseRefusing, DuplicateFinAfterRefusedAckFinishesTheClose) {
 TEST_P(TcpCloseRefusing, DataAfterThePeersFinIsDroppedWhileTheTerminalAckWaits) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect_queued();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -737,7 +737,7 @@ TEST_P(TcpCloseRefusing, DataAfterThePeersFinIsDroppedWhileTheTerminalAckWaits) 
 TEST_P(TcpCloseRefusing, ASecondFinCannotAdvanceTheClosedStreamWhileTheFinalAckWaits) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
