@@ -61,8 +61,8 @@ namespace aloe::runtime::detail {
         template <typename Op>
         [[nodiscard]] static std::optional<WaitOutcome> begin(Op& op) noexcept {
             const auto& c = op.owner->tcp().connection(op.index);
-            if (c.unread().size() >= op.threshold) {
-                return WaitOutcome{.value = c.unread().size()};
+            if (const auto available = c.unread().size_bytes(); available >= op.threshold) {
+                return WaitOutcome{.value = available};
             }
             if (const auto error = op.owner->terminal(op.index)) {
                 return WaitOutcome{.error = *error == stream::Error::Closed ? stream::Error::PeerClosed : *error};

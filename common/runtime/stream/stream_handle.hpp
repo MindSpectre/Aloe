@@ -127,7 +127,7 @@ namespace aloe::runtime {
             return connection().mss();
         }
 
-        /// `unread().size() >= count`, the bytes; `PeerClosed` with fewer; `Reset`, `TimedOut`, `Unresolved`,
+        /// `unread().size_bytes() >= count`, the bytes; `PeerClosed` with fewer; `Reset`, `TimedOut`, `Unresolved`,
         /// `Unreachable`.
         [[nodiscard]] detail::StreamSender<Stack, detail::ReadablePolicy> readable(const std::size_t count) noexcept {
             return {owner_, index_, count, {}};

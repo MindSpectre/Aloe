@@ -185,7 +185,7 @@ TEST_P(TcpIcmp, FragmentationNeededReportsTheMtuAndPreservesUnreadData) {
     EXPECT_EQ(tcp_->mss(), 1460U);
     EXPECT_EQ(c->icmp_error()->code, 4U);
     EXPECT_EQ(tcp_->counters().icmp_fragmentation_needed, 1U);
-    EXPECT_EQ(c->unread().size(), 20U);
+    EXPECT_EQ(c->unread().size_bytes(), 20U);
     EXPECT_EQ(c->queued_segments(), 0U);
     const auto rst = collect();
     ASSERT_EQ(rst.size(), 1U);

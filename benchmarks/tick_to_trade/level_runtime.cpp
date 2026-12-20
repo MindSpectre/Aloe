@@ -46,7 +46,7 @@ namespace aloe::benchmarks {
                 const auto view            = stream->unread();
                 const std::uint64_t round  = read_round(view.front());
                 state->sink               ^= fold(view);
-                stream->consume(view.size());
+                stream->consume(view.size_bytes());
                 const auto out = stream->prepare(order_size);
                 if (!out) {
                     state->fail(std::format("level 1, round {}: prepare refused", round));

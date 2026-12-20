@@ -138,12 +138,12 @@ namespace aloe::benchmarks {
             /// The tick-to-trade application: the whole tick must be unread; returns the round it answered.
             [[nodiscard]] std::optional<std::uint64_t> answer_tick(typename Tcp::ConnectionType& c) {
                 const auto view = c.unread();
-                if (view.size() < state_.config.payload) {
+                if (view.size_bytes() < state_.config.payload) {
                     return std::nullopt;  // a partial tick: not in this benchmark, but never a wrong answer
                 }
                 const std::uint64_t round  = read_round(view.front());
                 state_.sink               ^= fold(view);
-                c.consume(view.size());
+                c.consume(view.size_bytes());
                 const auto out = c.prepare(order_size);
                 if (!out) {
                     state_.fail(std::format("level 0, round {}: prepare refused, writable {}", round, c.writable()));

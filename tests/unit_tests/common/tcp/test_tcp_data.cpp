@@ -162,7 +162,7 @@ TEST_P(TcpReceive, ThreeSegmentsGiveThreeChunksAndConsumeCrossesBoundaries) {
     receive(peer_.data(text("defgh")));
     receive(peer_.data(text("ij")));
     EXPECT_EQ(tcp_->pending_events(), 1U) << "three Readable raises, one entry";
-    EXPECT_EQ(c->unread().size(), 10U);
+    EXPECT_EQ(c->unread().size_bytes(), 10U);
     EXPECT_EQ(chunk_sizes(*c), (std::vector<std::size_t>{3, 5, 2}));
     EXPECT_EQ(unread_of(*c), text("abcdefghij"));
     EXPECT_EQ(tcp_->nodes_available(), nodes - 2);
@@ -170,7 +170,7 @@ TEST_P(TcpReceive, ThreeSegmentsGiveThreeChunksAndConsumeCrossesBoundaries) {
     EXPECT_TRUE(collect_queued().empty()) << "ordinary in-order data waits for flush";
 
     c->consume(4);
-    EXPECT_EQ(c->unread().size(), 6U);
+    EXPECT_EQ(c->unread().size_bytes(), 6U);
     EXPECT_EQ(chunk_sizes(*c), (std::vector<std::size_t>{4, 2}));
     EXPECT_EQ(unread_of(*c), text("efghij"));
     EXPECT_EQ(tcp_->nodes_available(), nodes - 1) << "the two remaining packets need one shared node";
@@ -200,7 +200,7 @@ TEST_P(TcpReceive, FinalHandshakeAckCarriesData) {
     EXPECT_TRUE(event->events.readable());
     auto& c = *event->connection;
     EXPECT_EQ(c.state(), aloe::tcp::State::Established);
-    EXPECT_EQ(c.unread().size(), 3U);
+    EXPECT_EQ(c.unread().size_bytes(), 3U);
     EXPECT_EQ(unread_of(c), text("abc"));
     EXPECT_EQ(tcp_->counters().connections_accepted, 1U);
     EXPECT_EQ(tcp_->counters().dropped_out_of_window, 0U) << "the window was offered with the SYN-ACK";
@@ -213,7 +213,7 @@ TEST_P(TcpReceive, OverlapIsTrimmedByOffsetAndDuplicatesAckedAtOnce) {
     // A retransmission starting three bytes back, carrying three new bytes.
     receive(peer_.segment(
         {TcpFlag::Psh, TcpFlag::Ack}, text("defghi"), TcpSequence{aloe::testing::tcp_peer_isn + 4}, peer_.rcv_nxt()));
-    EXPECT_EQ(c->unread().size(), 9U);
+    EXPECT_EQ(c->unread().size_bytes(), 9U);
     EXPECT_EQ(unread_of(*c), text("abcdefghi"));
     EXPECT_EQ(chunk_sizes(*c), (std::vector<std::size_t>{6, 3})) << "the second chunk starts after the trimmed prefix";
     EXPECT_EQ(tcp_->counters().dropped_duplicate, 0U);
@@ -225,7 +225,7 @@ TEST_P(TcpReceive, OverlapIsTrimmedByOffsetAndDuplicatesAckedAtOnce) {
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->acknowledgement, TcpSequence{aloe::testing::tcp_peer_isn + 10});
-    EXPECT_EQ(c->unread().size(), 9U);
+    EXPECT_EQ(c->unread().size_bytes(), 9U);
 }
 
 TEST_P(TcpReceive, ChecksumVerdicts) {
@@ -240,7 +240,7 @@ TEST_P(TcpReceive, ChecksumVerdicts) {
     EXPECT_TRUE(collect().empty()) << "nothing is acknowledged";
     peer_.spec().checksums = aloe::frames::Checksums::Correct;
     receive(peer_.data(text("good")));
-    EXPECT_EQ(c->unread().size(), 4U);
+    EXPECT_EQ(c->unread().size_bytes(), 4U);
     EXPECT_EQ(tcp_->counters().dropped_bad_checksum, 1U);
 }
 
@@ -250,11 +250,11 @@ TEST_P(TcpMaximumMtu, PartialReadsCrossTheLastSixteenBitOffset) {
     const auto payload = aloe::frames::pattern(tcp_->mss());
     ASSERT_EQ(payload.size(), 65495U);
     receive(peer_.data(payload));
-    ASSERT_EQ(c->unread().size(), payload.size());
+    ASSERT_EQ(c->unread().size_bytes(), payload.size());
     c->consume(payload.size() - 14);  // the next byte is at frame offset 65535
     ASSERT_TRUE(std::ranges::equal(c->unread().front(), std::span{payload}.last(14)));
     c->consume(1);
-    ASSERT_EQ(c->unread().size(), 13U);
+    ASSERT_EQ(c->unread().size_bytes(), 13U);
     EXPECT_TRUE(std::ranges::equal(c->unread().front(), std::span{payload}.last(13)));
 }
 
@@ -296,7 +296,7 @@ TEST_P(TcpReceive, Ipv4OptionsShiftThePayload) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     receive(aloe::frames::with_ipv4_options(peer_.data(text("options")), 2));
-    EXPECT_EQ(c->unread().size(), 7U);
+    EXPECT_EQ(c->unread().size_bytes(), 7U);
     EXPECT_EQ(unread_of(*c), text("options"));
 }
 
@@ -348,7 +348,7 @@ TEST_P(TcpReceive, SlotCapDropsWithoutAdvancingAndRecovers) {
     receive(peer_.data(text("b")));
     receive(peer_.data(text("c")));
     EXPECT_EQ(tcp_->counters().dropped_no_slot, 1U);
-    EXPECT_EQ(c->unread().size(), 2U);
+    EXPECT_EQ(c->unread().size_bytes(), 2U);
     auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U) << "a refused segment is acknowledged at once";
     EXPECT_EQ(frames[0].tcp->acknowledgement, TcpSequence{aloe::testing::tcp_peer_isn + 3}) << "the last accepted byte";
@@ -364,7 +364,7 @@ TEST_P(TcpReceive, SlotCapDropsWithoutAdvancingAndRecovers) {
     EXPECT_EQ(frames[0].tcp->window, aloe::testing::tcp_fabric_mss - 1U);
     peer_.rewind(2);
     receive(peer_.data(text("c")));
-    EXPECT_EQ(c->unread().size(), 2U);
+    EXPECT_EQ(c->unread().size_bytes(), 2U);
     EXPECT_EQ(unread_of(*c), text("bc"));
     receive(peer_.data(text("d")));
     EXPECT_EQ(tcp_->counters().dropped_no_slot, 2U) << "two slots, both held";
@@ -392,7 +392,7 @@ TEST_P(TcpReceive, ADrainedFlowKeepsReceivingWithTheSharedPoolFull) {
         const auto frames = collect();
         ASSERT_EQ(frames.size(), 1U);
         EXPECT_EQ(frames[0].tcp->acknowledgement, other.snd_nxt());
-        second->consume(second->unread().size());
+        second->consume(second->unread().size_bytes());
         EXPECT_EQ(tcp_->nodes_available(), 0U);
     }
     EXPECT_EQ(unread_of(*first), text("ab"));
@@ -564,7 +564,7 @@ TEST_P(TcpReceive, ASegmentAboveAGapIsHeldAndDeliveredWhenTheGapFills) {
     ASSERT_TRUE(event.has_value());
     EXPECT_EQ(event->events, aloe::stream::Events{aloe::stream::Event::Readable}) << "one Readable for the run";
     EXPECT_FALSE(poll().has_value());
-    EXPECT_EQ(c->unread().size(), 2000U);
+    EXPECT_EQ(c->unread().size_bytes(), 2000U);
     EXPECT_EQ(unread_of(*c), joined({aloe::frames::pattern(1000, 1), aloe::frames::pattern(1000, 2)}));
     EXPECT_EQ(c->out_of_order_segments(), 0U);
     EXPECT_EQ(c->out_of_order_bytes(), 0U);
@@ -581,7 +581,7 @@ TEST_P(TcpReceive, ARunIsDeliveredInOrderWhateverOrderItArrivedIn) {
     EXPECT_EQ(tcp_->counters().out_of_order_held, 4U);
     EXPECT_TRUE(c->unread().empty());
     receive(peer_.segment(data_flags, aloe::frames::pattern(500, 0), base, peer_.rcv_nxt()));
-    EXPECT_EQ(c->unread().size(), 2500U);
+    EXPECT_EQ(c->unread().size_bytes(), 2500U);
     EXPECT_EQ(unread_of(*c),
               joined({aloe::frames::pattern(500, 0),
                       aloe::frames::pattern(500, 1),
@@ -603,7 +603,7 @@ TEST_P(TcpReceive, AnOverlapAboveAGapIsTrimmedAndReadsByteExact) {
     EXPECT_EQ(c->out_of_order_bytes(), 1500U) << "the newcomer lost its front to the held bytes";
     const auto gap = aloe::frames::pattern(1000, 1);
     receive(peer_.segment(data_flags, gap, base, peer_.rcv_nxt()));
-    EXPECT_EQ(c->unread().size(), 2500U);
+    EXPECT_EQ(c->unread().size_bytes(), 2500U);
     EXPECT_EQ(unread_of(*c), joined({gap, first, std::span<const std::byte>{second}.subspan(500)}))
         << "[1500, 2000) is the first segment's";
     EXPECT_EQ(tcp_->counters().dropped_duplicate, 0U);
@@ -638,7 +638,7 @@ TEST_P(TcpReceive, AtTheCapTheLowerSequenceWins) {
     EXPECT_EQ(tcp_->counters().out_of_order_released, 1U) << "the one at 2000 gave way";
     EXPECT_EQ(c->out_of_order_segments(), 4U);
     receive(peer_.segment(data_flags, aloe::frames::pattern(100), base, peer_.rcv_nxt()));
-    EXPECT_EQ(c->unread().size(), 100U) << "the in-order segment was held";
+    EXPECT_EQ(c->unread().size_bytes(), 100U) << "the in-order segment was held";
     EXPECT_EQ(tcp_->counters().out_of_order_released, 2U) << "the one at 1500 gave way";
     EXPECT_EQ(c->out_of_order_segments(), 3U);
     EXPECT_EQ(c->out_of_order_bytes(), 300U) << "200, 500 and 1000 remain";
@@ -673,7 +673,7 @@ TEST_P(TcpReceive, AtTheCapASegmentThatWouldBeTheHighestIsDropped) {
         const auto acknowledged = static_cast<std::uint32_t>(frames[0].tcp->acknowledgement - base);
         EXPECT_GE(acknowledged, next + length);
         next = acknowledged;
-        c->consume(c->unread().size());
+        c->consume(c->unread().size_bytes());
     }
     EXPECT_EQ(next, 2600U);
     receive(peer_.segment(data_flags, aloe::frames::pattern(100), base + next, peer_.rcv_nxt()));
@@ -725,13 +725,13 @@ TEST_P(TcpReceive, AnEmptyPoolTakesTheConnectionsOwnHighestNodeWithDataUnread) {
     EXPECT_EQ(second->out_of_order_segments(), 1U);
     EXPECT_EQ(tcp_->nodes_available(), 0U);
     receive(other.data(aloe::frames::pattern(10)));
-    EXPECT_EQ(second->unread().size(), 20U) << "the in-order segment took the node";
+    EXPECT_EQ(second->unread().size_bytes(), 20U) << "the in-order segment took the node";
     EXPECT_EQ(second->out_of_order_segments(), 0U);
     EXPECT_EQ(tcp_->counters().out_of_order_released, 1U);
     EXPECT_EQ(tcp_->counters().dropped_no_node, 0U);
     receive(peer_.data(aloe::frames::pattern(10)));
     EXPECT_EQ(tcp_->counters().dropped_no_node, 1U) << "nothing of its own to give way";
-    EXPECT_EQ(first->unread().size(), 20U);
+    EXPECT_EQ(first->unread().size_bytes(), 20U);
 }
 
 TEST_P(TcpReceive, TheAckFieldOfASegmentAboveAGapTakesEffect) {
@@ -939,7 +939,7 @@ TEST_P(TcpSend, StaleAckDoesNotRewriteTheWindow) {
     peer_.spec().window      = 0;
     receive(peer_.segment({TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(1), peer_.snd_nxt(), old_una));
     peer_.spec().window = 65535;
-    EXPECT_EQ(c->unread().size(), 11U) << "the data itself is in sequence: accepted";
+    EXPECT_EQ(c->unread().size_bytes(), 11U) << "the data itself is in sequence: accepted";
     EXPECT_EQ(c->writable(), credit) << "the stale acknowledgement's window is ignored";
 }
 

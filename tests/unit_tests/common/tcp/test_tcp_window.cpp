@@ -80,13 +80,13 @@ namespace {
             ASSERT_EQ(c->receive_window(), 0U);
             ASSERT_NO_FATAL_FAILURE(send_unacknowledged(*c, peer, 1000));
             ASSERT_FALSE(c->events().acked());
-            const std::size_t unread = c->unread().size();
+            const std::size_t unread = c->unread().size_bytes();
             const TcpCounters before = tcp_->counters();
             receive(data_at(peer, 100, peer.snd_nxt(), peer.rcv_nxt()));
             EXPECT_TRUE(c->events().acked());
             EXPECT_EQ(c->unacknowledged(), 0U) << "the ACK freed what it acknowledged";
             EXPECT_EQ(tcp_->counters().dropped_out_of_window, before.dropped_out_of_window + 1);
-            EXPECT_EQ(c->unread().size(), unread) << "nothing of the 100 taken";
+            EXPECT_EQ(c->unread().size_bytes(), unread) << "nothing of the 100 taken";
             const auto frames = collect_queued();
             ASSERT_EQ(frames.size(), 1U) << "one ACK at once";
             EXPECT_EQ(frames[0].tcp->acknowledgement, peer.snd_nxt());
@@ -209,7 +209,7 @@ TEST_P(TcpWindow, WrapsNearTheTop) {
     auto* c = open_passive(high);
     ASSERT_NE(c, nullptr);
     receive(high.data(aloe::frames::pattern(32)));
-    EXPECT_EQ(c->unread().size(), 32U);
+    EXPECT_EQ(c->unread().size_bytes(), 32U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->acknowledgement, TcpSequence{0x11U}) << "0xfffffff1 + 32, wrapped";
@@ -249,7 +249,7 @@ TEST_P(TcpWindow, ZeroWindowAcceptsPureAcksAndReopensOnConsume) {
     EXPECT_EQ(frames[0].tcp->window, mss) << "reopened once a full segment fits";
     EXPECT_EQ(tcp_->counters().window_updates, 1U);
     receive(peer_.data(aloe::frames::pattern(1)));
-    EXPECT_EQ(c->unread().size(), mss + 1U);
+    EXPECT_EQ(c->unread().size_bytes(), mss + 1U);
 }
 
 TEST_P(TcpWindow, TheLastInOrderSlotClosesTheWindowUntilAWholePacketIsRead) {
@@ -378,7 +378,7 @@ TEST_P(TcpWindow, AConsumeThatDoublesTheWindowSendsOneUpdate) {
     auto frames = collect();
     ASSERT_FALSE(frames.empty());
     EXPECT_EQ(frames.back().tcp->window, budget - 40000U) << "25535 on offer";
-    EXPECT_EQ(c->unread().size(), 40000U);
+    EXPECT_EQ(c->unread().size_bytes(), 40000U);
     c->consume(30000);
     frames = collect();
     ASSERT_EQ(frames.size(), 1U);
@@ -517,7 +517,7 @@ TEST_P(TcpWindow, ARestatingAckSatisfiesTheAckOfDataItCovers) {
     EXPECT_EQ(frames[0].tcp->acknowledgement, TcpSequence{aloe::testing::tcp_peer_isn + 101});
     EXPECT_EQ(frames[0].tcp->window, budget - 100U);
     EXPECT_TRUE(collect().empty()) << "the ACK at once covered the data: nothing identical follows at the flush";
-    EXPECT_EQ(c->unread().size(), 100U);
+    EXPECT_EQ(c->unread().size_bytes(), 100U);
 }
 
 TEST_P(TcpWindow, TheAckOfASegmentRefusedAtAZeroWindowIsRead) {
@@ -537,14 +537,14 @@ TEST_P(TcpWindow, ASegmentOneByteTooLongIsCutAtTheEdge) {
     ASSERT_EQ(c->receive_window(), 500U) << "two full segments of budget, less 2420 bytes unread";
     ASSERT_NO_FATAL_FAILURE(send_unacknowledged(*c, peer_, 1000));
     ASSERT_FALSE(c->events().acked());
-    const std::size_t unread = c->unread().size();
+    const std::size_t unread = c->unread().size_bytes();
     const TcpSequence start  = peer_.snd_nxt();
     // 501 bytes and a FIN at RCV.NXT: the 500 the window covers are taken, the last byte and the FIN cut off.
     receive(peer_.segment(
         TcpFlags{TcpFlag::Fin, TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(501), start, peer_.rcv_nxt()));
     EXPECT_TRUE(c->events().acked());
     EXPECT_EQ(c->unacknowledged(), 0U) << "the ACK freed what it acknowledged";
-    EXPECT_EQ(c->unread().size(), unread + 500U) << "what the window covers is taken";
+    EXPECT_EQ(c->unread().size_bytes(), unread + 500U) << "what the window covers is taken";
     EXPECT_FALSE(c->peer_closed()) << "the FIN behind the cut is not taken";
     EXPECT_EQ(tcp_->counters().dropped_out_of_window, 0U);
     const auto frames = collect_queued();
@@ -564,12 +564,12 @@ TEST_P(TcpWindow, ASynThatFillsTheWindowExactlyIsChallengedAndNotCut) {
         peer_.see(frame);
     }
     ASSERT_EQ(c->receive_window(), 500U);
-    const std::size_t unread = c->unread().size();
+    const std::size_t unread = c->unread().size_bytes();
     // The SYN's number puts the segment's end one past the edge while its payload only meets it.
     receive(peer_.segment(
         TcpFlags{TcpFlag::Syn, TcpFlag::Ack}, aloe::frames::pattern(500), peer_.snd_nxt(), peer_.rcv_nxt()));
     EXPECT_EQ(tcp_->counters().dropped_syn_challenged, 1U);
-    EXPECT_EQ(c->unread().size(), unread) << "nothing taken";
+    EXPECT_EQ(c->unread().size_bytes(), unread) << "nothing taken";
     EXPECT_EQ(c->state(), State::Established);
 }
 
@@ -622,7 +622,7 @@ TEST_P(TcpWindow, DataWithAFinAtAZeroWindowTakesNeither) {
     configure_tcp({.receive_segments = 4});
     auto* c = open_with_a_closed_window(peer_);
     ASSERT_NE(c, nullptr);
-    const std::size_t unread = c->unread().size();
+    const std::size_t unread = c->unread().size_bytes();
     receive(peer_.segment(TcpFlags{TcpFlag::Fin, TcpFlag::Psh, TcpFlag::Ack},
                           aloe::frames::pattern(10),
                           peer_.snd_nxt(),
@@ -630,7 +630,7 @@ TEST_P(TcpWindow, DataWithAFinAtAZeroWindowTakesNeither) {
     EXPECT_FALSE(c->peer_closed()) << "the FIN behind refused data is not taken";
     EXPECT_FALSE(c->events().peer_closed());
     EXPECT_EQ(c->state(), State::Established);
-    EXPECT_EQ(c->unread().size(), unread);
+    EXPECT_EQ(c->unread().size_bytes(), unread);
     EXPECT_EQ(tcp_->counters().dropped_out_of_window, 1U);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U) << "answered at once";
@@ -649,7 +649,7 @@ TEST_P(TcpWindow, AFinOnePastTheEdgeIsTaken) {
     const TcpSequence at = peer_.snd_nxt();
     receive(peer_.segment(
         TcpFlags{TcpFlag::Fin, TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(full_segment), at, peer_.rcv_nxt()));
-    EXPECT_EQ(c->unread().size(), 2U * full_segment) << "the payload held";
+    EXPECT_EQ(c->unread().size_bytes(), 2U * full_segment) << "the payload held";
     EXPECT_TRUE(c->events().peer_closed());
     EXPECT_EQ(c->state(), State::CloseWait);
     EXPECT_EQ(tcp_->counters().dropped_out_of_window, 0U);
@@ -676,7 +676,7 @@ TEST_P(TcpWindow, AFinOnePastTheEdgeAboveAGapIsRemembered) {
     receive(peer_.data(aloe::frames::pattern(full_segment)));  // fills the hole
     EXPECT_TRUE(c->events().peer_closed());
     EXPECT_EQ(c->state(), State::CloseWait);
-    EXPECT_EQ(c->unread().size(), 2U * full_segment);
+    EXPECT_EQ(c->unread().size_bytes(), 2U * full_segment);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U) << "one ACK, at once, after the join";
     EXPECT_EQ(frames[0].tcp->acknowledgement, base + (2U * full_segment) + 1U);

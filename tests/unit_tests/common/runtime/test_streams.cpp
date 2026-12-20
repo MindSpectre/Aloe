@@ -213,6 +213,23 @@ TEST_F(StreamsTest, ImmediateStateBeforeParking) {
     EXPECT_EQ(context_.counters().work_run, work_run);
 }
 
+TEST_F(StreamsTest, ReadableCountsBytesAcrossChunks) {
+    Stream stream = accept_one(peer_);
+    ASSERT_TRUE(stream.valid());
+    Slot<Bytes> readable;
+    auto operation = ex::connect(stream.readable(5), readable.receiver());
+    ex::start(operation);
+    receive(peer_.data(text("ab")));
+    EXPECT_EQ(run_step(), 0U);
+    receive(peer_.data(text("cdef")));
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(readable.value, Bytes{6U});
+    EXPECT_EQ(stream.unread().size_bytes(), 6U);
+    stream.consume(1);
+    EXPECT_EQ(stream.unread().size_bytes(), 5U);
+    EXPECT_EQ(stream.unread().front().size(), 1U);
+}
+
 TEST_F(StreamsTest, EverySenderValueAndError) {
     Stream stream = accept_one(peer_);
     ASSERT_TRUE(stream.valid());

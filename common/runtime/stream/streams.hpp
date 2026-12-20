@@ -337,8 +337,8 @@ namespace aloe::runtime {
                                                                   const std::size_t threshold) noexcept {
             switch (kind) {
                 case detail::WaitKind::Readable:
-                    if (c.unread().size() >= threshold) {
-                        return {.value = c.unread().size()};
+                    if (const auto available = c.unread().size_bytes(); available >= threshold) {
+                        return {.value = available};
                     }
                     return {.error = error == stream::Error::Closed ? stream::Error::PeerClosed : error};
                 case detail::WaitKind::Acked:
@@ -380,8 +380,8 @@ namespace aloe::runtime {
             }
             if (events.readable() || events.peer_closed()) {
                 if (detail::StreamWait* wait = slot.waits[kind_index(detail::WaitKind::Readable)]) {
-                    if (c.unread().size() >= wait->threshold) {
-                        queue(*wait, {.value = c.unread().size()});
+                    if (const auto available = c.unread().size_bytes(); available >= wait->threshold) {
+                        queue(*wait, {.value = available});
                     } else if (c.peer_closed()) {
                         queue(*wait, {.error = stream::Error::PeerClosed});
                     }

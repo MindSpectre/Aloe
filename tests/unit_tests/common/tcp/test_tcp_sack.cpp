@@ -226,7 +226,7 @@ TEST_P(TcpSack, AnAnswerThatAcknowledgesInOrderDataIsNotOneOfTheThree) {
         frames.push_back(segment_at(200 + (index * 10), 10));
     }
     burst(frames);
-    EXPECT_EQ(c->unread().size(), 100U);
+    EXPECT_EQ(c->unread().size_bytes(), 100U);
     EXPECT_EQ(c->out_of_order_segments(), 5U);
     const auto now = collect_queued();
     ASSERT_EQ(now.size(), 4U) << "one that acknowledges the in-order segment, then three duplicates";
@@ -312,7 +312,7 @@ TEST_P(TcpSack, ADuplicatePrefixIsReportedAtTheOrdinaryAck) {
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->acknowledgement, at(300));
     EXPECT_EQ(sacks(frames[0]), (Blocks{range(100, 200)}));
-    EXPECT_EQ(c->unread().size(), 300U);
+    EXPECT_EQ(c->unread().size_bytes(), 300U);
     EXPECT_EQ(tcp_->counters().duplicate_sacks_sent, 1U);
 }
 
@@ -339,7 +339,7 @@ TEST_P(TcpSack, HeldDataAnInOrderSegmentOverlappedIsReportedAtTheJoin) {
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->acknowledgement, at(1000));
     EXPECT_EQ(sacks(frames[0]), (Blocks{range(500, 750)})) << "the held part RCV.NXT had passed";
-    EXPECT_EQ(c->unread().size(), 1000U);
+    EXPECT_EQ(c->unread().size_bytes(), 1000U);
 }
 
 TEST_P(TcpSack, AReleaseForRoomCutsTheBlockInTheSameAck) {
@@ -474,7 +474,7 @@ TEST_P(TcpSack, TheBlocksGoWhenTheJoinReachesARememberedFin) {
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->acknowledgement, at(501));
     EXPECT_TRUE(sacks(frames[0]).empty()) << "the data past the FIN was released, so it is not reported";
-    EXPECT_EQ(c->unread().size(), 500U);
+    EXPECT_EQ(c->unread().size_bytes(), 500U);
 }
 
 TEST_P(TcpSack, ThreeBlocksBesideTimestampsAndFourWithout) {

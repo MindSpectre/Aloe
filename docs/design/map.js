@@ -152,7 +152,7 @@ Aloe.map({
             "types": [
                 "tcp::Stack<Ip, CongestionControl, IcmpErrors, Mtu> — a facade over Receiver, ErrorProcessor, AckProcessor, Lifecycle and Transmitter",
                 "tcp::Connection — one connection, a stream: unread, consume, prepare, commit, close",
-                "tcp::ReadView<Packet> — a zero-copy view over the held packets",
+                "tcp::ReadView<Packet> — iterate over chunks and count unread bytes with size_bytes()",
                 "tcp::TcpConfig, tcp::TcpCounters",
                 "tcp::NewReno, tcp::NoCongestionControl"
             ],

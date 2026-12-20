@@ -134,7 +134,7 @@ TEST_P(TcpTimestamps, TheEchoIsTheLatestAcceptableValueAtOrBeforeTheLastAckSent)
     const auto next = collect();
     ASSERT_EQ(next.size(), 1U);
     EXPECT_EQ(options_of(next[0])->timestamp_echo, 400U) << "the ACK moved Last.ACK.sent past the second segment";
-    c->consume(c->unread().size());
+    c->consume(c->unread().size_bytes());
 }
 
 TEST_P(TcpTimestamps, PawsDropsAnOlderTimestampAndAcknowledges) {
@@ -148,12 +148,12 @@ TEST_P(TcpTimestamps, PawsDropsAnOlderTimestampAndAcknowledges) {
     const auto old                       = peer_.data(aloe::frames::pattern(10));
     receive(old);
     EXPECT_EQ(tcp_->counters().dropped_paws, 1U);
-    EXPECT_EQ(c->unread().size(), 10U) << "the second segment's bytes never arrived";
+    EXPECT_EQ(c->unread().size_bytes(), 10U) << "the second segment's bytes never arrived";
     EXPECT_EQ(collect().size(), 1U) << "acknowledged at once";
     peer_.set_timestamps(600);
     receive(peer_.segment(
         {aloe::wire::TcpFlag::Psh, aloe::wire::TcpFlag::Ack}, aloe::frames::pattern(10), second, peer_.rcv_nxt()));
-    EXPECT_EQ(c->unread().size(), 20U) << "the same bytes with a fresh timestamp are taken";
+    EXPECT_EQ(c->unread().size_bytes(), 20U) << "the same bytes with a fresh timestamp are taken";
     EXPECT_EQ(tcp_->counters().dropped_paws, 1U);
 }
 
@@ -163,7 +163,7 @@ TEST_P(TcpTimestamps, ASegmentWithoutTheOptionIsAccepted) {
     ASSERT_NE(c, nullptr);
     peer_.set_timestamps(std::nullopt);
     receive(peer_.data(aloe::frames::pattern(10)));
-    EXPECT_EQ(c->unread().size(), 10U);
+    EXPECT_EQ(c->unread().size_bytes(), 10U);
     EXPECT_EQ(tcp_->counters().dropped_paws, 0U);
 }
 
@@ -195,7 +195,7 @@ TEST_P(TcpTimestamps, AFullSizedSegmentIsTheMssLessTheOption) {
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U) << "the second full segment of a timestamped peer is acknowledged at once";
     EXPECT_EQ(frames[0].tcp->acknowledgement, aloe::wire::TcpSequence{aloe::testing::tcp_peer_isn + 1 + (2 * full)});
-    c->consume(c->unread().size());
+    c->consume(c->unread().size_bytes());
 }
 
 // The echo's sample, in the timestamp clock's ticks of a millisecond: an echo of the tick the ACK arrives in counts one

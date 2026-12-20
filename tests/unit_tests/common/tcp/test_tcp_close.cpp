@@ -122,7 +122,7 @@ TEST_P(TcpClose, PeerFirstWithUnreadData) {
     receive(peer_.fin());
     EXPECT_EQ(c->state(), State::CloseWait);
     EXPECT_TRUE(c->peer_closed());
-    EXPECT_EQ(c->unread().size(), 3U) << "what came before the FIN is still readable";
+    EXPECT_EQ(c->unread().size_bytes(), 3U) << "what came before the FIN is still readable";
     EXPECT_TRUE(collect_queued().empty()) << "the application's close may carry the ACK";
     const auto event = poll();
     ASSERT_TRUE(event.has_value());
@@ -164,7 +164,7 @@ TEST_P(TcpClose, DataAndFinTogether) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     receive(peer_.segment({TcpFlag::Psh, TcpFlag::Ack, TcpFlag::Fin}, text("end"), peer_.snd_nxt(), peer_.rcv_nxt()));
-    EXPECT_EQ(c->unread().size(), 3U);
+    EXPECT_EQ(c->unread().size_bytes(), 3U);
     EXPECT_TRUE(c->peer_closed());
     EXPECT_EQ(c->state(), State::CloseWait);
     const auto frames = collect();
@@ -237,7 +237,7 @@ TEST_P(TcpClose, AFinAboveAGapTakesEffectWhenTheGapFills) {
     EXPECT_TRUE(c->events().peer_closed());
     EXPECT_TRUE(c->peer_closed());
     EXPECT_EQ(c->state(), State::CloseWait);
-    EXPECT_EQ(c->unread().size(), 1100U);
+    EXPECT_EQ(c->unread().size_bytes(), 1100U);
     frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U) << "one ACK, at once, after the join";
     EXPECT_EQ(frames[0].tcp->acknowledgement, base + 1101U) << "1100 bytes and the FIN";
@@ -288,7 +288,7 @@ TEST_P(TcpClose, AnInOrderFinReleasesWhatIsHeldAbove) {
     EXPECT_EQ(c->state(), State::CloseWait);
     EXPECT_EQ(c->out_of_order_segments(), 0U);
     EXPECT_EQ(tcp_->nodes_available(), nodes) << "only the in-order packet is still held";
-    EXPECT_EQ(c->unread().size(), 10U);
+    EXPECT_EQ(c->unread().size_bytes(), 10U);
 }
 
 TEST_P(TcpClose, AnInOrderFinWithDataDoesNotJoinWhatIsHeldAbove) {
@@ -302,7 +302,7 @@ TEST_P(TcpClose, AnInOrderFinWithDataDoesNotJoinWhatIsHeldAbove) {
     receive(
         peer_.segment({TcpFlag::Psh, TcpFlag::Ack, TcpFlag::Fin}, aloe::frames::pattern(10), base, peer_.rcv_nxt()));
     EXPECT_EQ(c->state(), State::CloseWait);
-    EXPECT_EQ(c->unread().size(), 10U);
+    EXPECT_EQ(c->unread().size_bytes(), 10U);
     EXPECT_EQ(c->out_of_order_segments(), 0U);
     EXPECT_EQ(tcp_->nodes_available(), nodes);
     const auto frames = collect();
@@ -341,7 +341,7 @@ TEST_P(TcpClose, ABareFinBelowHeldDataEndsTheRunWhenTheGapFills) {
     receive(peer_.segment({TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(1000), base, peer_.rcv_nxt()));
     EXPECT_TRUE(c->events().peer_closed());
     EXPECT_EQ(c->state(), State::CloseWait);
-    EXPECT_EQ(c->unread().size(), 1000U) << "nothing past the peer's FIN is read";
+    EXPECT_EQ(c->unread().size_bytes(), 1000U) << "nothing past the peer's FIN is read";
     EXPECT_EQ(c->out_of_order_segments(), 0U);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
@@ -359,7 +359,7 @@ TEST_P(TcpClose, AFinInsideHeldDataCutsTheRunWhenTheGapFills) {
     receive(peer_.segment({TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(1000), base, peer_.rcv_nxt()));
     EXPECT_TRUE(c->events().peer_closed());
     EXPECT_EQ(c->state(), State::CloseWait);
-    EXPECT_EQ(c->unread().size(), 1150U) << "the run ends at the FIN, inside the held node";
+    EXPECT_EQ(c->unread().size_bytes(), 1150U) << "the run ends at the FIN, inside the held node";
     EXPECT_EQ(c->out_of_order_segments(), 0U);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
@@ -380,7 +380,7 @@ TEST_P(TcpClose, InOrderDataPastARememberedFinIsRefused) {
     EXPECT_EQ(frames[0].tcp->acknowledgement, base);
     EXPECT_EQ(frames[0].tcp->window, aloe::testing::tcp_fabric_budget) << "the edge restated";
     receive(peer_.segment({TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(1000), base, peer_.rcv_nxt()));
-    EXPECT_EQ(c->unread().size(), 1000U);
+    EXPECT_EQ(c->unread().size_bytes(), 1000U);
     EXPECT_EQ(c->state(), State::CloseWait) << "the data ending at the FIN takes it";
     frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
@@ -461,7 +461,7 @@ TEST_P(TcpClose, AbortSendsRstAndKeepsUnreadUntilRelease) {
     EXPECT_EQ(frames[0].tcp->flags, (TcpFlags{TcpFlag::Rst, TcpFlag::Ack}));
     EXPECT_EQ(frames[0].tcp->sequence, c->committed());
     EXPECT_EQ(poll()->events, (Events{aloe::stream::Event::Readable, aloe::stream::Event::Closed}));
-    EXPECT_EQ(c->unread().size(), 4U);
+    EXPECT_EQ(c->unread().size_bytes(), 4U);
     EXPECT_EQ(tcp_->reserved_nodes_available(), nodes);
     EXPECT_EQ(wheel_.pending(), 0U);
     EXPECT_EQ(tcp_->counters().resets_sent, 1U);
@@ -477,7 +477,7 @@ TEST_P(TcpClose, ReceivedResetThenLateSegmentsGetRstAndRstGetsSilence) {
     receive(peer_.rst());
     EXPECT_EQ(c->state(), State::Closed);
     EXPECT_EQ(poll()->events, (Events{aloe::stream::Event::Readable, aloe::stream::Event::Reset}));
-    EXPECT_EQ(c->unread().size(), 4U) << "held segments stay until release";
+    EXPECT_EQ(c->unread().size_bytes(), 4U) << "held segments stay until release";
     EXPECT_EQ(tcp_->counters().connections_reset, 1U);
     EXPECT_TRUE(collect().empty());
     receive(peer_.data(text("late")));
@@ -555,7 +555,7 @@ TEST_P(TcpClose, AClosedConnectionLeavesTheFlowTable) {
         EXPECT_EQ(tcp_->table_size(), 0U) << "Closed left the flow table without a release";
         EXPECT_EQ(tcp_->slots_in_use(), 1U) << "the slot stays the owner's until release";
         EXPECT_TRUE(tcp_->in_use(c->index()));
-        EXPECT_EQ(c->unread().size(), 4U) << "and so do its unread bytes";
+        EXPECT_EQ(c->unread().size_bytes(), 4U) << "and so do its unread bytes";
         std::ignore = collect();
         c->release();  // for the next case
         ASSERT_EQ(tcp_->slots_in_use(), 0U);
@@ -595,7 +595,7 @@ TEST_P(TcpClose, ASynForAClosedConnectionsFlowOpensAnother) {
     ASSERT_NE(fresh, nullptr);
     EXPECT_NE(fresh->index(), old->index()) << "a slot of its own";
     EXPECT_EQ(fresh->state(), State::Established);
-    EXPECT_EQ(old->unread().size(), 4U) << "the old connection's bytes are still readable";
+    EXPECT_EQ(old->unread().size_bytes(), 4U) << "the old connection's bytes are still readable";
     EXPECT_EQ(tcp_->table_size(), 1U);
     EXPECT_EQ(tcp_->slots_in_use(), 2U);
     old->release();
@@ -604,7 +604,7 @@ TEST_P(TcpClose, ASynForAClosedConnectionsFlowOpensAnother) {
     EXPECT_EQ(tcp_->slots_in_use(), 1U);
     EXPECT_EQ(fresh->state(), State::Established);
     receive(again.data(text("new")));
-    EXPECT_EQ(fresh->unread().size(), 3U) << "the flow still reaches the new connection";
+    EXPECT_EQ(fresh->unread().size_bytes(), 3U) << "the flow still reaches the new connection";
     EXPECT_EQ(tcp_->counters().dropped_no_connection, 0U);
 }
 
@@ -728,7 +728,7 @@ TEST_P(TcpCloseRefusing, DataAfterThePeersFinIsDroppedWhileTheTerminalAckWaits) 
     receive(peer_.fin());
     EXPECT_EQ(poll()->events, Events{aloe::stream::Event::PeerClosed});
     receive(peer_.data(text("late")));  // the peer's sequence space ended at its FIN
-    EXPECT_EQ(c->unread().size(), 0U) << "nothing is readable after the peer's FIN";
+    EXPECT_EQ(c->unread().size_bytes(), 0U) << "nothing is readable after the peer's FIN";
     EXPECT_EQ(tcp_->counters().dropped_unexpected, 1U);
     EXPECT_FALSE(poll().has_value()) << "no Readable";
     EXPECT_EQ(c->state(), State::FinWait2) << "still waiting for the terminal ACK to leave";

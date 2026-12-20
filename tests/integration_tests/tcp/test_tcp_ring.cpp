@@ -147,14 +147,14 @@ TEST_F(TcpRing, ScriptedPeerConnectsSendsAndCloses) {
 
     receive(aloe::frames::with_ipv4_options(peer_.data(text("hello ring")),
                                             2));  // options: a nonzero L4 offset in a real mbuf
-    EXPECT_EQ(c.unread().size(), 10U);
+    EXPECT_EQ(c.unread().size_bytes(), 10U);
     std::vector<std::byte> seen;
     for (const std::span<const std::byte> chunk : c.unread()) {
         seen.insert(seen.end(), chunk.begin(), chunk.end());
     }
     EXPECT_EQ(seen, text("hello ring"));
     c.consume(6);
-    EXPECT_EQ(c.unread().size(), 4U) << "partial consumption keeps the mbuf";
+    EXPECT_EQ(c.unread().size_bytes(), 4U) << "partial consumption keeps the mbuf";
     const auto reply = text("ring");
     const auto out   = c.prepare(reply.size());
     ASSERT_TRUE(out.has_value());
@@ -226,7 +226,7 @@ TEST_F(TcpRing, ScriptedPeerNegotiatesSackAndWindowScaling) {
     EXPECT_EQ(c.receive_budget(), 370688U) << "512 * 1448 / 2";
 
     receive(peer_.data(text("hello ring")));
-    EXPECT_EQ(c.unread().size(), 10U);
+    EXPECT_EQ(c.unread().size_bytes(), 10U);
     c.consume(10);
     const auto reply = text("ring");
     const auto out   = c.prepare(reply.size());

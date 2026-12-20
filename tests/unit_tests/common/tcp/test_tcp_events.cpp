@@ -157,7 +157,7 @@ TEST_P(TcpEvents, ATerminalEventReturnsTheOutOfOrderPackets) {
     EXPECT_EQ(c->state(), aloe::tcp::State::Closed);
     EXPECT_EQ(c->out_of_order_segments(), 0U) << "nothing can fill the gap any more";
     EXPECT_EQ(tcp_->nodes_available(), nodes);
-    EXPECT_EQ(c->unread().size(), 100U) << "the in-order bytes stay readable until release";
+    EXPECT_EQ(c->unread().size_bytes(), 100U) << "the in-order bytes stay readable until release";
     c->release();
     EXPECT_EQ(tcp_->nodes_available(), nodes);
 }
