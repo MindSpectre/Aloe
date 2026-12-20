@@ -114,10 +114,10 @@ namespace aloe::tcp {
                                               ///< flight: the peer's delayed ACK. Linux uses its minimum RTO.
         std::uint8_t retransmit_defers  = 1;  ///< Deferred resends of one segment before the copy fallback.
         core::Duration unresolved_retry = std::chrono::milliseconds{10};  ///< Interval between ARP polls.
-        std::uint16_t unresolved_polls  = 300;  ///< Polls before Unresolved: 3 s by default, Linux's ARP bound.
-        core::Duration tx_retry         = std::chrono::milliseconds{1};  ///< Retry a queued send blocked locally.
+        std::uint16_t unresolved_polls = 300;  ///< Polls before NeighbourUnresolved: 3 s by default, Linux's ARP bound.
+        core::Duration tx_retry        = std::chrono::milliseconds{1};  ///< Retry a queued send blocked locally.
         /// From the first TX stall, including later ARP waits. Also the grace period for a released final ACK.
-        core::Duration tx_timeout       = std::chrono::seconds{1};
+        core::Duration tx_timeout      = std::chrono::seconds{1};
 
         /// The least time between two answers that go through the limiter, per connection (RFC 5961 section 7):
         /// challenge ACKs, and the ACK for a refused segment that occupies no sequence space or carries a SYN. Zero

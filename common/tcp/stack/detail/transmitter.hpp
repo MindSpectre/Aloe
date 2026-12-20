@@ -39,7 +39,7 @@ namespace aloe::tcp::detail {
         TimedOut,      ///< The retry cap ran out: the connection ends `TimedOut`.
         TxTimedOut,    ///< The local TX deadline expired.
         UserTimedOut,  ///< The user timeout ran out: the same end, counted apart.
-        Unresolved,    ///< The next hop never answered ARP: the connection ends `Unresolved`.
+        Unresolved,    ///< The next hop never answered ARP: the connection ends `NeighbourUnresolved`.
     };
 
     /// What became of a keepalive probe (`Transmitter::send_keepalive`), for the Lifecycle to arm the next expiry by.

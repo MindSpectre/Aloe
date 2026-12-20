@@ -145,10 +145,10 @@ TEST(StreamEvents, DefaultEmptyNamedQueriesAndRaw) {
     EXPECT_TRUE(some.closed());
     EXPECT_TRUE(some.reset());
     EXPECT_FALSE(some.timed_out());
-    EXPECT_FALSE(some.unresolved());
+    EXPECT_FALSE(some.neighbour_unresolved());
     EXPECT_EQ(Events::from_raw(1U << 8U), Events{Event::TimedOut});
-    EXPECT_EQ(Events::from_raw(1U << 9U), Events{Event::Unresolved});
-    EXPECT_TRUE(Events{Event::Unresolved}.unresolved());
+    EXPECT_EQ(Events::from_raw(1U << 9U), Events{Event::NeighbourUnresolved});
+    EXPECT_TRUE(Events{Event::NeighbourUnresolved}.neighbour_unresolved());
     EXPECT_EQ(Events::from_raw(1U << 10U), Events{Event::Unreachable});
     EXPECT_TRUE(Events{Event::Unreachable}.unreachable());
     EXPECT_TRUE(Events{Event::Connected}.connected());
@@ -166,7 +166,8 @@ TEST(StreamEvents, ProgressAndPeerHalfCloseAreNotTerminal) {
 }
 
 TEST(StreamEvents, EachTerminalReasonSurvivesOtherFlags) {
-    for (const Event reason : {Event::Closed, Event::Reset, Event::TimedOut, Event::Unresolved, Event::Unreachable}) {
+    for (const Event reason :
+         {Event::Closed, Event::Reset, Event::TimedOut, Event::NeighbourUnresolved, Event::Unreachable}) {
         const Events events{Event::Readable, Event::PeerClosed, reason};
         EXPECT_TRUE(events.terminal());
         EXPECT_EQ(events.terminal_event(), reason);
@@ -239,6 +240,7 @@ TEST(StreamTrySend, DoesNotCoalesceCalls) {
 TEST(StreamError, HasEveryValue) {
     EXPECT_NE(Error::Reset, Error::Closed);
     EXPECT_EQ(static_cast<int>(Error::Unreachable), 10);
-    EXPECT_EQ(static_cast<int>(Error::Closed), 9)
-        << "Reset, TimedOut, Unresolved, PeerClosed, Refused, Unplaceable, TableFull, NoPort, NoRoute, Closed";
+    EXPECT_EQ(static_cast<int>(Error::Closed), 9);
+    EXPECT_EQ(static_cast<int>(Error::NeighbourUnresolved), 2);
+    EXPECT_NE(Error::AddressInUse, Error::Refused);
 }

@@ -563,7 +563,7 @@ cannot run, and for an IP brick that can resolve no neighbour. Every shard gets 
 | `tail_probe_ack_delay`              | 40 ms        | What a tail probe waits beyond two round trips when exactly one segment is in flight, for the peer's delayed ACK; Linux's 200 ms, below.                             | negative, or above 500 ms                                                                                             |
 | `retransmit_defers`                 | 1            | Deferred resends of one segment before the copy; zero copies at once.                                                                                                | never                                                                                                                 |
 | `unresolved_retry`                  | 10 ms        | Interval between ARP polls for a queued control segment or RTO resend on a learning brick.                                                                           | not positive or above a quarter of `core::Duration`                                                                   |
-| `unresolved_polls`                  | 300          | Unsuccessful ARP polls per pending send before `Unresolved`. The default allows 3 s of uninterrupted polling.                                                        | zero                                                                                                                  |
+| `unresolved_polls`                  | 300          | Unsuccessful ARP polls per pending send before `NeighbourUnresolved`. The default allows 3 s of uninterrupted polling.                                                        | zero                                                                                                                  |
 | `tx_retry`                          | 1 ms         | Retry interval for local TX refusal, allocation failure or a packet still on loan.                                                                                   | not positive or above a quarter of `core::Duration`                                                                   |
 | `tx_timeout`                        | 1 s          | Maximum wait from a queued send's first local TX stall. Also the grace period for a released connection that only owes its final ACK.                                | not positive or above a quarter of `core::Duration`                                                                   |
 | `challenge_ack_interval`            | 500 ms       | The least time between two answers through the limiter, per connection; zero sends every one. Linux's `tcp_invalid_ratelimit`.                                       | negative                                                                                                              |
@@ -708,7 +708,7 @@ and zero-window probes occupy no sequence space: they leave in fresh packets thr
 forgotten. A commit the queue or the device refuses takes no entry: the bytes are not accepted and a retry hint
 follows. A connection keeps at most `send_segments` data entries, the send cap: `writable()` is zero while it is
 at the cap, and the ACK that frees an entry raises `Writable`. The FIN is the stack's own and may take one entry
-beyond the cap. After a terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` or `Unreachable`, nothing is resent: the
+beyond the cap. After a terminal event, `Closed`, `Reset`, `TimedOut`, `NeighbourUnresolved` or `Unreachable`, nothing is resent: the
 queue is dropped at once, each packet back now or when the device returns it, exactly once either way.
 
 **One frame template per connection.** The connection keeps the link and network headers `Ipv4::prebuild` built
@@ -787,7 +787,7 @@ four. Aloe uses that same timer for two local waits. Only one of the six kinds i
 | Reordering        | RACK left entries waiting whose time has not passed, in any state                                                                                                                     | The longest wait left, never past the RTO's moment                                                                                                           | Detection again; what it marks begins recovery or goes on under the open one, and is resent; then the RTO at the moment it had |
 | RTO               | Something is in flight and neither kind above applies: in the handshake, without SACK, after a probe, in recovery or the loss state while RACK has nothing waiting; short on reneging | The current RTO, bounded by the user timeout                                                                                                                 | Mark loss once and try the head. A submitted retry doubles the RTO and restarts it from submission.                            |
 | Zero-window probe | The peer's window is zero with nothing in flight                                                                                                                                      | One RTO, then doubling up to `rto_max`                                                                                                                       | A probe at `acknowledged() - 1`                                                                                                |
-| ARP poll          | A queued first send or an RTO resend needs a next hop on a learning brick.                                                                                                            | After `unresolved_retry`, bounded by active TX and user deadlines.                                                                                           | Retry the head. After `unresolved_polls` unsuccessful polls, end as `Unresolved`.                                              |
+| ARP poll          | A queued first send or an RTO resend needs a next hop on a learning brick.                                                                                                            | After `unresolved_retry`, bounded by active TX and user deadlines.                                                                                           | Retry the head. After `unresolved_polls` unsuccessful polls, end as `NeighbourUnresolved`.                                              |
 | TX retry          | A queued first send or an RTO resend needs a packet, its loan back or room in the TX ring.                                                                                            | After `tx_retry`, bounded by the TX and user deadlines.                                                                                                      | Retry the same head or end as `TimedOut` at the deadline.                                                                      |
 
 The connection keeps the moment its RTO would fire, set wherever the RTO is armed from now: a send into an empty queue,
@@ -833,7 +833,7 @@ a segment the RTO marked for retransmission. A FIN behind outstanding data leave
 An application data commit that fails still returns its packet and gives the caller a retry hint.
 
 - On a learning brick, an unresolved next hop starts polling every `unresolved_retry` (10 ms). Each poll that
-  still finds no mapping spends one of `unresolved_polls` (300). Exhaustion ends the connection as `Unresolved`.
+  still finds no mapping spends one of `unresolved_polls` (300). Exhaustion ends the connection as `NeighbourUnresolved`.
   A static brick has no ARP wait.
 - The first TX refusal, allocation failure or outstanding loan starts `tx_timeout` (1 s). The timer retries every
   `tx_retry` (1 ms). A loan can also return at a flush. The TX deadline stays fixed across later ARP waits, and
@@ -1471,7 +1471,7 @@ peer resends, and cuts the released node's SACK block back in the same step, so 
 gone; its end is remembered as a refused segment's is, so in-order data is acknowledged at once until RCV.NXT
 reaches what the peer was told had arrived. A segment above the gap that would itself be the highest is dropped,
 counted in `dropped_out_of_order`, and its end remembered the same way; an in-order segment with nothing held
-above is dropped as on a clean stream. A terminal event (`Closed`, `Reset`, `TimedOut`, `Unresolved`, `Unreachable`) returns the
+above is dropped as on a clean stream. A terminal event (`Closed`, `Reset`, `TimedOut`, `NeighbourUnresolved`, `Unreachable`) returns the
 out-of-order packets at once, since nothing can fill the gap any more.
 
 **SACK blocks ride on pure ACKs only.** A connection that negotiated SACK keeps up to four blocks, Linux's
@@ -1578,8 +1578,8 @@ it to the application; one that fails before then is freed silently. A connectio
 once. From `prepare` to `commit` (with any count, zero discards) or `release`, the prepared packet is the application's:
 a `close`, `abort`, received RST or time-out in between leaves the span writable, and the commit that follows drops the
 packet, returns false, counts `commits_refused` and raises no retry hint, since the events already say why. A commit the
-windows no longer cover is refused the same way but with a retry hint: prepare again for what `writable()` allows. After
-`Closed`, `Reset`, `TimedOut`, `Unresolved` or `Unreachable` the retransmission queue is gone, the segments held above a gap go back to
+windows no longer cover raises a retry hint. Prepare again for the available credit. After
+a terminal event, TCP drops the retransmission queue and returns the segments held above a gap to
 the pool, and the in-order held segments stay readable until `release`, the owner's last call. The connection leaves the
 flow table when it becomes `Closed`, by whatever path, so a segment for its four-tuple is one for no connection, reset
 as such and counted in `dropped_no_connection`, and a SYN to a listener opens a new connection in a slot of its own

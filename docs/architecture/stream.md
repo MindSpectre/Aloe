@@ -18,14 +18,17 @@ link `Aloe::Common::Stream`. It depends on [`core`](core.md) only: no [`executio
   `IsReadView`), `consume(n)`, `peer_closed()`, `writable()`, `prepare(n)`, `commit(n)`, `close()`,
   `abort()` and `release()`.
 - **`aloe::stream::Event`** -- `Connected`, `Accepted`, `Readable`, `Writable`, `Acked`, `PeerClosed`,
-  `Closed`, `Reset`, `TimedOut`, `Unresolved`, `Unreachable`; each an edge, raised when its condition becomes true.
+  `Closed`, `Reset`, `TimedOut`, `NeighbourUnresolved`, `Unreachable`; each an edge, raised when its condition becomes true.
 - **`aloe::stream::Events`** -- a set of `Event` with one query per member (`connected()`, `readable()`,
   ...), `terminal()`, `terminal_event()`, `has`, `any`, `raw`, `from_raw`, `operator|=` and `==`.
-- **`aloe::stream::Error`** -- why an operation did not succeed: `Reset`, `TimedOut`, `Unresolved`, `Unreachable`, `PeerClosed`,
-  `Refused`, `Unplaceable`, `TableFull`, `NoPort`, `NoRoute`, `Closed`.
+- **`aloe::stream::Error`** describes why an operation failed. Possible values are `Reset`, `TimedOut`,
+  `NeighbourUnresolved`, `Unreachable`, `PeerClosed`, `Refused`, `AddressInUse`, `Unplaceable`, `TableFull`,
+  `NoPort`, `NoRoute` and `Closed`.
 - **`aloe::stream::try_send(stream, bytes)`** copies and commits one segment at a time and returns the
   number of bytes accepted immediately.
 
+`NeighbourUnresolved` means the next hop never answered ARP and TCP exhausted its polling allowance.
+An IP send can return `net::SendError::Unresolved` while resolution is still pending.
 With `tcp::FailFastIcmpErrors`, `Unreachable` reports an ICMP error matched to a submitted,
 outstanding TCP segment. A stack using `tcp::IgnoreIcmpErrors` never raises this event. The application can
 copy `connection.icmp_error()` before release. A runtime connect that fails before handing over a stream
@@ -40,7 +43,7 @@ Use `events.terminal_event()` when the application also needs the reason. It ret
 `Readable`, so consume any data the application needs before release.
 
 The stack raises one terminal event per owned connection. If an application combines snapshots
-with multiple terminal flags, `terminal_event()` checks for `Reset`, `TimedOut`, `Unresolved`,
+with multiple terminal flags, `terminal_event()` checks for `Reset`, `TimedOut`, `NeighbourUnresolved`,
 `Unreachable` and `Closed` in that order and returns the first match. Both queries leave every flag intact.
 
 A decoder reads the view and consumes what it used:
@@ -129,15 +132,19 @@ first task of the TLS phase, when a second implementation exists to validate the
 
 | Sender            | Value                         | Completes with                                                                 |
 |-------------------|-------------------------------|--------------------------------------------------------------------------------|
-| `readable(n)`     | `expected<size_t, Error>`     | the unread bytes once at least `n`; `PeerClosed` if the FIN came first with fewer; `Reset`, `TimedOut`, `Unresolved`, `Unreachable` |
-| `writable(n)`     | `expected<size_t, Error>`     | the credit once `writable() >= n` (`n` at most the MSS); `Closed`, `Reset`, `TimedOut`, `Unresolved`, `Unreachable` |
+| `readable(n)`     | `expected<size_t, Error>`     | the unread byte count once at least `n` bytes are available, `PeerClosed` if the FIN comes first with fewer, or a terminal error |
+| `writable(n)`     | `expected<size_t, Error>`     | the available credit once at least `n` bytes fit in one segment, or a terminal error. The threshold must fit the payload MSS. |
 | `acked(sequence)` | `expected<void, Error>`       | success once `acknowledged()` reaches `sequence`; the terminal error otherwise   |
-| `closed()`        | `expected<void, Error>`       | success on a normal close; `Reset`, `TimedOut`, `Unresolved`, `Unreachable`                    |
+| `closed()`        | `expected<void, Error>`       | success on a normal close; `Reset`, `TimedOut`, `NeighbourUnresolved`, `Unreachable`                    |
 | `send(bytes)`     | `expected<size_t, Error>`     | every byte committed, parking between segments; the terminal error otherwise    |
-| `close()`         | `expected<void, Error>`       | the brick's `close`, then as `closed()`                                         |
-| `accept(port)`    | `expected<Stream, Error>`     | the next accepted connection, from the backlog first; `TableFull`, or `Refused` when the port is listened to outside the runtime |
-| `connect(peer)`   | `expected<Stream, Error>`     | the connection once established; `Refused` on a reset before that; `TimedOut`, `Unreachable` for ICMP, `Unresolved` for ARP, `TableFull`, `NoPort`, `Unplaceable`, `NoRoute` |
+| `close()`         | `expected<void, Error>`       | initiate a half-close and wait for completion as in `closed()` |
+| `accept(port)`    | `expected<Stream, Error>`     | the next accepted connection, taking the oldest queued one first. Listener setup can fail if the table is full or the port is already in use. |
+| `connect(peer)`   | `expected<Stream, Error>`     | the established connection, `Refused` if reset before establishment, or a setup or transport error |
 | `connect(peer, deadline)` | `expected<Stream, Error>` | the same, stopped at `deadline` unless established by then; the deadline ends with the hand-over |
+
+If another listener owns the port, `accept` returns `AddressInUse`. A full listener table gives
+`TableFull`. A failed `connect` can report `NoRoute`, `NoPort`, `Unplaceable` or `TableFull` during
+setup and `Refused`, `TimedOut`, `NeighbourUnresolved` or `Unreachable` during the handshake.
 
 `Streams::unlisten(port)` is a listener's end: a parked `accept(port)` completes stopped, every connection in
 the backlog is released with a RST to its peer, and a later `accept(port)` listens afresh.
