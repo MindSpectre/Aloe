@@ -555,12 +555,12 @@ namespace {
                             }
                             c.consume(c.unread().size_bytes());
                             if (received_.size() == to_send.size()) {
-                                c.close();
+                                c.shutdown_write();
                             }
                         }
                     }
                     if (listen && c.peer_closed() && c.unread().empty() && c.state() == aloe::tcp::State::CloseWait) {
-                        c.close();
+                        c.shutdown_write();
                     }
                     if (const auto terminal = event->events.terminal_event()) {
                         clean_close_.store(
@@ -1186,7 +1186,7 @@ namespace {
                     }
                     c.consume(c.unread().size_bytes());
                     if (c.peer_closed() && c.state() == aloe::tcp::State::CloseWait) {
-                        c.close();
+                        c.shutdown_write();
                     }
                 }
             }
@@ -1438,8 +1438,8 @@ namespace {
         EXPECT_TRUE(c.window_scaling()) << "the stack uses window scaling";
         EXPECT_EQ(static_cast<unsigned>(c.window_shift()), 3U) << "the stack's shift with the defaults";
         EXPECT_TRUE(c.timestamps()) << "the kernel offers timestamps by default";
-        EXPECT_EQ(c.receive_budget(), aloe::tcp::TcpConfig{}.receive_segments * c.mss() / 2)
-            << "half of what the default 512 slots of mss() " << c.mss() << " hold";
+        EXPECT_EQ(c.receive_budget(), aloe::tcp::TcpConfig{}.receive_segments * c.payload_mss() / 2)
+            << "half of what the default 512 slots of payload_mss() " << c.payload_mss() << " hold";
 
         const std::optional<KernelTcpInfo> info = kernel_tcp_info(kernel.fd());
         ASSERT_TRUE(info.has_value());
@@ -1699,7 +1699,7 @@ namespace {
                     committed_ += accepted;
                 }
                 if (closing_ && !fin_queued_ && committed_ == offered_.size()) {
-                    c.close();
+                    c.shutdown_write();
                     fin_queued_ = true;
                 }
             }
@@ -2037,7 +2037,7 @@ TEST_F(TcpTapReceive, AKernelSenderFillsAWindowPast65535Bytes) {
         << "the stack raised no Accepted within " << patience().count() << " ms";
     const auto& c                     = *side.connection();
     const std::uint32_t budget        = c.receive_budget();
-    const std::size_t mss             = c.mss();
+    const std::size_t mss             = c.payload_mss();
     const std::size_t slots_hold      = aloe::tcp::TcpConfig{}.receive_segments * mss;
     std::optional<KernelTcpInfo> info = kernel_tcp_info(kernel.fd());
     ASSERT_TRUE(info.has_value());
@@ -2175,15 +2175,16 @@ TEST_F(TcpTapReceive, UnderNetemLossTheKernelRecoversFromTheBlocks) {
 }
 
 TEST_F(TcpTapRecovery, EveryTailLossIsRepairedByAProbe) {
-    // 200 flights, alternately one segment of 100 bytes and three of mss(), each sent once the kernel's echo of the one
-    // before is back. Before each flight the case hands the policy the sequence of the flight's last byte, and the
-    // policy drops the first transmission of the segment that carries it: a loss at the tail every time, with nothing
-    // sent after it for RACK or duplicate ACKs to find it by. The kernel acknowledges and echoes what arrived, the
-    // first two segments of a three, then sends nothing. The stack's tail probe leaves two smoothed round trips after
-    // the last ACK, plus 40 ms with one segment in flight, ahead of the RTO's 200 ms or more (`rto_min`), and sends the
-    // lost segment again; the kernel acknowledges and echoes it. The ACK of a probe lands on the probe's end, which
-    // leaves its verdict open, and a lone segment lost next is probed all the same once a round-trip sample was taken
-    // since the probe: the probe's ACK gives one from its echo, with timestamps, which the kernel offers by default.
+    // 200 flights, alternately one segment of 100 bytes and three of payload_mss(), each sent once the kernel's echo of
+    // the one before is back. Before each flight the case hands the policy the sequence of the flight's last byte, and
+    // the policy drops the first transmission of the segment that carries it: a loss at the tail every time, with
+    // nothing sent after it for RACK or duplicate ACKs to find it by. The kernel acknowledges and echoes what arrived,
+    // the first two segments of a three, then sends nothing. The stack's tail probe leaves two smoothed round trips
+    // after the last ACK, plus 40 ms with one segment in flight, ahead of the RTO's 200 ms or more (`rto_min`), and
+    // sends the lost segment again; the kernel acknowledges and echoes it. The ACK of a probe lands on the probe's end,
+    // which leaves its verdict open, and a lone segment lost next is probed all the same once a round-trip sample was
+    // taken since the probe: the probe's ACK gives one from its echo, with timestamps, which the kernel offers by
+    // default.
     //
     // Hence every byte echoed, one drop per flight, at least one probe per flight (more when one leaves before the
     // kernel's ACK of what did arrive, two round trips being short on the tap), and no expiry of the RTO.
@@ -2209,7 +2210,7 @@ TEST_F(TcpTapRecovery, EveryTailLossIsRepairedByAProbe) {
     const auto& c = *side.connection();
     ASSERT_TRUE(c.sack()) << "the kernel offers SACK-permitted by default";
     ASSERT_TRUE(c.timestamps()) << "the kernel offers timestamps by default";
-    const std::size_t three = 3U * c.mss();
+    const std::size_t three = 3U * c.payload_mss();
     const auto stream       = numbered_words(tail_flights / 2 * (lone_size + three));
     KernelReader echo{kernel.fd(), true};
     std::size_t offered = 0;
@@ -2243,8 +2244,8 @@ TEST_F(TcpTapRecovery, ScatteredLossRarelyNeedsTheRto) {
     // resent as a segment marked lost (`fast_retransmits`); a loss at a tail is repaired by a probe (`tail_probes`);
     // only a lost probe, or a lost resend with nothing sent after it, waits for the RTO (`retransmits`, one per
     // expiry). The spec's "RTO expiries a small share of the losses" is the brief's tenth: ten times `retransmits` is
-    // at most `fast_retransmits + tail_probes`. The payload takes at least `size / mss()` frames of data, so at least a
-    // fiftieth of that many are dropped.
+    // at most `fast_retransmits + tail_probes`. The payload takes at least `size / payload_mss()` frames of data, so at
+    // least a fiftieth of that many are dropped.
     LossyDevice<Port> device{*port_,
                              [segments = std::uint64_t{0}](const std::span<const std::byte> frame,
                                                            [[maybe_unused]] const std::uint64_t index) mutable {
@@ -2259,7 +2260,7 @@ TEST_F(TcpTapRecovery, ScatteredLossRarelyNeedsTheRto) {
     ASSERT_TRUE(step_until(side, [&side] { return side.connection() != nullptr; }))
         << "the stack raised no Accepted within " << patience().count() << " ms";
     ASSERT_TRUE(side.connection()->sack()) << "the kernel offers SACK-permitted by default";
-    const std::size_t mss = side.connection()->mss();
+    const std::size_t mss = side.connection()->payload_mss();
     const auto payload    = numbered_words(recovery_size);
     KernelReader reader{kernel.fd(), false};
     side.offer(payload);
@@ -2291,9 +2292,9 @@ TEST_F(TcpTapRecovery, ReorderingWithinABurstIsSeenAndNotResent) {
     //
     // A swap within a burst needs nothing learned: the window's growth from duplicate reports is pinned by the
     // fabric's two-stack case, `AFrameHeldBehindFourIsResentOnceAndNotTheSecondTime`, not here. Every hold asked for
-    // is made or not, and at least `size / mss() / 40` were asked, the payload taking at least `size / mss()` frames
-    // of data. At least one must be made for the case to pin anything; how many are depends on how the stack's frames
-    // fall into calls, so the case prints both counts beside the kernel's.
+    // is made or not, and at least `size / payload_mss() / 40` were asked, the payload taking at least `size /
+    // payload_mss()` frames of data. At least one must be made for the case to pin anything; how many are depends on
+    // how the stack's frames fall into calls, so the case prints both counts beside the kernel's.
     const std::optional<std::uint64_t> dsacks_before = kernel_dsack_old_sent();
     if (!dsacks_before) {
         GTEST_SKIP() << "/proc/net/netstat has no TCPDSACKOldSent in its TcpExt rows";
@@ -2314,7 +2315,7 @@ TEST_F(TcpTapRecovery, ReorderingWithinABurstIsSeenAndNotResent) {
         << "the stack raised no Accepted within " << patience().count() << " ms";
     const auto& c = *side.connection();
     ASSERT_TRUE(c.sack()) << "the kernel offers SACK-permitted by default";
-    const std::size_t mss = c.mss();
+    const std::size_t mss = c.payload_mss();
     const auto payload    = numbered_words(recovery_size);
     KernelReader reader{kernel.fd(), false};
     side.offer(payload);

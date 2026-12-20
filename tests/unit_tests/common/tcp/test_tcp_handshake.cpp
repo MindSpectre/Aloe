@@ -233,7 +233,7 @@ TEST_P(TcpHandshake, PassiveOpen) {
     EXPECT_EQ(&tcp_->connection(0), &c);
     EXPECT_EQ(c.local(), (aloe::tcp::Endpoint{aloe::testing::stack_ip, aloe::testing::tcp_listen_port}));
     EXPECT_EQ(c.remote(), (aloe::tcp::Endpoint{aloe::testing::harness_ip, aloe::testing::tcp_peer_port}));
-    EXPECT_EQ(c.mss(), aloe::testing::tcp_fabric_mss);
+    EXPECT_EQ(c.payload_mss(), aloe::testing::tcp_fabric_mss);
     EXPECT_EQ(c.committed(), iss + 1U);
     EXPECT_EQ(c.acknowledged(), iss + 1U);
     EXPECT_EQ(c.unacknowledged(), 0U);
@@ -614,7 +614,7 @@ TEST_P(TcpHandshake, ASynAtTheFloorIsAccepted) {
     peer_.set_timestamps(100);
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->mss(), 36U) << "48 less the timestamp option";
+    EXPECT_EQ(c->payload_mss(), 36U) << "48 less the timestamp option";
     EXPECT_EQ(c->receive_budget(), 9216U) << "512 * 36 / 2: no budget of zero";
     EXPECT_EQ(tcp_->counters().handshakes_refused_mss, 0U);
 }
@@ -638,7 +638,7 @@ TEST_P(TcpHandshake, ASynWithoutAnMssOptionIsFiveThirtySix) {
     peer_.spec().mss = std::nullopt;
     auto* c          = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->mss(), aloe::tcp::default_peer_mss);
+    EXPECT_EQ(c->payload_mss(), aloe::tcp::default_peer_mss);
     EXPECT_EQ(tcp_->counters().handshakes_refused_mss, 0U);
 }
 
@@ -915,7 +915,7 @@ TEST_P(TcpHandshake, UnresolvedFinClosesAnEstablishedConnection) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     advance(121s);  // past the table's expiry: the harness's MAC is forgotten and nobody answers for it again
-    c->close();
+    c->shutdown_write();
     EXPECT_EQ(c->state(), aloe::tcp::State::FinWait1);
     EXPECT_EQ(tcp_->counters().send_unresolved, 1U) << "the FIN waits for ARP";
     for (int poll = 0; poll < 300; ++poll) {
@@ -1163,10 +1163,10 @@ TEST_P(TcpHandshake, ConfigValidation) {
     const Tcp capped{
         ip_, wheel_, Config{.receive_segments = 1000, .window_scaling = false}
     };
-    EXPECT_EQ(capped.byte_budget(), 65535U) << "the byte budget never passes the wire window";
+    EXPECT_EQ(capped.max_receive_budget(), 65535U) << "the byte budget never passes the wire window";
     const Tcp scaled{ip_, wheel_, Config{.receive_segments = 1000}};
-    EXPECT_EQ(scaled.byte_budget(), 730000U) << "1000 * 1460 / 2, within 65535 << 4";
-    EXPECT_EQ(capped.mss(), aloe::testing::tcp_fabric_mss);
+    EXPECT_EQ(scaled.max_receive_budget(), 730000U) << "1000 * 1460 / 2, within 65535 << 4";
+    EXPECT_EQ(capped.advertised_mss(), aloe::testing::tcp_fabric_mss);
     EXPECT_EQ(capped.capacity(), 1024U);
     EXPECT_EQ(wheel_.pending(), 0U) << "construction arms nothing";
 }
@@ -1489,10 +1489,10 @@ TEST_P(TcpHandshake, ASynAckWithDataKeepsItsWindowUnscaled) {
     ASSERT_EQ(c.state(), aloe::tcp::State::Established);
     EXPECT_EQ(c.unread().size_bytes(), 1U) << "the SYN-ACK's byte, through the synchronized path";
     EXPECT_EQ(c.peer_window_shift(), 7U);
-    EXPECT_EQ(c.writable(), 1000U) << "the SYN-ACK's field is bytes, its payload notwithstanding";
+    EXPECT_EQ(c.writable_bytes(), 1000U) << "the SYN-ACK's field is bytes, its payload notwithstanding";
     std::ignore = collect();
     receive(peer_.segment(TcpFlags{TcpFlag::Ack}, {}, peer_.snd_nxt() + 2U, c.committed()));
-    EXPECT_EQ(c.writable(), 1460U) << "the next segment's field of 1000 is 128000 bytes";
+    EXPECT_EQ(c.writable_bytes(), 1460U) << "the next segment's field of 1000 is 128000 bytes";
 }
 
 TEST_P(TcpHandshake, AnUnacceptableAckInSynSentDrawsAResetUnlessItIsAReset) {

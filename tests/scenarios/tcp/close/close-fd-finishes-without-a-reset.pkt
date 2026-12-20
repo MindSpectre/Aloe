@@ -1,4 +1,4 @@
-// close(4) with nothing unread is Linux's close(2): the brick's close(), then release(), which hands the connection to
+// close(4) with nothing unread is Linux's close(2): the brick's shutdown_write(), then release(), which hands the connection to
 // the stack instead of resetting it. The stack finishes the close on its own: the peer does not acknowledge the FIN,
 // so it goes again at +0.2 (a handshake with a zero round trip leaves the RTO at rto_min, 200 ms; the TS clock counts
 // milliseconds from the SYN-ACK's 0), then the peer's ACK and its FIN, which is acknowledged at once since our close

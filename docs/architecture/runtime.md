@@ -101,20 +101,20 @@ per packet.
   backlog connection is released, which resets it, the record is free for another port, and a handshake still
   in flight is released when it completes. `tcp()` and `context()` reach what it was built over.
 - **`aloe::runtime::Stream<Stack>`** -- a move-only owner of one connection. The synchronous members
-  (`unread`, `consume`, `peer_closed`, `writable()`, `prepare`, `commit`, `committed`, `acknowledged`,
-  `unacknowledged`, `events`, `state`, `local`, `remote`, `mss`) forward to the brick's connection. The
+  (`unread`, `consume`, `peer_closed`, `writable_bytes()`, `prepare`, `commit`, `committed`, `acknowledged`,
+  `unacknowledged`, `events`, `state`, `local`, `remote`, `payload_mss`, `shutdown_write`) forward to the brick's connection. The
   senders are `readable(n)`, `writable(n)`, `acked(sequence)`, `closed()`, `send(bytes)` and `close()`.
   `cancel()`, `deadline(when)` and `release()` go through the owner, and the destructor releases, so a task
   that returns for any reason lets its connection go. The release is the brick's (see the [TCP page](tcp.md)): a task
   that awaited `close()` leaves its connection in `TimeWait` until the wait ends, or `Closed` when the peer closed
-  first or the close failed; one that called the brick's `close()` and returned leaves a close under way, which the
+  first or the close failed; one that called `shutdown_write()` and returned leaves a close under way, which the
   stack finishes with no RST, provided nothing is unread; one that returns with the connection still open, or with
   bytes unread while its close is under way, resets it and frees the slot at once; and one whose connection already
   ended frees the slot with nothing sent. A moved-from or released handle is inert.
 - **`connection()` versus the senders.** `stream.connection().try_send(bytes)` returns the number of bytes
   accepted immediately. `co_await stream.send(bytes)` waits until all bytes are committed or the operation
-  ends with an error or cancellation. `stream.connection().close()` initiates a half-close, and
-  `co_await stream.close()` also waits for completion. `writable()` queries the available credit and
+  ends with an error or cancellation. `stream.shutdown_write()` initiates a half-close, and
+  `co_await stream.close()` also waits for completion. `writable_bytes()` queries the available credit and
   `writable(n)` returns a sender. Only the underlying connection models `stream::IsStream`.
 - **All lifecycle calls go through the owner.** A connection managed by `Streams` is cancelled, given a
   deadline and released through `Streams` or its handle, never through the brick directly, so the wait slot

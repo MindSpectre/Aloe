@@ -31,7 +31,7 @@ namespace aloe::stream {
      *
      * Reading is a view and `consume`; writing is `prepare` into the layer's next unit of
      * transmission and `commit`. Events are edges inspected through `events()` and drained by the
-     * owning stack's `poll_event()`; `unread()`, `writable()` and `peer_closed()` are levels.
+     * owning stack's `poll_event()`; `unread()`, `writable_bytes()` and `peer_closed()` are levels.
      * `prepare(n)` returns at most `n` bytes.
      */
     template <typename S>
@@ -41,10 +41,10 @@ namespace aloe::stream {
         { const_stream.unread() } -> IsReadView;
         { stream.consume(count) } -> std::same_as<void>;
         { const_stream.peer_closed() } -> std::same_as<bool>;
-        { const_stream.writable() } -> std::same_as<std::size_t>;
+        { const_stream.writable_bytes() } -> std::same_as<std::size_t>;
         { stream.prepare(count) } -> std::same_as<std::optional<std::span<std::byte>>>;
         { stream.commit(count) } -> std::same_as<bool>;
-        { stream.close() } -> std::same_as<void>;
+        { stream.shutdown_write() } -> std::same_as<void>;
         { stream.abort() } -> std::same_as<void>;
         { stream.release() } -> std::same_as<void>;
     };

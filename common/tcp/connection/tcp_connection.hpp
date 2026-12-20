@@ -75,8 +75,8 @@ namespace aloe::tcp {
         }
         /// The payload a segment carries: the smaller of the peer's MSS option and ours, less the timestamp option
         /// once the connection sends it. The SYN's MSS option keeps the full value.
-        [[nodiscard]] std::uint16_t mss() const noexcept {
-            return block_.mss();
+        [[nodiscard]] std::uint16_t payload_mss() const noexcept {
+            return block_.payload_mss();
         }
         /// RFC 7323 timestamps were negotiated: both ends offered them in the handshake and the config allows them.
         [[nodiscard]] bool timestamps() const noexcept {
@@ -120,8 +120,8 @@ namespace aloe::tcp {
         [[nodiscard]] std::size_t out_of_order_bytes() const noexcept {
             return block_.reassembly.bytes();
         }
-        /// The receive budget the handshake settled: half of what `receive_segments` full segments of `mss()` hold, or
-        /// `receive_window`, within what the window field states.
+        /// The receive budget the handshake settled: half of what `receive_segments` full segments of `payload_mss()`
+        /// hold, or `receive_window`, within what the window field states.
         [[nodiscard]] std::uint32_t receive_budget() const noexcept {
             return block_.window.budget();
         }
@@ -133,10 +133,10 @@ namespace aloe::tcp {
         /// The MSS, within what the two windows allow: the peer's window less `unacknowledged()`, and the congestion
         /// window less `in_flight()`. In Established or CloseWait with no prepare open, the queue below the send cap
         /// and nothing marked lost that is still to be resent (`lost_bytes()`), else zero.
-        [[nodiscard]] std::size_t writable() const noexcept {
-            return block_.stack.writable(block_);
+        [[nodiscard]] std::size_t writable_bytes() const noexcept {
+            return block_.stack.writable_bytes(block_);
         }
-        /// A span of at most `writable()` bytes inside a fresh packet, or nothing. One prepare at a time.
+        /// A span of at most `writable_bytes()` bytes inside a fresh packet, or nothing. One prepare at a time.
         [[nodiscard]] std::optional<std::span<std::byte>> prepare(const std::size_t count) noexcept {
             return block_.stack.prepare(block_, count);
         }
@@ -185,8 +185,8 @@ namespace aloe::tcp {
         }
 
         /// FIN after what was committed; no more sends. Nothing outside Established and CloseWait.
-        void close() noexcept {
-            block_.stack.close(block_);
+        void shutdown_write() noexcept {
+            block_.stack.shutdown_write(block_);
         }
         /// RST now, Closed raised. Nothing in Closed, and nothing in TimeWait, where nothing is left to take back.
         void abort() noexcept {

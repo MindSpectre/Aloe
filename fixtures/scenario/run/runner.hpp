@@ -145,8 +145,8 @@ namespace aloe::scenario {
         [[nodiscard]] Outcome call_write(const Event& event, const CallLine& call);
         [[nodiscard]] Outcome call_read(const Event& event, const CallLine& call);
         /// Linux's close(2), as its `__tcp_close` takes a connection: on a connection with bytes unread `release()`
-        /// alone, which resets; otherwise `close()` and then `release()`, which leaves the close to the stack. Closing
-        /// a listener unlistens. The descriptor's number is free at once.
+        /// alone, which resets; otherwise `shutdown_write()` and then `release()`, which leaves the close to the stack.
+        /// Closing a listener unlistens. The descriptor's number is free at once.
         [[nodiscard]] Outcome call_close(const Event& event, const CallLine& call);
         [[nodiscard]] Outcome call_shutdown(const Event& event, const CallLine& call);
 

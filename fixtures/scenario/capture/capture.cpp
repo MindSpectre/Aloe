@@ -211,7 +211,7 @@ namespace aloe::scenario {
             const auto& connection = *bound.connection;
             CapturedConnection record{.descriptor           = bound.descriptor,
                                       .state                = std::string{state_name(connection.state())},
-                                      .mss                  = connection.mss(),
+                                      .mss                  = connection.payload_mss(),
                                       .timestamps           = connection.timestamps(),
                                       .sack                 = connection.sack(),
                                       .window_scaling       = connection.window_scaling(),

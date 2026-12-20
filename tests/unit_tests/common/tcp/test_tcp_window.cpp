@@ -164,7 +164,7 @@ namespace {
 TEST_P(TcpWindow, OneByteCostsOneByteOfCreditAndKeepsTheEdge) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(tcp_->byte_budget(), 373760U) << "half of 512 packets at MSS 1460, within 65535 << 3";
+    EXPECT_EQ(tcp_->max_receive_budget(), 373760U) << "half of 512 packets at MSS 1460, within 65535 << 3";
     EXPECT_EQ(c->receive_budget(), budget) << "a peer without window scaling: capped at the unscaled field";
     const TcpSequence initial_edge = TcpSequence{aloe::testing::tcp_peer_isn + 1} + budget;
     receive(peer_.data(aloe::frames::pattern(1)));
@@ -319,7 +319,7 @@ TEST_P(TcpWindow, ReopeningAfterTheCapStillWaitsForAFullSegmentOfCredit) {
 TEST_P(TcpWindow, BudgetIsCappedAtTheWireMaximum) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(tcp_->byte_budget(), 373760U) << "half of 512 slots: the stack's largest budget, under its shift";
+    EXPECT_EQ(tcp_->max_receive_budget(), 373760U) << "half of 512 slots: the stack's largest budget, under its shift";
     EXPECT_EQ(c->receive_budget(), 65535U) << "the peer offered no window scaling: the unscaled field caps it";
     EXPECT_EQ(peer_.stack_window(), 65535U);
 }
@@ -420,7 +420,7 @@ TEST_P(TcpWindow, APeerWithASmallMssIsAcknowledgedEverySecondSegment) {
     aloe::frames::TcpPeer small{spec, TcpSequence{aloe::testing::tcp_peer_isn}};
     auto* c = open_passive(small);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->mss(), 536U);
+    EXPECT_EQ(c->payload_mss(), 536U);
     receive(small.data(aloe::frames::pattern(536)));
     EXPECT_TRUE(collect_queued().empty());
     receive(small.data(aloe::frames::pattern(536)));
@@ -579,7 +579,7 @@ TEST_P(TcpWindow, TheWindowFieldOfARefusedSegmentIsRead) {
     auto* c = open_with_a_closed_window(peer_);
     ASSERT_NE(c, nullptr);
     ASSERT_NO_FATAL_FAILURE(send_unacknowledged(*c, peer_, 1000));
-    ASSERT_EQ(c->writable(), 0U) << "the peer's window of 1000 is full";
+    ASSERT_EQ(c->writable_bytes(), 0U) << "the peer's window of 1000 is full";
     while (poll().has_value()) {}
     // Refused data that acknowledges nothing new and states the window as it stands.
     receive(data_at(peer_, 100, peer_.snd_nxt(), c->acknowledged()));
@@ -591,7 +591,7 @@ TEST_P(TcpWindow, TheWindowFieldOfARefusedSegmentIsRead) {
     receive(data_at(peer_, 100, peer_.snd_nxt(), c->acknowledged()));
     EXPECT_EQ(tcp_->counters().dropped_out_of_window, 2U);
     EXPECT_TRUE(c->events().writable()) << "the window twice the last opens room";
-    EXPECT_EQ(c->writable(), 1000U);
+    EXPECT_EQ(c->writable_bytes(), 1000U);
     EXPECT_EQ(c->unacknowledged(), 1000U);
     EXPECT_EQ(collect_queued().size(), 1U) << "answered at once again in the same tick: data is never limited";
     EXPECT_EQ(tcp_->counters().acks_rate_limited, 0U);

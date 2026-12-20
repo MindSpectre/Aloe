@@ -67,7 +67,7 @@ Aloe.trace({
     {
       "lane": "transmitter",
       "from": "app",
-      "call": "Transmitter::writable",
+      "call": "Transmitter::writable_bytes",
       "at": "common/tcp/stack/detail/transmitter.hpp",
       "text": "How much may go now: at most one segment, and no more than the room the peer's window and the congestion window leave after what is in flight, within the send cap. Nothing is in flight, so 988."
     },
@@ -306,7 +306,7 @@ Aloe.trace({
       "lane": "ack",
       "call": "NewReno::on_ack",
       "at": "common/tcp/congestion/newreno.hpp",
-      "text": "The policy hears of 988 bytes acknowledged. In slow start it grows only while the window is in use: less than twice the largest flight of the round (Linux's tcp_is_cwnd_limited). 9880 is more than 2 × 2500, the application was the limit, and the window stays. Acked is raised; Writable is not, since writable() was already a whole segment.",
+      "text": "The policy hears of 988 bytes acknowledged. In slow start it grows only while the window is in use: less than twice the largest flight of the round (Linux's tcp_is_cwnd_limited). 9880 is more than 2 × 2500, the application was the limit, and the window stays. Acked is raised; Writable is not, since writable_bytes() was already a whole segment.",
       "set": {
         "events": {
           "raised": "Acked, drained by the loop"

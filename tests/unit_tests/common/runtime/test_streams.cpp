@@ -295,7 +295,7 @@ TEST_F(StreamsTest, EverySenderValueAndError) {
     auto parked_op = ex::connect(second.closed(), parked.receiver());
     ex::start(parked_op);
     EXPECT_EQ(parked.completions, 0) << "parked";
-    second.connection().close();  // the brick's synchronous close, reached through connection()
+    second.shutdown_write();  // initiate the FIN while closed() waits
     frames = on_the_wire();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_TRUE(frames[0].tcp->flags.has(TcpFlag::Fin));
@@ -342,7 +342,7 @@ TEST_F(StreamsTest, ClosedSeesUndrainedTimeout) {
     Stream stream = accept_one(peer_);
     ASSERT_TRUE(stream.valid());
     std::ignore = on_the_wire();
-    stream.connection().close();  // a FIN the peer never acknowledges
+    stream.shutdown_write();  // a FIN the peer never acknowledges
     // The retransmission timer runs on the shard's wheel: the FIN goes again on the RTO, doubling up to rto_max, and
     // TimedOut follows data_retries resends, about 930 s in these one-second steps, inside run_once with no wake after.
     for (int second = 0; second < 1024 && stream.state() != aloe::tcp::State::Closed; ++second) {
@@ -364,7 +364,7 @@ TEST_F(StreamsTest, ClosedStartedWhileClosedIsPendingInTheWaitCompletes) {
     Stream stream = accept_one(peer_);
     ASSERT_TRUE(stream.valid());
     std::ignore = on_the_wire();
-    stream.connection().close();  // the brick's close: no Closed wait is parked
+    stream.shutdown_write();  // no Closed wait is parked
     const auto fin = on_the_wire();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -483,6 +483,29 @@ TEST_F(StreamsTest, AcceptedBacklogAndListenerErrors) {
     EXPECT_EQ(in_use.value->error(), Error::Refused) << "listened outside Streams: not ours to serve";
 }
 
+TEST_F(StreamsTest, ShutdownWriteStillAllowsThePeerToReply) {
+    Stream stream = accept_one(peer_);
+    ASSERT_TRUE(stream.valid());
+    EXPECT_EQ(stream.payload_mss(), 1460U);
+    stream.shutdown_write();
+    EXPECT_EQ(stream.writable_bytes(), 0U);
+    const auto fin = on_the_wire();
+    ASSERT_EQ(fin.size(), 1U);
+    ASSERT_TRUE(fin.front().tcp);
+    ASSERT_TRUE(fin.front().tcp->flags.has(TcpFlag::Fin));
+    peer_.see(fin.front());
+
+    Slot<Bytes> readable;
+    auto op = ex::connect(stream.readable(2), readable.receiver());
+    ex::start(op);
+    receive(peer_.data(text("ok")));
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(readable.value, Bytes{2U});
+    EXPECT_EQ(stream.state(), aloe::tcp::State::FinWait2);
+    stream.consume(2);
+    receive(peer_.fin());
+}
+
 TEST_F(StreamsTest, PeerClosedBelowThresholdAndUnreadStaysReadable) {
     Stream stream = accept_one(peer_);
     ASSERT_TRUE(stream.valid());
@@ -504,7 +527,7 @@ TEST_F(StreamsTest, PositiveWritableThreshold) {
     peer_.spec().window = 40;
     Stream stream       = accept_one(peer_);
     ASSERT_TRUE(stream.valid());
-    EXPECT_EQ(stream.writable(), 40U);
+    EXPECT_EQ(stream.writable_bytes(), 40U);
     Slot<Bytes> writable;
     auto op = ex::connect(stream.writable(100), writable.receiver());
     ex::start(op);
@@ -660,8 +683,8 @@ TEST_F(StreamsTest, SendRefusalParksUntilRetryHint) {
     Slot<Bytes> sent;
     auto op = ex::connect(stream.send(bytes), sent.receiver());
     ex::start(op);
-    EXPECT_EQ(sent.completions, 0) << "refused: parked, although writable() is still positive";
-    EXPECT_EQ(stream.writable(), 1460U);
+    EXPECT_EQ(sent.completions, 0) << "refused: parked, although writable_bytes() is still positive";
+    EXPECT_EQ(stream.writable_bytes(), 1460U);
     EXPECT_EQ(run_step(), 1U) << "the retry hint woke it, and the retry was refused again: parked again";
     EXPECT_EQ(sent.completions, 0);
     device_.refuse_transmit = false;

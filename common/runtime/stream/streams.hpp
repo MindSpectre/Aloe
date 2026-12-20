@@ -389,8 +389,8 @@ namespace aloe::runtime {
             }
             if (events.writable()) {
                 if (detail::StreamWait* wait = slot.waits[kind_index(detail::WaitKind::Writable)]) {
-                    if (c.writable() >= wait->threshold) {
-                        queue(*wait, {.value = c.writable()});
+                    if (const auto available = c.writable_bytes(); available >= wait->threshold) {
+                        queue(*wait, {.value = available});
                     }
                 }
             }

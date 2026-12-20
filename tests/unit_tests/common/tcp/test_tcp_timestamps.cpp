@@ -38,7 +38,8 @@ TEST_P(TcpTimestamps, NegotiatedWhenBothOfferAndEverySegmentCarriesTheOption) {
     EXPECT_EQ(syn_ack[0].tcp->data_offset, 36U) << "mss, nop, nop, TS";
     const auto options = options_of(syn_ack[0]);
     ASSERT_TRUE(options.has_value());
-    EXPECT_EQ(options->mss, 1460U);
+    EXPECT_EQ(tcp_->advertised_mss(), 1460U);
+    EXPECT_EQ(options->mss, tcp_->advertised_mss());
     EXPECT_EQ(options->timestamp_echo, 100U);
     peer_.see(syn_ack[0]);
     receive(peer_.ack());
@@ -46,7 +47,9 @@ TEST_P(TcpTimestamps, NegotiatedWhenBothOfferAndEverySegmentCarriesTheOption) {
     ASSERT_TRUE(accepted.has_value());
     auto* c = accepted->connection;
     EXPECT_TRUE(c->timestamps());
-    EXPECT_EQ(c->mss(), 1448U);
+    EXPECT_EQ(c->payload_mss(), 1448U);
+    EXPECT_EQ(c->writable_bytes(), 1448U);
+    EXPECT_LE(c->receive_budget(), tcp_->max_receive_budget());
     ASSERT_EQ(c->try_send(aloe::frames::pattern(1500)), 1500U);
     const auto data = collect();
     ASSERT_EQ(data.size(), 2U) << "1448 and 52";
@@ -60,7 +63,7 @@ TEST_P(TcpTimestamps, OffWhenThePeerOmitsItAndOffByConfig) {
     auto* c = open_passive(peer_);  // the default peer offers no timestamps
     ASSERT_NE(c, nullptr);
     EXPECT_FALSE(c->timestamps());
-    EXPECT_EQ(c->mss(), 1460U);
+    EXPECT_EQ(c->payload_mss(), 1460U);
     configure_tcp({.timestamps = false});
     peer_.set_timestamps(100);
     ASSERT_TRUE(tcp_->listen(aloe::testing::tcp_listen_port).has_value());
@@ -82,7 +85,7 @@ TEST_P(TcpTimestamps, AnActiveOpenOffersAndTakesThePeersAnswer) {
     peer_.set_timestamps(5);
     receive(peer_.syn_ack(syn[0]));
     EXPECT_TRUE(c.timestamps());
-    EXPECT_EQ(c.mss(), 1448U);
+    EXPECT_EQ(c.payload_mss(), 1448U);
     std::ignore    = poll();
     const auto ack = collect();
     ASSERT_EQ(ack.size(), 1U);
@@ -97,7 +100,7 @@ TEST_P(TcpTimestamps, AnActiveOpenAnsweredWithoutTheOptionTurnsItOff) {
     ASSERT_EQ(syn.size(), 1U);
     receive(peer_.syn_ack(syn[0]));
     EXPECT_FALSE((*connected)->timestamps());
-    EXPECT_EQ((*connected)->mss(), 1460U);
+    EXPECT_EQ((*connected)->payload_mss(), 1460U);
     std::ignore    = poll();
     const auto ack = collect();
     ASSERT_EQ(ack.size(), 1U);

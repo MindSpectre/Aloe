@@ -151,7 +151,7 @@ Aloe.map({
             "summary": "TCP as a brick over IP: the handshake both ways, data held as received packets, SACK, window scaling, reliable send, RACK-TLP, NewReno, RFC 5961.",
             "types": [
                 "tcp::Stack<Ip, CongestionControl, IcmpErrors, Mtu> — a facade over Receiver, ErrorProcessor, AckProcessor, Lifecycle and Transmitter",
-                "tcp::Connection — one connection, a stream: unread, consume, prepare, commit, close",
+                "tcp::Connection — one connection, a stream: unread, consume, writable_bytes, prepare, commit, shutdown_write",
                 "tcp::ReadView<Packet> — iterate over chunks and count unread bytes with size_bytes()",
                 "tcp::TcpConfig, tcp::TcpCounters",
                 "tcp::NewReno, tcp::NoCongestionControl"

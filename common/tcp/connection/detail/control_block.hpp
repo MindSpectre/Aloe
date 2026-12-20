@@ -109,7 +109,7 @@ namespace aloe::tcp::detail {
 
         /// The payload a segment carries: the smaller of the peer's MSS option and ours, less the timestamp option
         /// once the connection sends it. The SYN's MSS option keeps the full value.
-        [[nodiscard]] std::uint16_t mss() const noexcept {
+        [[nodiscard]] std::uint16_t payload_mss() const noexcept {
             return StackT::MtuPolicy::payload_mss(local_mss, send.peer_mss, timestamps_negotiated());
         }
         /// RFC 7323 timestamps were negotiated: both ends offered them in the handshake and the config allows them.

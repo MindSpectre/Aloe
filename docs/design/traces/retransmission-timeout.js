@@ -248,7 +248,7 @@ Aloe.trace({
     {
       "lane": "lifecycle",
       "from": "app",
-      "call": "Lifecycle::close",
+      "call": "Lifecycle::shutdown_write",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
       "text": "Two seconds later the program closes: the FIN, on its reserved node, kept and lent like data.",
       "wire": {

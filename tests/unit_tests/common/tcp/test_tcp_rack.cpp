@@ -704,7 +704,7 @@ TEST_P(TcpRackBrick, AHoleAboveRecoverIsMarkedByTheReorderingTimerNotByTheRto) {
 TEST_P(TcpRackBrick, ALossFoundOnTheAckThatEndsRecoveryBeginsTheNext) {
     auto* c = open_passive(peer_, 10ms);
     ASSERT_NE(c, nullptr);
-    const std::uint32_t mss = c->mss();
+    const std::uint32_t mss = c->payload_mss();
     ASSERT_EQ(mss, 1448U);
     ASSERT_EQ(c->try_send(aloe::frames::pattern(10U * mss)), 10U * mss);  // the initial window, 14480
     sent = collect();

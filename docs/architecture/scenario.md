@@ -153,8 +153,8 @@ and line, never silently:
 | `connect(n, ..., ...) = 0`, or `= -1 EINPROGRESS (...)`                  | `tcp.connect` to the harness's peer at the call's stamp; `n` becomes the connection. A `ConnectError` fails with its name.                                                                   |
 | `write(n, ..., count) = m`, `send(n, ..., count, 0) = m`                 | `prepare` and `commit` while `prepare` allows, up to `count` bytes filled with `frames::pattern`. Passes when the bytes accepted equal `m`, which may be fewer than `count`.                 |
 | `read(n, ..., count) = m`, `recv(n, ..., count, 0) = m`                  | `m > 0` needs `min(unread, count) == m` and consumes `m` bytes; `m == 0` needs the peer's FIN with nothing unread; `-1` needs its errno word's condition. Nothing unread yet is unsatisfied. |
-| `close(n) = 0`                                                           | On a listener, `unlisten`. On a connection, Linux's `close(2)`: with bytes unread `release()` alone, a RST; else `close()` then `release()`, the stack ending it. `n` is free at once.       |
-| `shutdown(n, SHUT_WR) = 0`                                               | `close()` on the connection, which stays readable.                                                                                                                                           |
+| `close(n) = 0`                                                           | On a listener, `unlisten`. On a connection, Linux's `close(2)`: with bytes unread `release()` alone, a RST; else `shutdown_write()` then `release()`, the stack ending it. `n` is free at once.       |
+| `shutdown(n, SHUT_WR) = 0`                                               | `shutdown_write()` on the connection, which stays readable.                                                                                                                                           |
 | anything else                                                            | Fails as `unbound call <name>`: `getsockopt`, `poll`, `epoll_*`, `ioctl`, `sendfile` and the rest.                                                                                           |
 
 The errno words a `read` or `recv` of `-1` may expect: `EAGAIN` (a live connection, nothing unread, the peer
@@ -346,7 +346,7 @@ Each script asserts the TCP of today: a SYN with `<mss 1460,sackOK,TS val 0 ecr 
 what the script's SYN offered, `<mss 1460,nop,nop,TS val 0 ecr ...>` to the MSS and the timestamps alone, which most
 scripts offer; `<nop,nop,TS ...>` on every later segment of a connection that negotiated timestamps, followed on a pure
 ACK by `nop,nop,sack ...` while blocks are held or a duplicate is owed; windows from a budget of half of what 512 slots
-of `mss()` hold, or as many as a script's `--tcp_receive_segments` names, 65535 bytes to a peer that does not scale and
+of `payload_mss()` hold, or as many as a script's `--tcp_receive_segments` names, 65535 bytes to a peer that does not scale and
 370688 in units of 8 to one that does; the SYN's schedule of 1, 3, 7, 15 and 31 seconds after the first send with
 `TimedOut` at 63; data and the FIN resent on the measured RTO, from 200 ms after a handshake with no round trip; on a
 connection whose peer offers `sackOK`, the peer's blocks read, RACK's marks and a tail probe of the last segment sent,

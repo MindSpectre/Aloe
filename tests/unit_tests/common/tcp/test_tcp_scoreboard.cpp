@@ -681,7 +681,7 @@ TEST_F(TcpScoreboard, WrapsAcrossTheTopOfTheSequenceSpace) {
 TEST_P(TcpScoreboardBrick, AnAckWithABlockMarksItsEntries) {
     auto* c = open_and_send();
     ASSERT_NE(c, nullptr);
-    const std::size_t writable = c->writable();
+    const std::size_t writable = c->writable_bytes();
     receive(peer_.sack(at(0), Blocks{range(200, 300)}));
     EXPECT_FALSE(tcp_->sent_segment(*c, 1).reported);
     EXPECT_TRUE(tcp_->sent_segment(*c, 2).reported);
@@ -693,7 +693,7 @@ TEST_P(TcpScoreboardBrick, AnAckWithABlockMarksItsEntries) {
     EXPECT_EQ(tcp_->counters().duplicate_sacks_received, 0U);
     EXPECT_TRUE(collect().empty()) << "nothing is resent";
     EXPECT_EQ(tcp_->counters().fast_retransmits, 0U);
-    EXPECT_EQ(c->writable(), writable) << "the MSS before and after: the report only widened the room";
+    EXPECT_EQ(c->writable_bytes(), writable) << "the MSS before and after: the report only widened the room";
 }
 
 TEST_P(TcpScoreboardBrick, ABlockACorrectPeerNeverSendsMarksNothing) {
@@ -822,12 +822,12 @@ TEST_P(TcpScoreboardBrick, AReportedHeadAcknowledgedInPartAndResentKeepsTheTotal
 // model receiver, which answers every segment that reaches it; then again over a second connection, to a peer that
 // offers timestamps, whose echoes undo what the first's reports alone cannot, and whose option leaves an answer room
 // for three blocks where the first has four. The tail probe waits two round trips, its allowance at zero. In each of
-// the first 1000 steps the application writes, one time in eight, a burst of up to eight segments of 1 to `mss()`
-// bytes, as far as `writable()` allows: flights with tails, and gaps after them. The 1000 steps left cover a resend
-// lost twice, two RTOs of 205 and 410 ms. After every step what is in flight is within what is unacknowledged, the
-// totals agree with the marks of the entries, no segment that left starts an entry the scoreboard held as received,
-// and every byte the receiver got is the stream's; at the end every byte written arrived in order, the queue is empty
-// and the connection is open.
+// the first 1000 steps the application writes, one time in eight, a burst of up to eight segments of 1 to
+// `payload_mss()` bytes, as far as `writable_bytes()` allows: flights with tails, and gaps after them. The 1000 steps
+// left cover a resend lost twice, two RTOs of 205 and 410 ms. After every step what is in flight is within what is
+// unacknowledged, the totals agree with the marks of the entries, no segment that left starts an entry the scoreboard
+// held as received, and every byte the receiver got is the stream's; at the end every byte written arrived in order,
+// the queue is empty and the connection is open.
 TEST_P(TcpScoreboardBrick, ARandomChannelNeverBreaksTheScoreboard) {
     constexpr int steps         = 2000;
     constexpr int writing_steps = 1000;
@@ -853,7 +853,7 @@ TEST_P(TcpScoreboardBrick, ARandomChannelNeverBreaksTheScoreboard) {
         auto* c                     = open_passive(peer, std::chrono::milliseconds{10});
         ASSERT_NE(c, nullptr);
         const TcpSequence base = c->committed();  // the stream's first byte
-        const std::size_t mss  = c->mss();
+        const std::size_t mss  = c->payload_mss();
         ModelReceiver receiver{run.blocks};
         ModelChannel channel;
         std::uint32_t offered         = 0;
@@ -880,9 +880,9 @@ TEST_P(TcpScoreboardBrick, ARandomChannelNeverBreaksTheScoreboard) {
             SCOPED_TRACE(step);
             if (step < writing_steps && std::uniform_int_distribution<int>{0, 7}(engine) == 0) {
                 const int writes = std::uniform_int_distribution<int>{1, 8}(engine);
-                for (int write = 0; write < writes && c->writable() > 0; ++write) {
+                for (int write = 0; write < writes && c->writable_bytes() > 0; ++write) {
                     const std::size_t size =
-                        std::min(std::uniform_int_distribution<std::size_t>{1, mss}(engine), c->writable());
+                        std::min(std::uniform_int_distribution<std::size_t>{1, mss}(engine), c->writable_bytes());
                     std::vector<std::byte> bytes(size);
                     for (std::size_t at = 0; at < size; ++at) {
                         bytes[at] = stream_byte(offered + static_cast<std::uint32_t>(at));

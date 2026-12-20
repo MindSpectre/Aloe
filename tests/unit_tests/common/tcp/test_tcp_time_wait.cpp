@@ -55,7 +55,7 @@ namespace {
 
         /**
          * A passive open from `peer` with `unread` bytes of the peer's held unread, then the close this side begins:
-         * `close()`, the peer's ACK of our FIN, every event so far drained, the peer's FIN, and the two frames
+         * `shutdown_write()`, the peer's ACK of our FIN, every event so far drained, the peer's FIN, and the two frames
          * collected, our FIN and our ACK of the peer's FIN, which the peer sees. `PeerClosed` and `Closed` are left
          * pending. Null, with the failure added, when the connection did not reach TimeWait so.
          */
@@ -67,10 +67,10 @@ namespace {
             if (unread > 0) {
                 this->receive(peer.data(aloe::frames::pattern(unread)));
             }
-            c->close();
+            c->shutdown_write();
             const auto fin = this->collect();
             if (fin.size() != 1 || !fin[0].tcp->flags.has(TcpFlag::Fin)) {
-                ADD_FAILURE() << "close() sent no lone FIN: " << fin.size() << " frames";
+                ADD_FAILURE() << "shutdown_write() sent no lone FIN: " << fin.size() << " frames";
                 return nullptr;
             }
             this->receive(peer.ack(fin[0]));
@@ -154,7 +154,7 @@ TEST_P(TcpTimeWait, TheCloserEntersTimeWait) {
 TEST_P(TcpTimeWait, ASimultaneousCloseEntersItOnTheAck) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.fin());  // crosses ours: it acknowledges nothing new
@@ -171,7 +171,7 @@ TEST_P(TcpTimeWait, ASimultaneousCloseEntersItOnTheAck) {
 TEST_P(TcpTimeWait, TheSegmentThatCompletesTheCloseTakesNothingMore) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.fin());
@@ -191,7 +191,7 @@ TEST_P(TcpTimeWait, TheSegmentThatCompletesTheCloseTakesNothingMore) {
 TEST_P(TcpTimeWait, AFinThatAcknowledgesOursEntersItInOneSegment) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     peer_.see(fin[0]);
@@ -208,7 +208,7 @@ TEST_P(TcpTimeWait, TheSecondCloserDoesNot) {
     ASSERT_NE(c, nullptr);
     receive(peer_.fin());
     ASSERT_EQ(c->state(), State::CloseWait);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -234,7 +234,7 @@ TEST_P(TcpTimeWait, CloseAndAbortDoNothingInTheWait) {
     ASSERT_NE(c, nullptr);
     ASSERT_TRUE(poll().has_value()) << "PeerClosed and Closed";
     const TcpCounters counted = counters();
-    c->close();
+    c->shutdown_write();
     c->abort();
     EXPECT_TRUE(collect().empty()) << "no FIN, no RST";
     EXPECT_EQ(c->state(), State::TimeWait);
@@ -329,7 +329,7 @@ TEST_P(TcpTimeWait, TheWaitStartsWithNoLimiterStamp) {
     ASSERT_EQ(counters().acks_rate_limited, 0U);
     // The close this side began completes at 100 ms, within the 500 ms of that stamp.
     advance(100ms);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -833,7 +833,7 @@ TEST_P(TcpTimeWait, AReleasedWaitFreesItsSlot) {
 TEST_P(TcpTimeWait, AReleasedConnectionEntersTheWaitOnItsOwn) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     const std::uint32_t index = c->index();
@@ -963,7 +963,7 @@ TEST_P(TcpTimeWait, ConnectDuringTheWaitTakesTheNextPort) {
     auto* c = open_active(peer_);
     ASSERT_NE(c, nullptr);
     const std::uint16_t waiting_port = c->local().port;
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -985,7 +985,7 @@ TEST_P(TcpTimeWait, ConnectWithEveryPortWaitingAnswersNoPortUntilTheWaitEnds) {
     auto* c = open_active(peer_);
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->local().port, only);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -1155,7 +1155,7 @@ TEST_P(TcpTimeWait, TheNextConnectionOnAFreedSlotStartsClean) {
     EXPECT_EQ(fresh->state(), State::Established);
     receive(next.fin());
     ASSERT_EQ(fresh->state(), State::CloseWait);
-    fresh->close();
+    fresh->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(next.ack(fin[0]));

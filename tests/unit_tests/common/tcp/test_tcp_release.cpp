@@ -19,14 +19,14 @@
 #include <tcp_fixture.hpp>
 
 // `release()` during a close (the life-cycle design, "Ownership: what `release()` means" and "A released connection"):
-// after `close()`, in FinWait1, FinWait2, Closing or LastAck with nothing unread, the stack takes the connection and
-// finishes the close, with no RST; with bytes unread `release()` resets, as Linux's `__tcp_close` does. A released
-// connection raises no event and takes no payload; it ends when its close completes, when data arrives before the
-// peer's FIN (a RST built from the segment; after the FIN data is refused, as on an owned connection), when its resends
-// reach the smaller of `released_retries` and `data_retries` or the user timeout, when in FinWait2 the peer's FIN does
-// not come within `max(fin_wait2_timeout, 3.5 RTO)`, when the final ACK grace expires or when the peer resets it. A
-// fixture's handshake has a round trip of zero, so the RTO is `rto_min`, 200 ms, doubling, and the wheel fires a timer
-// once per advance: time moves in steps of at most one interval of the schedule under test.
+// after `shutdown_write()`, in FinWait1, FinWait2, Closing or LastAck with nothing unread, the stack takes the
+// connection and finishes the close, with no RST; with bytes unread `release()` resets, as Linux's `__tcp_close` does.
+// A released connection raises no event and takes no payload; it ends when its close completes, when data arrives
+// before the peer's FIN (a RST built from the segment; after the FIN data is refused, as on an owned connection), when
+// its resends reach the smaller of `released_retries` and `data_retries` or the user timeout, when in FinWait2 the
+// peer's FIN does not come within `max(fin_wait2_timeout, 3.5 RTO)`, when the final ACK grace expires or when the peer
+// resets it. A fixture's handshake has a round trip of zero, so the RTO is `rto_min`, 200 ms, doubling, and the wheel
+// fires a timer once per advance: time moves in steps of at most one interval of the schedule under test.
 namespace {
 
     using namespace std::chrono_literals;
@@ -71,9 +71,10 @@ namespace {
     protected:
         /**
          * A passive open from `peer` with `unread` bytes of the peer's held unread, taken to `state`: FinWait1 by
-         * `close()`, FinWait2 by the peer's ACK of our FIN, Closing by the peer's FIN before that ACK, LastAck by the
-         * peer's FIN and then `close()`. Everything the stack sent is collected and every event drained, so the test
-         * starts from silence; the peer saw our FIN only in FinWait2. Null, with the failure added, otherwise.
+         * `shutdown_write()`, FinWait2 by the peer's ACK of our FIN, Closing by the peer's FIN before that ACK, LastAck
+         * by the peer's FIN and then `shutdown_write()`. Everything the stack sent is collected and every event
+         * drained, so the test starts from silence; the peer saw our FIN only in FinWait2. Null, with the failure
+         * added, otherwise.
          */
         [[nodiscard]] Connection* closing(TcpPeer& peer, const State state, const std::size_t unread = 0) {
             Connection* c = open_passive(peer);
@@ -86,12 +87,12 @@ namespace {
             if (state == State::LastAck) {
                 receive(peer.fin());
             }
-            c->close();
+            c->shutdown_write();
             const auto sent = collect();
             const auto fin  = std::ranges::find_if(
                 sent, [](const ParsedFrame& frame) { return frame.tcp && frame.tcp->flags.has(TcpFlag::Fin); });
             if (fin == sent.end()) {
-                ADD_FAILURE() << "close() sent no FIN";
+                ADD_FAILURE() << "shutdown_write() sent no FIN";
                 return nullptr;
             }
             if (state == State::FinWait2) {
@@ -196,7 +197,7 @@ TEST_P(TcpRelease, WhatIsHeldAboveAGapIsNotUnread) {
     ASSERT_EQ(tcp_->nodes_available(), nodes - 1);
     ASSERT_TRUE(c->unread().empty());
     std::ignore = collect();  // the ACK with its SACK block
-    c->close();
+    c->shutdown_write();
     ASSERT_EQ(collect().size(), 1U) << "the FIN";
     c->release();
     EXPECT_TRUE(collect().empty()) << "no RST: what is held above a gap is not unread";
@@ -208,7 +209,7 @@ TEST_P(TcpRelease, WhatIsHeldAboveAGapIsNotUnread) {
 TEST_P(TcpRelease, AReleasedConnectionResendsItsFinAndCompletes) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto first = collect();
     ASSERT_EQ(first.size(), 1U);
     ASSERT_TRUE(first[0].tcp->flags.has(TcpFlag::Fin));
@@ -250,7 +251,7 @@ TEST_P(TcpRelease, AReleasedConnectionResendsItsFinAndCompletes) {
 TEST_P(TcpRelease, ReleaseDropsAPendingEvent) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -389,7 +390,7 @@ TEST_P(TcpRelease, AReleasedConnectionGetsReleasedRetries) {
     configure_tcp({.released_retries = 2});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto first = collect();
     ASSERT_EQ(first.size(), 1U);
     const std::uint32_t index = c->index();
@@ -425,7 +426,7 @@ TEST_P(TcpRelease, TheSmallerCapApplies) {
     ASSERT_EQ(tcp_->config().released_retries, 8U) << "at its default";
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     ASSERT_EQ(collect().size(), 1U);
     const std::uint32_t index = c->index();
     c->release();
@@ -453,7 +454,7 @@ TEST_P(TcpRelease, AnAnsweredClosedWindowDoesNotKeepIt) {
         peer.set_window(0);
         receive(peer.ack());
         ASSERT_TRUE(c->probing()) << "a zero window with nothing in flight is probed";
-        c->close();
+        c->shutdown_write();
         ASSERT_TRUE(collect().empty()) << "the FIN waits for the window";
         if (released) {
             c->release();
@@ -501,7 +502,7 @@ TEST_P(TcpRelease, ResendsIntoAnAnsweredClosedWindowDoNotKeepIt) {
         ASSERT_NE(c, nullptr);
         const std::uint32_t index = c->index();
         ASSERT_EQ(c->try_send(text("data")), 4U);
-        c->close();
+        c->shutdown_write();
         ASSERT_EQ(collect().size(), 2U) << "the data and the FIN";
         peer.set_window(0);
         receive(peer.ack());  // acknowledges nothing new and closes the window, with the data and the FIN in flight
@@ -554,7 +555,7 @@ TEST_P(TcpRelease, AnAckOfNewDataClearsTheCount) {
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->try_send(text("data")), 4U);
     const TcpSequence data_end = c->committed();
-    c->close();
+    c->shutdown_write();
     ASSERT_EQ(collect().size(), 2U) << "the data and the FIN";
     const std::uint32_t index = c->index();
     c->release();
@@ -598,7 +599,7 @@ TEST_P(TcpRelease, TheUserTimeoutFreesIt) {
     configure_tcp({.user_timeout = 500ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     ASSERT_EQ(collect().size(), 1U);
     const std::uint32_t index = c->index();
     c->release();
@@ -619,14 +620,14 @@ TEST_P(TcpRelease, TheUserTimeoutFreesIt) {
 
 TEST_P(TcpReleaseNextHopGone, AFinThatFindsNoNextHopEndsItWhenThePollsRunOut) {
     // The ordinary close of an idle connection over the learning brick, once the neighbour's entry has expired: the FIN
-    // finds no next hop at `close()` and waits for ARP on the poll, every `unresolved_retry`, 10 ms. The release in
-    // FinWait1 hands it to the stack, and the third poll that finds no next hop gives it up: freed in silence, counted
-    // in `released_timed_out`, as a released connection whose peer stopped answering.
+    // finds no next hop at `shutdown_write()` and waits for ARP on the poll, every `unresolved_retry`, 10 ms. The
+    // release in FinWait1 hands it to the stack, and the third poll that finds no next hop gives it up: freed in
+    // silence, counted in `released_timed_out`, as a released connection whose peer stopped answering.
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     advance(200ms);  // idle past the entry's expiry at 100 ms; nothing is armed
     ASSERT_TRUE(collect().empty());
-    c->close();
+    c->shutdown_write();
     const auto at_close = collect();
     ASSERT_EQ(at_close.size(), 1U);
     EXPECT_TRUE(at_close[0].arp.has_value()) << "an ARP request, and no FIN";
@@ -852,7 +853,7 @@ TEST_P(TcpRelease, TheConfigurationRefusesZeroReleasedRetries) {
 TEST_P(TcpRelease, ReleaseOfAReleasedConnectionIsRejected) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     ASSERT_EQ(collect().size(), 1U);
     c->release();
     // A debug build asserts in a forked child; a release build ignores the second call.
@@ -864,7 +865,7 @@ TEST_P(TcpRelease, ReleaseOfAReleasedConnectionIsRejected) {
 TEST_P(TcpRelease, AbortOfAReleasedConnectionIsRejected) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     const std::uint32_t index = c->index();
@@ -949,7 +950,7 @@ TEST_P(TcpRelease, TheNextConnectionOnAFreedSlotStartsClean) {
     configure_tcp({.released_retries = 1});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     ASSERT_EQ(collect().size(), 1U);
     const std::uint32_t index = c->index();
     c->release();
@@ -987,7 +988,7 @@ TEST_P(TcpReleaseRefusing, DataAfterThePeersFinWhileItsAckWaitsIsNotAReset) {
     // FIN has arrived, so data past it is refused as on an owned connection, not reset.
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -1018,7 +1019,7 @@ TEST_P(TcpReleaseRefusing, ABlockedFinalAckEntersReclaimableTimeWaitAtTheOrigina
     configure_tcp({.connections = 1, .tx_timeout = 10ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -1068,7 +1069,7 @@ TEST_P(TcpReleaseRefusing, ReleaseStartsTheGracePeriodForAnAlreadyBlockedFinalAc
     configure_tcp({.time_wait = 20ms, .tx_timeout = 5ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -1097,7 +1098,7 @@ TEST_P(TcpReleaseRefusing, FlushCompletesTheCloseInsideTheGracePeriod) {
     configure_tcp({.time_wait = 20ms, .tx_timeout = 5ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -1124,7 +1125,7 @@ TEST_P(TcpReleaseRefusing, AResetCancelsTheGracePeriodBeforeSlotReuse) {
     configure_tcp({.connections = 1, .tx_timeout = 5ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -1153,7 +1154,7 @@ TEST_P(TcpReleaseRefusing, SimultaneousCloseWaitsForOurFinToBeAcknowledgedBefore
     configure_tcp({.tx_timeout = 5ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     const auto index = c->index();
@@ -1179,7 +1180,7 @@ TEST_P(TcpReleaseRefusing, LastAckFreesTheSlotWhenTheFinalAckExpires) {
     ASSERT_NE(c, nullptr);
     const auto peer_fin = peer_.fin();
     receive(peer_fin);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     ASSERT_EQ(c->state(), State::LastAck);
@@ -1208,7 +1209,7 @@ TEST_P(TcpReleaseRefusing, LastAckFreesTheSlotWhenTheFinalAckExpires) {
 TEST_P(TcpReleaseNextHopGone, FinalAckGraceAlsoBoundsAnUnresolvedNeighbour) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     const auto fin = collect();
     ASSERT_EQ(fin.size(), 1U);
     receive(peer_.ack(fin[0]));
@@ -1230,7 +1231,7 @@ TEST_P(TcpReleaseRefusing, AResetTheDeviceRefusesStillFreesTheSlot) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     receive(peer_.data(text("x")));
-    c->close();
+    c->shutdown_write();
     ASSERT_EQ(collect().size(), 1U) << "the FIN, carrying the ACK of the byte";
     refuse();
     c->release();  // a byte unread: a RST, which the device refuses
@@ -1241,7 +1242,7 @@ TEST_P(TcpReleaseRefusing, AResetTheDeviceRefusesStillFreesTheSlot) {
     aloe::frames::TcpPeer other{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1), TcpSequence{5000U}};
     c = open_passive(other);
     ASSERT_NE(c, nullptr);
-    c->close();
+    c->shutdown_write();
     ASSERT_EQ(collect().size(), 1U) << "the FIN";
     c->release();
     ASSERT_EQ(tcp_->slots_in_use(), 1U);

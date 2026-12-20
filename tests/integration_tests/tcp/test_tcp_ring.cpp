@@ -143,7 +143,7 @@ TEST_F(TcpRing, ScriptedPeerConnectsSendsAndCloses) {
     ASSERT_TRUE(event.has_value());
     ASSERT_TRUE(event->events.accepted());
     auto& c = *event->connection;
-    EXPECT_EQ(c.mss(), 1460U);
+    EXPECT_EQ(c.payload_mss(), 1460U);
 
     receive(aloe::frames::with_ipv4_options(peer_.data(text("hello ring")),
                                             2));  // options: a nonzero L4 offset in a real mbuf
@@ -174,7 +174,7 @@ TEST_F(TcpRing, ScriptedPeerConnectsSendsAndCloses) {
     EXPECT_EQ(c.unacknowledged(), 0U);
     receive(peer_.fin());
     EXPECT_TRUE(c.peer_closed());
-    c.close();
+    c.shutdown_write();
     frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->flags, (TcpFlags{TcpFlag::Fin, TcpFlag::Ack}));
@@ -222,7 +222,7 @@ TEST_F(TcpRing, ScriptedPeerNegotiatesSackAndWindowScaling) {
     EXPECT_TRUE(c.timestamps());
     EXPECT_EQ(c.window_shift(), 3U);
     EXPECT_EQ(c.peer_window_shift(), 3U);
-    EXPECT_EQ(c.mss(), 1448U);
+    EXPECT_EQ(c.payload_mss(), 1448U);
     EXPECT_EQ(c.receive_budget(), 370688U) << "512 * 1448 / 2";
 
     receive(peer_.data(text("hello ring")));
@@ -247,7 +247,7 @@ TEST_F(TcpRing, ScriptedPeerNegotiatesSackAndWindowScaling) {
     EXPECT_EQ(c.unacknowledged(), 0U);
     receive(peer_.fin());
     EXPECT_TRUE(c.peer_closed());
-    c.close();
+    c.shutdown_write();
     frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->flags, (TcpFlags{TcpFlag::Fin, TcpFlag::Ack}));

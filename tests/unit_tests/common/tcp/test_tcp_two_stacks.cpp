@@ -338,7 +338,7 @@ namespace {
                         echo(s);
                     }
                     if (s.peer_closed() && s.unread().empty() && s.state() == aloe::tcp::State::CloseWait) {
-                        s.close();
+                        s.shutdown_write();
                     }
                     if (event->events.terminal()) {
                         server_end_ =
@@ -370,7 +370,7 @@ namespace {
                         c.consume(c.unread().size_bytes());
                         if (echoed.size() == bytes) {
                             echoed_at_ = now_;
-                            c.close();
+                            c.shutdown_write();
                         }
                     }
                     if (event->events.terminal()) {
@@ -576,9 +576,9 @@ TEST_P(TcpTwoStacks, BothSidesReleasedAtOnceStillCloseCleanly) {
     // Before any step, each side closes and lets go at once, with nothing unread: each stack finishes the close it was
     // handed, with no RST. The two FINs cross, so each side closed first, and each enters TimeWait as a released
     // connection, which raises no event.
-    c->close();
+    c->shutdown_write();
     c->release();
-    s->close();
+    s->shutdown_write();
     s->release();
     const auto sides = {
         std::pair{"server", &server_},
@@ -692,7 +692,7 @@ TEST_P(TcpTwoStacks, AStalledReaderStopsAShortSegmentFloodAndRestartsItWithoutAT
     }
     ASSERT_EQ(s->unread().size_bytes(), slots * tick_bytes.size());
     ASSERT_EQ(s->receive_window(), 0U);
-    ASSERT_EQ(c->writable(), 0U);
+    ASSERT_EQ(c->writable_bytes(), 0U);
     ASSERT_TRUE(c->probing());
     for (int i = 0; i < 150; ++i) {
         exchange();
@@ -727,8 +727,8 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsWithinTheSlotsLoseNothing) {
     Tcp::ConnectionType* c = nullptr;
     Tcp::ConnectionType* s = establish(c);
     ASSERT_NE(s, nullptr);
-    EXPECT_EQ(server_.tcp.byte_budget(), 2U * 1460U) << "the byte window offers half of four slots";
-    EXPECT_EQ(s->mss(), 1448U) << "two Aloe stacks use timestamps";
+    EXPECT_EQ(server_.tcp.max_receive_budget(), 2U * 1460U) << "the byte window offers half of four slots";
+    EXPECT_EQ(s->payload_mss(), 1448U) << "two Aloe stacks use timestamps";
     EXPECT_EQ(s->receive_budget(), 4U * 1448U / 2U) << "the connection's budget counts its own full segments";
     EXPECT_EQ(s->window_shift(), 0U) << "four slots' largest budget fits the field unscaled";
     for (int i = 0; i < 4; ++i) {
@@ -738,7 +738,7 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsWithinTheSlotsLoseNothing) {
     EXPECT_EQ(s->unread().size_bytes(), 4U) << "four segments, four slots";
     EXPECT_EQ(server_.tcp.counters().dropped_no_slot, 0U);
     EXPECT_EQ(c->acknowledged(), c->committed()) << "everything within the slots is acknowledged";
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     s->consume(4);
     exchange();
     EXPECT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
@@ -750,12 +750,12 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsWithinTheSlotsLoseNothing) {
     const std::uint32_t window = s->receive_window();
     EXPECT_EQ(window, s->receive_budget() - 1U);
     EXPECT_EQ(c->try_send(aloe::frames::pattern(4U * 1448U)), window) << "the window stops the sender, not the cap";
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     exchange();
     EXPECT_EQ(s->unread().size_bytes(), 1U + window) << "two segments taken, three of four slots used";
     EXPECT_EQ(s->receive_window(), 0U);
     EXPECT_EQ(c->acknowledged(), c->committed());
-    EXPECT_EQ(c->writable(), 0U) << "the closed window, not the cap, keeps the client waiting";
+    EXPECT_EQ(c->writable_bytes(), 0U) << "the closed window, not the cap, keeps the client waiting";
     EXPECT_EQ(server_.tcp.counters().dropped_no_slot + server_.tcp.counters().dropped_out_of_window, 0U);
     c->release();
     s->release();
@@ -772,7 +772,7 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsBeyondTheSlotsRecoverByTheTailProbe) 
     EXPECT_EQ(s->unread().size_bytes(), 4U);
     EXPECT_EQ(server_.tcp.counters().dropped_no_slot, 1U) << "the fifth found no slot";
     EXPECT_EQ(server_.tcp.counters().dropped_out_of_window, 1U) << "the fifth's ACK closed the window on the sixth";
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     EXPECT_EQ(s->out_of_order_segments(), 0U) << "with every slot taken in order, nothing is held above the hole";
     s->consume(4);
     // The ACK of the four left the fifth and sixth in flight with nothing reported: the tail probe resends the sixth
@@ -954,7 +954,7 @@ TEST_P(TcpTwoStacks, BothOptionsAreNegotiatedBetweenTwoStacks) {
         EXPECT_EQ(end->window_shift(), 3U)
             << "chosen for the stack's largest budget, 512 * 1460 / 2 = 373760, counted in segments without timestamps";
         EXPECT_EQ(end->peer_window_shift(), 3U);
-        EXPECT_EQ(end->mss(), 1448U) << "1460 less the timestamp option";
+        EXPECT_EQ(end->payload_mss(), 1448U) << "1460 less the timestamp option";
         EXPECT_EQ(end->receive_budget(), 370688U) << "the connection's budget counts its own 1448: 512 * 1448 / 2";
     }
     c->release();
@@ -1041,14 +1041,14 @@ TEST_P(TcpTwoStacksLongFlight, AWindowPast65535BytesIsUsed) {
     exchange();
     ASSERT_EQ(c->unacknowledged(), 0U);
     std::size_t past_while_open = 0;  // in flight when the client first passed 65535 with room left to send
-    while (c->writable() > 0) {
-        ASSERT_GT(c->try_send(aloe::frames::pattern(c->writable())), 0U);
-        if (past_while_open == 0 && c->unacknowledged() > 65535U && c->writable() > 0) {
+    while (c->writable_bytes() > 0) {
+        ASSERT_GT(c->try_send(aloe::frames::pattern(c->writable_bytes())), 0U);
+        if (past_while_open == 0 && c->unacknowledged() > 65535U && c->writable_bytes() > 0) {
             past_while_open = c->unacknowledged();
         }
     }
     EXPECT_GT(past_while_open, 65535U) << "more than 16 bits of window in flight, and the client could send more";
-    EXPECT_EQ(c->unacknowledged(), 128U * c->mss()) << "the send cap stopped it, not the server's window";
+    EXPECT_EQ(c->unacknowledged(), 128U * c->payload_mss()) << "the send cap stopped it, not the server's window";
     for (int round = 0; round < 4 && s->unread().size_bytes() <= 65535U; ++round) {
         exchange();  // the server takes 64 frames per receive
     }
@@ -1129,7 +1129,7 @@ TEST_P(TcpTwoStacks, AFrameHeldBehindTheNextCausesNoResend) {
     // window to arrive in, a quarter of the 10 ms minimum round trip; its ACK comes 1 ms after the report, fills the
     // hole below the highest sequence reported, and is reordering seen.
     const TcpSequence first = c->committed();
-    const std::size_t mss   = c->mss();
+    const std::size_t mss   = c->payload_mss();
     const auto flight       = aloe::frames::pattern(5U * mss);
     script_client_segments({first + static_cast<std::uint32_t>(3U * mss)},
                            Verdict{.action = Action::Delay, .delay = one_way + 1ms});
@@ -1173,7 +1173,7 @@ TEST_P(TcpTwoStacks, AFrameHeldBehindFourIsResentOnceAndNotTheSecondTime) {
     // ends recovery, where the undo records no reordering, as Linux's `tcp_try_undo_recovery` records none and RFC
     // 8985 counts no resent segment as reordered, and the second flight is resent too.
     const TcpSequence first = c->committed();
-    const std::size_t mss   = c->mss();
+    const std::size_t mss   = c->payload_mss();
     script_client_segments({first + static_cast<std::uint32_t>(mss), first + static_cast<std::uint32_t>(8U * mss)},
                            Verdict{.action = Action::Delay, .delay = one_way + 3ms});
     const auto& cc = client_.tcp.counters();
@@ -1207,9 +1207,9 @@ TEST_P(TcpTwoStacks, NewDataFlowsDuringRecovery) {
     Tcp::ConnectionType* c = nullptr;
     Tcp::ConnectionType* s = establish(c);
     ASSERT_NE(s, nullptr);
-    // Twenty full segments, written as `writable()` allows; the first transmission of the fourth is lost. Three
+    // Twenty full segments, written as `writable_bytes()` allows; the first transmission of the fourth is lost. Three
     // segments reported behind it mark it lost and begin recovery; PRR lets new data out with its resend.
-    const std::size_t mss   = c->mss();
+    const std::size_t mss   = c->payload_mss();
     const auto stream       = aloe::frames::pattern(20U * mss);
     const TcpSequence first = c->committed();
     script_client_segments({first + static_cast<std::uint32_t>(3U * mss)}, Verdict{.action = Action::Drop});
@@ -1226,9 +1226,9 @@ TEST_P(TcpTwoStacks, NewDataFlowsDuringRecovery) {
             } else if (at_first_resend && !at_recovery_end && c->recovery_state() == RecoveryState::Open) {
                 at_recovery_end = c->committed();
             }
-            while (offered < stream.size() && c->writable() > 0) {
+            while (offered < stream.size() && c->writable_bytes() > 0) {
                 const std::size_t accepted = c->try_send(std::span<const std::byte>{stream}.subspan(
-                    offered, std::min(c->writable(), stream.size() - offered)));
+                    offered, std::min(c->writable_bytes(), stream.size() - offered)));
                 if (accepted == 0) {
                     break;
                 }

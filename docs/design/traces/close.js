@@ -1,7 +1,7 @@
 Aloe.trace({
   "id": "close",
   "title": "Close",
-  "summary": "We close first, as Linux's close(2) does: the runner's close(4) is the brick's close() and then release(), which with nothing unread hands the connection to the stack. The FIN takes the retransmission node Established set aside, so a full queue never keeps a connection from closing; it is kept and lent like data. The peer's ACK of it moves the released connection to FinWait2 on the FIN-WAIT-2 timer, and the peer's own FIN ends that timer and is answered at once. Once that last ACK has left, the connection enters TimeWait on its third timer for 60 seconds, raising nothing, since nobody owns it. The peer's FIN sent again a second later is acknowledged again and restarts the wait.",
+  "summary": "We close first, as Linux's close(2) does: the runner's close(4) is the brick's shutdown_write() and then release(), which with nothing unread hands the connection to the stack. The FIN takes the retransmission node Established set aside, so a full queue never keeps a connection from closing; it is kept and lent like data. The peer's ACK of it moves the released connection to FinWait2 on the FIN-WAIT-2 timer, and the peer's own FIN ends that timer and is answered at once. Once that last ACK has left, the connection enters TimeWait on its third timer for 60 seconds, raising nothing, since nobody owns it. The peer's FIN sent again a second later is acknowledged again and restarts the wait.",
   "script": "tests/scenarios/tcp/close/local-close-then-remote-fin.pkt",
   "congestion": "newreno",
   "test": null,
@@ -58,14 +58,14 @@ Aloe.trace({
       "lane": "app",
       "call": "BasicRunner::call_close",
       "at": "fixtures/scenario/run/runner.cpp",
-      "text": "close(4) is Linux's close(2): nothing is unread, so the runner calls the brick's close() and then release(), and descriptor 4 is free at once. The capture goes on listing the connection under 4 for as long as its slot is taken."
+      "text": "close(4) is Linux's close(2): nothing is unread, so the runner calls the brick's shutdown_write() and then release(), and descriptor 4 is free at once. The capture goes on listing the connection under 4 for as long as its slot is taken."
     },
     {
       "lane": "lifecycle",
       "from": "app",
-      "call": "Lifecycle::close",
+      "call": "Lifecycle::shutdown_write",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
-      "text": "close() in Established: FinWait1. The FIN takes its sequence number, SND.NXT, whether or not it can leave now, so the timer can always resend it; enqueue_fin puts it on the node set aside, not one of the shard's free ones.",
+      "text": "shutdown_write() in Established: FinWait1. The FIN takes its sequence number, SND.NXT, whether or not it can leave now, so the timer can always resend it; enqueue_fin puts it on the node set aside, not one of the shard's free ones.",
       "set": {
         "connection": {
           "state": "FinWait1",

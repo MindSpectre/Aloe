@@ -448,7 +448,7 @@ Aloe.trace({
     {
       "lane": "lifecycle",
       "from": "app",
-      "call": "Lifecycle::close",
+      "call": "Lifecycle::shutdown_write",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
       "text": "Two seconds later the program closes. The FIN takes the node Established set aside, so it is queued and kept like data, and the state is FinWait1. The Close trace follows this.",
       "wire": {

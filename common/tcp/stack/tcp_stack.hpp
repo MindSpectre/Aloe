@@ -231,13 +231,13 @@ namespace aloe::tcp {
         [[nodiscard]] std::size_t capacity() const noexcept {
             return connections_.size();
         }
-        /// Ours: `max_l4_size() - 20`.
-        [[nodiscard]] std::uint16_t mss() const noexcept {
-            return context_.mss;
+        /// The MSS we advertise on SYN and SYN-ACK, before accounting for TCP options on data.
+        [[nodiscard]] std::uint16_t advertised_mss() const noexcept {
+            return context_.advertised_mss;
         }
         /// The largest budget the configuration allows, under the stack's window shift; a connection's own is
         /// `Connection::receive_budget()`.
-        [[nodiscard]] std::uint32_t byte_budget() const noexcept {
+        [[nodiscard]] std::uint32_t max_receive_budget() const noexcept {
             return context_.largest_budget;
         }
         [[nodiscard]] const TcpCounters& counters() const noexcept {
@@ -331,15 +331,15 @@ namespace aloe::tcp {
         }
 
         // The handle's verbs: the Receiver's consume, the Transmitter's send side and what it holds as in flight, and
-        // the Lifecycle's close, abort and release.
+        // the Lifecycle's shutdown_write, abort and release.
         [[nodiscard]] ConnectionType::View unread(const ControlBlock& block) noexcept {
             return block.receive.view(context_.pool);
         }
         void consume(ControlBlock& block, const std::size_t count) noexcept {
             receiver_.consume(block, count);
         }
-        [[nodiscard]] std::size_t writable(const ControlBlock& block) const noexcept {
-            return transmitter_.writable(block);
+        [[nodiscard]] std::size_t writable_bytes(const ControlBlock& block) const noexcept {
+            return transmitter_.writable_bytes(block);
         }
         [[nodiscard]] std::uint32_t in_flight(const ControlBlock& block) const noexcept {
             return transmitter_.in_flight_bytes(block);
@@ -351,8 +351,8 @@ namespace aloe::tcp {
         [[nodiscard]] bool commit(ControlBlock& block, const std::size_t count) noexcept {
             return transmitter_.commit(block, count);
         }
-        void close(ControlBlock& block) noexcept {
-            lifecycle_.close(block);
+        void shutdown_write(ControlBlock& block) noexcept {
+            lifecycle_.shutdown_write(block);
         }
         void abort(ControlBlock& block) noexcept {
             lifecycle_.abort(block);

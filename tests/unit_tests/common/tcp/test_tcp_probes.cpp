@@ -72,7 +72,7 @@ TEST_P(TcpProbes, AZeroWindowWithAnEmptyQueueStartsProbingAtTheRto) {
     peer_.set_window(0);
     receive(peer_.ack());
     EXPECT_TRUE(c->probing());
-    EXPECT_EQ(c->writable(), 0U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
     advance(199ms);
     EXPECT_TRUE(collect().empty());
     advance(1ms);
@@ -108,7 +108,7 @@ TEST_P(TcpProbes, AnAckResetsTheCountAndAnOpenedWindowEndsProbing) {
     receive(peer_.ack());
     EXPECT_FALSE(c->probing());
     EXPECT_TRUE(poll()->events.writable());
-    EXPECT_GT(c->writable(), 0U);
+    EXPECT_GT(c->writable_bytes(), 0U);
     advance(5s);
     EXPECT_TRUE(collect().empty());
 }
@@ -270,7 +270,7 @@ TEST_P(TcpProbes, ACloseWhileProbingHoldsTheFinUntilTheWindowOpens) {
     ASSERT_NE(c, nullptr);
     peer_.set_window(0);
     receive(peer_.ack());
-    c->close();
+    c->shutdown_write();
     EXPECT_EQ(c->state(), aloe::tcp::State::FinWait1);
     EXPECT_TRUE(c->probing()) << "the FIN waits in the queue for the window: the probes go on";
     EXPECT_EQ(c->committed(), c->acknowledged() + 1U) << "the queued FIN has its sequence number";
@@ -300,7 +300,7 @@ TEST_P(TcpProbes, AfterATimeoutTheAckOfTheDataLeavesAHeldFinToTheWindow) {
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     ASSERT_EQ(collect().size(), 1U);
-    c->close();
+    c->shutdown_write();
     EXPECT_TRUE(collect().empty()) << "the FIN does not fit behind the data: it waits, unsent";
     advance(200ms);
     const auto resent = collect();
@@ -322,7 +322,7 @@ TEST_P(TcpProbes, AcksAtAZeroWindowDoNotFastRetransmitAHeldFin) {
     ASSERT_NE(c, nullptr);
     peer_.set_window(0);
     receive(peer_.ack());
-    c->close();
+    c->shutdown_write();
     for (int repeat = 0; repeat < 3; ++repeat) {
         receive(peer_.ack());
     }
@@ -356,7 +356,7 @@ TEST_P(TcpProbesRefusing, AHeldFinRefusedWhenTheWindowOpensWaitsForTx) {
     ASSERT_NE(c, nullptr);
     peer_.set_window(0);
     receive(peer_.ack());
-    c->close();
+    c->shutdown_write();
     EXPECT_TRUE(c->probing()) << "the FIN waits for the window, not for the device";
     refuse();
     peer_.set_window(65535);
@@ -387,5 +387,5 @@ TEST_P(TcpProbes, AZeroFieldFromAScalingPeerIsProbed) {
     peer_.set_window(1);
     receive(peer_.ack());
     EXPECT_FALSE(c->probing());
-    EXPECT_EQ(c->writable(), 128U) << "a field of 1 under shift 7";
+    EXPECT_EQ(c->writable_bytes(), 128U) << "a field of 1 under shift 7";
 }

@@ -38,19 +38,21 @@ namespace aloe::tcp::detail {
                      const loop::Timer::Function fire_life)
             : ip{ip_brick},
               config{validated},
-              mss{StackT::MtuPolicy::advertised_mss(ip_brick.max_l4_size())},
-              window_shift{
-                  config.window_scaling
-                      ? ReceiveWindow::shift_for(ReceiveWindow::budget_of(
-                            config.receive_segments, mss, config.receive_window, wire::TcpOptions::max_window_scale))
-                      : std::uint8_t{0}},
-              largest_budget{
-                  ReceiveWindow::budget_of(config.receive_segments, mss, config.receive_window, window_shift)},
+              advertised_mss{StackT::MtuPolicy::advertised_mss(ip_brick.max_l4_size())},
+              window_shift{config.window_scaling
+                               ? ReceiveWindow::shift_for(ReceiveWindow::budget_of(config.receive_segments,
+                                                                                   advertised_mss,
+                                                                                   config.receive_window,
+                                                                                   wire::TcpOptions::max_window_scale))
+                               : std::uint8_t{0}},
+              largest_budget{ReceiveWindow::budget_of(
+                  config.receive_segments, advertised_mss, config.receive_window, window_shift)},
               syn_window{static_cast<std::uint16_t>(std::min(largest_budget, ReceiveWindow::unscaled_max))},
               delay_acks{config.delayed_ack > core::Duration::zero()},
               pool{config.receive_pool, config.connections * config.receive_reserved} {
             for (std::size_t index = 0; index < config.connections; ++index) {
-                blocks.emplace_back(owner, fire, fire_ack, fire_life, static_cast<std::uint32_t>(index), mss);
+                blocks.emplace_back(
+                    owner, fire, fire_ack, fire_life, static_cast<std::uint32_t>(index), advertised_mss);
             }
         }
 
@@ -68,11 +70,11 @@ namespace aloe::tcp::detail {
 
         Ip& ip;
         TcpConfig config{};
-        std::uint16_t mss            = 0;  ///< Ours: `max_l4_size() - 20`.
+        std::uint16_t advertised_mss = 0;  ///< Ours: `max_l4_size() - 20`.
         /// Ours, offered on every SYN and SYN-ACK when window scaling is on: the smallest shift under which the field
         /// states the largest budget the configuration allows, counted in our MSS; zero with scaling off.
         std::uint8_t window_shift    = 0;
-        /// `ReceiveWindow::budget_of(receive_segments, mss, receive_window, window_shift)`.
+        /// `ReceiveWindow::budget_of(receive_segments, advertised_mss, receive_window, window_shift)`.
         std::uint32_t largest_budget = 0;
         /// `min(largest_budget, 65535)`: what a SYN states, before the connection has a budget.
         std::uint16_t syn_window     = 0;

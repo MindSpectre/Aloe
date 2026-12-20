@@ -198,16 +198,16 @@ namespace aloe::tcp::detail {
         };
 
         /// Opens the receive side once the handshake settled the peer's MSS and the options: RCV.NXT, then the window
-        /// with the budget counted in `mss()`. `scaling` is whether both ends offered window scaling: the window then
-        /// uses our shift, and the budget is what the field states under it.
+        /// with the budget counted in `payload_mss()`. `scaling` is whether both ends offered window scaling: the
+        /// window then uses our shift, and the budget is what the field states under it.
         void open_receive(ControlBlock& block, const Sequence next, const bool scaling) noexcept {
             block.receive.open(next, static_cast<std::uint32_t>(context_.config.receive_reserved));
             const std::optional<std::uint8_t> scale = scaling ? std::optional{context_.window_shift} : std::nullopt;
             const std::uint32_t budget              = ReceiveWindow::budget_of(context_.config.receive_segments,
-                                                                               block.mss(),
+                                                                               block.payload_mss(),
                                                                                context_.config.receive_window,
                                                                                scale.value_or(std::uint8_t{0}));
-            block.window.open(next, budget, block.mss(), scale);
+            block.window.open(next, budget, block.payload_mss(), scale);
         }
 
         /// The peer's SYN or SYN-ACK answered the options: SACK-permitted is in use when both ends sent it. The peer's
@@ -288,7 +288,7 @@ namespace aloe::tcp::detail {
             block.timestamps.answer(segment.ts_value, context_.now);
             const std::optional<std::uint8_t> peer_shift = answer_options(block, segment);
             block.send.peer_shift                        = peer_shift.value_or(std::uint8_t{0});
-            // `mss()` is final: the window opens, and the SYN-ACK carries its first offer.
+            // `payload_mss()` is final: the window opens, and the SYN-ACK carries its first offer.
             open_receive(block, segment.header.sequence + 1, peer_shift.has_value());
             block.timestamps.sent_ack(block.receive.next());  // what the SYN-ACK acknowledges, as Linux's rcv_wup
             transmitter_.queue_control(block, wire::TcpFlags{wire::TcpFlag::Syn, wire::TcpFlag::Ack}, block.send.iss);
@@ -334,7 +334,8 @@ namespace aloe::tcp::detail {
             block.send.peer_mss = segment.mss.value_or(default_peer_mss);
             block.send.synchronize(header);  // the SYN-ACK's field, unscaled
             lifecycle_.connected(block);
-            // Established with the peer's MSS stored: `mss()` is final, and our first ACK carries the first offer.
+            // Established with the peer's MSS stored: `payload_mss()` is final, and our first ACK carries the first
+            // offer.
             open_receive(block, header.sequence + 1, peer_shift.has_value());
             block.timestamps.sent_ack(block.receive.next());  // as Linux's rcv_wup: data on the SYN-ACK may update it
             acks_.update_probing(block);  // a SYN-ACK offering no window starts probing as any ACK does
@@ -785,9 +786,10 @@ namespace aloe::tcp::detail {
             // `lrcvtime`: an old ACK did not move it at the ACK step.
             block.keepalive.heard(context_.now);
             lifecycle_.raise(block, stream::Event::Readable);
-            // A full-sized segment is the connection's `mss()`: the peer's MSS or ours, less the timestamp option.
+            // A full-sized segment is the connection's `payload_mss()`: the peer's MSS or ours, less the timestamp
+            // option.
             const AckPolicy::Ack ack = block.ack_policy.on_data(
-                segment.payload_length, block.mss(), block.receive.next(), false, context_.delay_acks);
+                segment.payload_length, block.payload_mss(), block.receive.next(), false, context_.delay_acks);
             acknowledge(block, segment.cut_at_edge ? AckPolicy::Ack::Now : ack);  // the peer resends the tail sooner
             return true;
         }
@@ -829,13 +831,13 @@ namespace aloe::tcp::detail {
                 // The FIN step that follows releases what is held above and drops the blocks, and its ACK, sent or
                 // queued, is the only one for the segment: an ACK here would report what that step releases.
                 std::ignore = block.ack_policy.on_data(
-                    segment.payload_length, block.mss(), block.receive.next(), false, context_.delay_acks);
+                    segment.payload_length, block.payload_mss(), block.receive.next(), false, context_.delay_acks);
                 return true;
             }
             join(block);
             // After the join, so the policy clears a remembered gap end RCV.NXT reached.
             const AckPolicy::Ack ack = block.ack_policy.on_data(
-                segment.payload_length, block.mss(), block.receive.next(), true, context_.delay_acks);
+                segment.payload_length, block.payload_mss(), block.receive.next(), true, context_.delay_acks);
             if (block.receive.closed()) {
                 // The join reached a remembered FIN, whose step sent its ACK or queued it: a queued one goes now. The
                 // ACK that left may have ended the connection.

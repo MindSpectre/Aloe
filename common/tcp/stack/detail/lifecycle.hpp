@@ -38,12 +38,12 @@ namespace aloe::tcp::detail {
     /**
      * @brief A connection's life: the slot taken and bound, the handshake's numbers computed, every change of state
      * from the open to `Closed`, through `TimeWait` after a close this side began, the events raised, the end of a
-     * connection whose timer gave up, keepalive's probes and the end it gives a silent peer, `close`, `abort` and
-     * `release`, and the connection `release` hands to the stack during its close and every way that one ends. It owns
-     * the connection table, the ISN generator, the event list and the list of released connections in TimeWait, whose
-     * front, the wait that has been the stack's longest, gives its slot to a new connection at a full table, arms and
-     * cancels each connection's third timer, `life_timer`, and calls down into the Transmitter. No other part writes a
-     * connection's state: the Receiver says what arrived and the Lifecycle moves the connection on.
+     * connection whose timer gave up, keepalive's probes and the end it gives a silent peer, `shutdown_write`, `abort`
+     * and `release`, and the connection `release` hands to the stack during its close and every way that one ends. It
+     * owns the connection table, the ISN generator, the event list and the list of released connections in TimeWait,
+     * whose front, the wait that has been the stack's longest, gives its slot to a new connection at a full table, arms
+     * and cancels each connection's third timer, `life_timer`, and calls down into the Transmitter. No other part
+     * writes a connection's state: the Receiver says what arrived and the Lifecycle moves the connection on.
      */
     template <typename StackT>
     class Lifecycle {
@@ -223,7 +223,7 @@ namespace aloe::tcp::detail {
         /// window does not cover, Linux's `tcp_snd_wnd_test`, waits in the queue, unsent, for the ACK that opens the
         /// window (`send_unsent`), while the probes go on; a Linux peer drops a FIN sent into its zero window. The
         /// congestion window does not gate a FIN, as it does not in Linux.
-        void close(ControlBlock& block) noexcept {
+        void shutdown_write(ControlBlock& block) noexcept {
             switch (block.state) {
                 case State::Established:
                     block.state = State::FinWait1;
@@ -363,16 +363,16 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * The owner's last call. After `close()` the two calls do what Linux's close(2) does (`__tcp_close`); alone, in
-         * Established or CloseWait, it aborts where Linux sends a FIN, a departure the TCP page's note "Where the brick
-         * departs from the RFCs and from Linux" lists. In FinWait1, FinWait2, Closing and LastAck, the close under way,
-         * with nothing unread, the stack takes the connection and finishes the close (`hand_over`): no RST, and the
-         * slot is freed when the connection ends. With bytes unread there, a RST as `abort` sends it, since data was
-         * thrown away (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's `__tcp_close`), counted in `release_resets_unread`.
-         * What is held above a gap and the peer's FIN are not unread. In TimeWait the protocol is over: the stack takes
-         * the connection whatever is unread, with no RST, and the wait runs on and frees the slot at its end. In
-         * Established, CloseWait and SynSent it aborts the connection (`abort`), with a RST in all but SynSent; in
-         * Closed nothing is sent. Every path but the hand-over frees the slot here.
+         * The owner's last call. After `shutdown_write()` the two calls do what Linux's close(2) does (`__tcp_close`);
+         * alone, in Established or CloseWait, it aborts where Linux sends a FIN, a departure the TCP page's note "Where
+         * the brick departs from the RFCs and from Linux" lists. In FinWait1, FinWait2, Closing and LastAck, the close
+         * under way, with nothing unread, the stack takes the connection and finishes the close (`hand_over`): no RST,
+         * and the slot is freed when the connection ends. With bytes unread there, a RST as `abort` sends it, since
+         * data was thrown away (RFC 1122 4.2.2.13, RFC 2525 2.17; Linux's `__tcp_close`), counted in
+         * `release_resets_unread`. What is held above a gap and the peer's FIN are not unread. In TimeWait the protocol
+         * is over: the stack takes the connection whatever is unread, with no RST, and the wait runs on and frees the
+         * slot at its end. In Established, CloseWait and SynSent it aborts the connection (`abort`), with a RST in all
+         * but SynSent; in Closed nothing is sent. Every path but the hand-over frees the slot here.
          */
         void release(ControlBlock& block) noexcept {
             // A connection the stack holds was released once already: its handle has been invalid since. A free slot
@@ -537,7 +537,7 @@ namespace aloe::tcp::detail {
         void establish(ControlBlock& block) noexcept {
             block.state = State::Established;
             transmitter_.reserve_fin_node(block);
-            block.recovery.establish(block.mss());
+            block.recovery.establish(block.payload_mss());
             block.send.bytes_acked = 0;
             block.keepalive.start(context_.now);
             if (context_.config.keepalive_idle > core::Duration::zero()) {

@@ -15,7 +15,7 @@ link `Aloe::Common::Stream`. It depends on [`core`](core.md) only: no [`executio
   For two chunks of three and five bytes, `view.size_bytes()` returns eight and
   `std::ranges::distance(view)` returns two.
 - **`aloe::stream::IsStream<S>`** -- the zero-copy stream: `index()`, `events()`, `unread()` (an
-  `IsReadView`), `consume(n)`, `peer_closed()`, `writable()`, `prepare(n)`, `commit(n)`, `close()`,
+  `IsReadView`), `consume(n)`, `peer_closed()`, `writable_bytes()`, `prepare(n)`, `commit(n)`, `shutdown_write()`,
   `abort()` and `release()`.
 - **`aloe::stream::Event`** -- `Connected`, `Accepted`, `Readable`, `Writable`, `Acked`, `PeerClosed`,
   `Closed`, `Reset`, `TimedOut`, `Unresolved`, `Unreachable`; each an edge, raised when its condition becomes true.
@@ -87,24 +87,23 @@ local commits. Use `connection.acknowledged()` to track what the peer has acknow
 
 - `unread()` is a view, invalidated by `consume` and by the next `process`. A chunk's bytes stay put until
   they are consumed or released.
-- `prepare`/`commit` write in place, one prepare at a time; `prepare(n)` returns at most `n` bytes, and at
-  most `writable()`. The prepared span is the caller's from `prepare` until `commit` (any count; `commit(0)`
-  discards) or `release`: it stays writable across a `close`, an `abort`, a reset or a time-out in between.
-  A false `commit` means the bytes were not accepted and the caller still has them. When the layer refused to
-  send, a `Writable` retry hint follows; when the connection left the sendable state since the `prepare`, the
-  layer drops the prepared unit, counts it (TCP's `commits_refused`) and raises no hint: the events say why.
-- Events are edges and state is level. `unread()`, `writable()` and `peer_closed()` are levels. Only
+- `writable_bytes()` reports the credit available for one segment. A packet allocation or transmit can
+  still fail with credit available. `events.writable()` signals a credit increase or a chance to retry.
+- `prepare(n)` returns at most `min(n, writable_bytes())` bytes. Keep only one preparation open at a time.
+  The span remains valid across `shutdown_write()`, `abort()`, a reset or a timeout until the caller
+  commits or releases it. `commit(0)` discards it. A failed commit also ends the preparation and accepts
+  zero bytes. A temporary refusal raises a `Writable` retry hint. If the connection has stopped accepting
+  writes, the caller gets no retry hint.
+- Events are edges and state is level. `unread()`, `writable_bytes()` and `peer_closed()` are levels. Only
   `poll_event()` and `release()` clear flags.
 - `try_send(bytes)` stops at the first empty `prepare` or refused `commit`. It never retries inline,
   retains no reference to the source buffer and never merges two calls into one segment.
-- `close` is half a close: the end of what this side sends, a FIN on TCP, and the stream stays readable. `abort`
-  tears the connection down, a RST on TCP in every state but `SynSent`, as RFC 9293's ABORT has it. `release` is the
-  owner's last call: the handle is invalid after it, and no event for the stream is raised or delivered again. After a
-  `close`, with nothing unread, `release` leaves the rest of the close to the layer, which finishes it on its own and
-  frees the stream when it ends; with bytes unread while its close is still under way, or on a connection still open
-  with no `close`, it aborts, since something was thrown away. So a program closes when it has nothing more to send,
-  reads what it wants and releases when it wants nothing more. On TCP the side that closed first then waits in
-  `TimeWait`, released or not (see the [TCP page](tcp.md)).
+- `shutdown_write()` ends local writes and leaves the stream readable. TCP queues a FIN after the
+  committed bytes. The application can keep reading the peer's reply. `abort()` ends a live connection
+  immediately.
+- `release()` invalidates the handle and ends event delivery. After `shutdown_write()`, with nothing
+  unread, the stack finishes the close. Releasing an open connection or discarding unread data during
+  a pending close aborts it. TCP can keep a released connection in [TIME-WAIT](tcp.md).
 - `Closed` is raised once, when both directions are done, or by `abort()`; on TCP a close this side began raises it as
   it enters `TimeWait`. `Reset` is the peer's RST, or an open that was refused: on TCP an active open whose SYN-ACK the
   stack refuses for the peer's MSS raises it too.
@@ -129,18 +128,18 @@ first task of the TLS phase, when a second implementation exists to validate the
 
 | Sender            | Value                         | Completes with                                                                 |
 |-------------------|-------------------------------|--------------------------------------------------------------------------------|
-| `readable(n)`     | `expected<size_t, Error>`     | the unread bytes once at least `n`; `PeerClosed` if the FIN came first with fewer; `Reset`, `TimedOut`, `Unresolved`, `Unreachable` |
-| `writable(n)`     | `expected<size_t, Error>`     | the credit once `writable() >= n` (`n` at most the MSS); `Closed`, `Reset`, `TimedOut`, `Unresolved`, `Unreachable` |
+| `readable(n)`     | `expected<size_t, Error>`     | the unread byte count once at least `n` bytes are available, `PeerClosed` if the FIN comes first with fewer, or a terminal error |
+| `writable(n)`     | `expected<size_t, Error>`     | the available credit once at least `n` bytes fit in one segment, or a terminal error. The threshold must fit the payload MSS. |
 | `acked(sequence)` | `expected<void, Error>`       | success once `acknowledged()` reaches `sequence`; the terminal error otherwise   |
 | `closed()`        | `expected<void, Error>`       | success on a normal close; `Reset`, `TimedOut`, `Unresolved`, `Unreachable`                    |
 | `send(bytes)`     | `expected<size_t, Error>`     | every byte committed, parking between segments; the terminal error otherwise    |
-| `close()`         | `expected<void, Error>`       | the brick's `close`, then as `closed()`                                         |
-| `accept(port)`    | `expected<Stream, Error>`     | the next accepted connection, from the backlog first; `TableFull`, or `Refused` when the port is listened to outside the runtime |
-| `connect(peer)`   | `expected<Stream, Error>`     | the connection once established; `Refused` on a reset before that; `TimedOut`, `Unreachable` for ICMP, `Unresolved` for ARP, `TableFull`, `NoPort`, `Unplaceable`, `NoRoute` |
+| `close()`         | `expected<void, Error>`       | initiate a half-close and wait for completion as in `closed()` |
+| `accept(port)`    | `expected<Stream, Error>`     | the next accepted connection, taking the oldest queued one first. Listener setup can fail if the table is full or the port is already in use. |
+| `connect(peer)`   | `expected<Stream, Error>`     | the established connection, `Refused` if reset before establishment, or a setup or transport error |
 | `connect(peer, deadline)` | `expected<Stream, Error>` | the same, stopped at `deadline` unless established by then; the deadline ends with the hand-over |
 
 `Streams::unlisten(port)` is a listener's end: a parked `accept(port)` completes stopped, every connection in
 the backlog is released with a RST to its peer, and a later `accept(port)` listens afresh.
 
 The handle's `send(bytes)` and `close()` return senders. Use `connection().try_send(bytes)` and
-`connection().close()` for the synchronous operations. Only the underlying connection models `IsStream`.
+`shutdown_write()` for the synchronous operations. Only the underlying connection models `IsStream`.

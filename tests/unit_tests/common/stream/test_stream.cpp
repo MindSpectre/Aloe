@@ -76,7 +76,7 @@ namespace {
         [[nodiscard]] static bool peer_closed() noexcept {
             return false;
         }
-        [[nodiscard]] std::size_t writable() const noexcept {
+        [[nodiscard]] std::size_t writable_bytes() const noexcept {
             return segment;
         }
 
@@ -103,7 +103,7 @@ namespace {
             return true;
         }
 
-        void close() noexcept {
+        void shutdown_write() noexcept {
         }
         void abort() noexcept {
         }

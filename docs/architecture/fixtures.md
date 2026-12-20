@@ -52,10 +52,10 @@ only make sense inside Aloe's own test binaries, such as the EAL as a gtest envi
   `sack(acknowledgement, blocks)` is a pure ACK at the peer's sequence that acknowledges `acknowledgement` and carries
   `blocks`, in the stack's own sequence numbers, behind `nop, nop, TS` when the peer sends timestamps, for a test of the
   stack's sender. `see(frame)` observes a frame the stack transmitted and never replies: it advances `rcv_nxt()`,
-  `snd_una()`, `stack_window()` and `stack_mss()`, records the timestamp value it carries as `ts_seen()`, and on a SYN
+  `snd_una()`, `stack_window()` and `stack_payload_mss()`, records the timestamp value it carries as `ts_seen()`, and on a SYN
   without ACK adopts its ports. `set_timestamps(value)` makes every segment the peer builds carry a timestamp option
   with `value` and the last value seen as its echo, behind the MSS on a SYN, and `std::nullopt` stops it; a peer that
-  never sets it offers no timestamps, so the stack's connection runs without them and its `mss()` is the whole MSS. The
+  never sets it offers no timestamps, so the stack's connection runs without them and its `payload_mss()` is the whole MSS. The
   echo matters to the stack's undo: until the peer `see`s a resend, its ACKs echo an older stamp, the SYN-ACK's until it
   sees anything, and an ACK that echoes a stamp older than an episode's first resend reads as answering the original.
   Four SACK blocks and the timestamp option do not fit in forty bytes of options, so a test of four blocks uses a peer
