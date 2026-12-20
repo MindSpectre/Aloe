@@ -53,25 +53,24 @@ namespace aloe::scenario {
     template <typename HarnessT>
     class BasicRunner {
     public:
-        /// A connection the script holds a descriptor for, as an observer sees it after an event.
+        /// A connection and its descriptor. After `close`, the observer still sees the former
+        /// descriptor until the stack frees the connection's slot.
         struct Live {
             std::int64_t descriptor                         = 0;
             const typename HarnessT::Connection* connection = nullptr;  ///< Never null in an observer's call.
         };
 
-        /// Called after every event that succeeded, once it has settled: the event, the live connections in descriptor
-        /// order, those `close` handed to the stack among them under the descriptor they had for as long as their slot
-        /// is taken, and the peer, whose ISNs are the bases of the script's relative numbers.
-        using Observer = std::function<void(const Event& event, std::span<const Live> live, const Peer& peer)>;
-        using ObserverWithErrors =
-            std::function<void(const Event&, std::span<const Live>, const Peer&, std::span<const Unreachable>)>;
+        /// Called after each successful event settles. Live connections are in descriptor order.
+        /// The last span holds only this event's ICMP failures. Both spans expire on return.
+        using Observer = std::function<void(const Event& event,
+                                            std::span<const Live> live,
+                                            const Peer& peer,
+                                            std::span<const Unreachable> unreachable)>;
 
         BasicRunner(HarnessT& harness, const Script& script, const RunnerConfig& config = {});
 
-        /// Sets the observer; call before `run`. An empty observer is never called.
-        void observe(Observer observer);
-        /// Also reports descriptors that ended on an ICMP error during this event.
-        void observe(ObserverWithErrors observer);
+        /// Sets the observer before `run`. An empty observer is never called.
+        void observe(Observer observer) noexcept;
 
         /// Runs the script to its end, or to the first failure. Call once.
         [[nodiscard]] std::expected<void, Failure> run();
@@ -109,7 +108,7 @@ namespace aloe::scenario {
         };
 
         [[nodiscard]] Outcome run_event(const Event& event);
-        /// Calls the observer with the event and the connections bound to descriptors.
+        /// Reports the settled event and clears its ICMP failures.
         void notify(const Event& event);
         [[nodiscard]] Outcome run_inbound(const Event& event, const PacketLine& line);
         [[nodiscard]] Outcome run_icmp(const Event& event, const IcmpLine& line);
@@ -209,7 +208,7 @@ namespace aloe::scenario {
         /// The connections `close` handed to the stack, under the descriptor each had, until their slot is free or
         /// holds a new connection: the observer sees them with the live ones.
         std::vector<Live> closed_{};
-        ObserverWithErrors observer_{};
+        Observer observer_{};
         std::vector<Unreachable> unreachable_{};
     };
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <aloe/core>
 #include <aloe/net>
 #include <array>
@@ -96,21 +97,34 @@ namespace aloe::runtime {
         /// flood cannot keep taking another shard's lock while it is saturated.
         class IcmpForwarder {
         public:
-            /// With no known owner, try each sibling once. Every destination spends one attempt.
+            /// With no known owner, visit each sibling at most once. If the allowance runs out,
+            /// start the next search at the first sibling skipped.
             void forward(const std::span<ShardContext* const> siblings,
                          const std::optional<std::uint16_t> destination,
                          const net::Ipv4Error& error,
                          const core::TimePoint now) noexcept {
-                for (ShardContext* sibling : siblings) {
-                    if (!destination || sibling->index() == *destination) {
-                        post(*sibling, error, now);
-                        if (destination) {
-                            return;
-                        }
+                if (destination) {
+                    const auto owner = std::ranges::find(siblings, *destination, &ShardContext::index);
+                    if (owner == siblings.end()) {
+                        ++counts_.missing;
+                    } else if (!try_post(**owner, error, now)) {
+                        ++counts_.limited;
                     }
+                    return;
                 }
-                if (destination || siblings.empty()) {
+                if (siblings.empty()) {
                     ++counts_.missing;
+                    return;
+                }
+                for (std::size_t remaining = siblings.size(); remaining > 0; --remaining) {
+                    if (next_sibling_ >= siblings.size()) {
+                        next_sibling_ = 0;
+                    }
+                    if (!try_post(*siblings[next_sibling_], error, now)) {
+                        counts_.limited += remaining;
+                        return;
+                    }
+                    ++next_sibling_;
                 }
             }
 
@@ -119,10 +133,11 @@ namespace aloe::runtime {
             }
 
         private:
-            void post(ShardContext& sibling, const net::Ipv4Error& error, const core::TimePoint now) noexcept {
+            /// False only when rate limited. Full and closed inboxes still spend an attempt.
+            [[nodiscard]] bool
+            try_post(ShardContext& sibling, const net::Ipv4Error& error, const core::TimePoint now) noexcept {
                 if (used_ == attempts_.size() && now - attempts_[next_] < std::chrono::seconds{1}) {
-                    ++counts_.limited;
-                    return;
+                    return false;
                 }
                 attempts_[next_] = now;
                 next_            = (next_ + 1) % attempts_.size();
@@ -140,11 +155,13 @@ namespace aloe::runtime {
                         ++counts_.closed;
                         break;
                 }
+                return true;
             }
 
             std::array<core::TimePoint, 64> attempts_{};
-            std::size_t next_ = 0;
-            std::size_t used_ = 0;
+            std::size_t next_         = 0;
+            std::size_t used_         = 0;
+            std::size_t next_sibling_ = 0;
             IcmpForwardCounts counts_{};
         };
 

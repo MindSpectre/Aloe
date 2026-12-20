@@ -178,19 +178,7 @@ namespace aloe::scenario {
     }
 
     template <typename HarnessT>
-    void BasicRunner<HarnessT>::observe(Observer observer) {
-        if (!observer) {
-            observer_ = {};
-            return;
-        }
-        observer_ = [callback = std::move(observer)](const Event& event,
-                                                     std::span<const Live> live,
-                                                     const Peer& peer,
-                                                     std::span<const Unreachable>) { callback(event, live, peer); };
-    }
-
-    template <typename HarnessT>
-    void BasicRunner<HarnessT>::observe(ObserverWithErrors observer) {
+    void BasicRunner<HarnessT>::observe(Observer observer) noexcept {
         observer_ = std::move(observer);
     }
 

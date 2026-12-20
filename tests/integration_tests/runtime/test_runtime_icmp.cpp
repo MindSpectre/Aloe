@@ -13,6 +13,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <latch>
 #include <optional>
 #include <span>
@@ -419,4 +420,32 @@ TEST_F(RuntimeIcmp, AnUnknownOwnerSpendsOneForwardPerSibling) {
     EXPECT_EQ(forwarder.counts().limited, 2U);
     EXPECT_EQ(forwarder.counts().full, 0U);
     EXPECT_EQ(forwarder.counts().missing, 0U);
+}
+
+TEST_F(RuntimeIcmp, AnUnknownOwnerSearchResumesAtTheFirstSkippedSibling) {
+    aloe::runtime::detail::IcmpForwarder forwarder;
+    // A closed inbox still costs one attempt. Leave the two live siblings on either side of the limit.
+    std::deque<Context> closed;
+    std::vector<Context*> targets;
+    for (std::uint16_t index = 2; index < 65; ++index) {
+        targets.push_back(&closed.emplace_back(aloe::runtime::ShardContextConfig{.index = index}, start));
+    }
+    targets.push_back(&source_.context());
+    targets.push_back(&owner_.context());
+
+    forwarder.forward(targets, std::nullopt, {}, start);
+    EXPECT_EQ(forwarder.counts().closed, 63U);
+    EXPECT_EQ(forwarder.counts().forwarded, 1U);
+    EXPECT_EQ(forwarder.counts().limited, 1U);
+    EXPECT_TRUE(source_.step(start));
+    EXPECT_FALSE(owner_.step(start));
+
+    forwarder.forward(targets, std::nullopt, {}, start + 500ms);
+    EXPECT_EQ(forwarder.counts().limited, 66U);
+    forwarder.forward(targets, std::nullopt, {}, start + 1s);
+    EXPECT_TRUE(owner_.step(start + 1s));
+    EXPECT_FALSE(source_.step(start + 1s));
+    EXPECT_EQ(forwarder.counts().closed, 126U) << "the search wrapped to the beginning";
+    EXPECT_EQ(forwarder.counts().forwarded, 2U);
+    EXPECT_EQ(forwarder.counts().limited, 67U);
 }

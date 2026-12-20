@@ -41,10 +41,12 @@ written from the RFCs and from what Aloe does, and its opening comment says wher
   executes the script once and returns `std::expected<void, Failure>`. `RunnerConfig` holds the `tolerance`, one
   millisecond unless the script's `--tolerance_usecs` says otherwise, and `any_bound`, how long a `*` line waits, 120
   seconds. A `Failure` is the script line and a message in the script's notation; `format` writes it as
-  `path:line: message`. `observe(observer)`, before `run`, sets a function the runner calls after every event that
-  succeeded, once it has settled, with the event, the connections the script holds descriptors for (`Live`), those
-  `close` handed to the stack among them under the number they had for as long as their slot is taken, and the
-  `Peer`. A four-argument observer also receives the `Unreachable` reports from that event.
+  `path:line: message`.
+- **`Runner::Observer`** receives four arguments after each successful event settles. Register it with
+  `runner.observe(observer)` before `run()`. The runner passes the event, a span of `Live` connections in
+  descriptor order, the `Peer` and a span of `Unreachable` reports for that event. Both spans are valid
+  only during the callback. A connection handed to the stack by `close` keeps its former descriptor in
+  the live list until the stack frees its slot.
 - **`aloe::scenario::Capture`**, **`CapturedLine`**, **`CapturedConnection`**, **`CapturedEntry`**,
   **`to_json(script, congestion, neighbours, lines)`** -- an observer that records each connection's state after every
   line, for the [design page](../design/); `StaticCapture` and the other two are the same class over the other

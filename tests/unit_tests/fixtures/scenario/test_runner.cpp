@@ -600,7 +600,8 @@ namespace {
         Runner runner{harness, *script};
         runner.observe([&seen](const aloe::scenario::Event& event,
                                const std::span<const Runner::Live> live,
-                               const aloe::scenario::Peer& peer) {
+                               const aloe::scenario::Peer& peer,
+                               const std::span<const aloe::scenario::Unreachable> /*unreachable*/) {
             Observed observed{.line = event.line, .stack_isn_known = peer.stack_isn().has_value()};
             for (const Runner::Live& connection : live) {
                 observed.descriptors.push_back(connection.descriptor);

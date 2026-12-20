@@ -157,10 +157,11 @@ per packet.
   another composition writes its own `IsStack` over the same bricks.
 - **ICMP forwarding.** A router's message can land on a different queue from the TCP flow it quotes. The stack
   asks `tcp.error_queue(error)` which queue owns the flow. A known owner receives the report directly.
-  With incomplete RSS readback, the receiving shard checks its own table first and forwards a miss to
-  each sibling. A forwarded report stays on that sibling. The owner calls `tcp.apply_error` with its own
-  stamp. Each destination attempted costs one of the source's 64 forwards per rolling second, including
-  during a search for the owner. Each destination has 64 preallocated
+  With incomplete RSS readback, the receiving shard checks its own table first. On a miss it tries each
+  sibling at most once. Each attempt costs one of the source's 64 forwards per rolling second. If the
+  allowance runs out, the next search starts with the first sibling skipped. The source does not retry
+  the previous report. A forwarded report stays on that sibling. The owner calls `tcp.apply_error` with
+  its own stamp. Each destination has 64 preallocated
   slots shared by all sources. Delivery is best effort under saturation. The sending stack's `icmp_forwards()`
   counts accepted posts in `forwarded`, attempts withheld by the source in `limited`, a full destination in `full`,
   closed admission in `closed` and a queue with no sibling in `missing`. Local errors spend none of the allowance.
