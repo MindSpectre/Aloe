@@ -964,8 +964,8 @@ TEST_P(TcpTailProbeBrick, TheUserTimeoutIsUnmovedByAProbe) {
     auto* timer_alone = open_passive(plain, 10ms);
     ASSERT_NE(timer_alone, nullptr);
     ASSERT_FALSE(timer_alone->sack());
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);  // both at 20 ms: the deadline is 20 + 500 = 520
-    ASSERT_EQ(timer_alone->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);  // both at 20 ms: the deadline is 20 + 500 = 520
+    ASSERT_EQ(timer_alone->try_send(aloe::frames::pattern(100)), 100U);
     ASSERT_EQ(collect().size(), 2U);
     advance(60ms);
     ASSERT_EQ(collect().size(), 1U) << "the probe at 80 ms; the RTO now runs from it, to 290";

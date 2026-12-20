@@ -282,7 +282,7 @@ TEST_F(TcpRing, ActiveOpenToScriptedPeer) {
     EXPECT_EQ(frames[0].ipv4->total_length, 40U);
     peer_.see(frames[0]);
     const auto payload = aloe::frames::pattern(2000);
-    EXPECT_EQ((*connected)->send(payload), 2000U);
+    EXPECT_EQ((*connected)->try_send(payload), 2000U);
     frames = collect();
     ASSERT_EQ(frames.size(), 2U) << "1460 and 540";
     EXPECT_EQ(aloe::frames::tcp_payload(frames[0]).size(), 1460U);
@@ -301,7 +301,7 @@ TEST_F(TcpRing, ActiveOpenToScriptedPeer) {
 TEST_F(TcpRing, ALostSegmentIsResentOnRealMbufsAndTheRingReadsACopy) {
     auto* c = accepted_connection();
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     tcp_.flush(now_);
     std::ignore = queue_.flush();
     EXPECT_TRUE(tcp_.sent_segment(*c, 0).packet.lent()) << "the ring never frees: the receiver does";

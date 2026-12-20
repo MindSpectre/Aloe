@@ -111,10 +111,11 @@ per packet.
   stack finishes with no RST, provided nothing is unread; one that returns with the connection still open, or with
   bytes unread while its close is under way, resets it and frees the slot at once; and one whose connection already
   ended frees the slot with nothing sent. A moved-from or released handle is inert.
-- **`connection()` versus the senders.** On the handle, `send(bytes)` and `close()` are senders and
-  `writable()` is the byte query while `writable(n)` is a sender. The brick's synchronous `send` and `close`
-  are reached through `connection()`. The brick's connection models `stream::IsStream`; the handle does not,
-  by design, because its same-named members wait.
+- **`connection()` versus the senders.** `stream.connection().try_send(bytes)` returns the number of bytes
+  accepted immediately. `co_await stream.send(bytes)` waits until all bytes are committed or the operation
+  ends with an error or cancellation. `stream.connection().close()` initiates a half-close, and
+  `co_await stream.close()` also waits for completion. `writable()` queries the available credit and
+  `writable(n)` returns a sender. Only the underlying connection models `stream::IsStream`.
 - **All lifecycle calls go through the owner.** A connection managed by `Streams` is cancelled, given a
   deadline and released through `Streams` or its handle, never through the brick directly, so the wait slot
   is cleaned in the same call that frees the connection.

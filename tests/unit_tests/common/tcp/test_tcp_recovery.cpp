@@ -187,7 +187,7 @@ TEST(TcpLossRecovery, RoomIsWhatTheWindowAllowsBeyondWhatIsInFlight) {
 TEST_P(TcpRecovery, TheDuplicateAckDefinitionAgainstEachCondition) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     const auto sent = collect();
     const auto dup  = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
@@ -208,7 +208,7 @@ TEST_P(TcpRecovery, TheDuplicateAckDefinitionAgainstEachCondition) {
 TEST_P(TcpRecovery, WritableIsBoundedByTheCongestionWindow) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->send(aloe::frames::pattern(20000)), 14600U) << "ten segments of 1460: RFC 6928";
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(20000)), 14600U) << "ten segments of 1460: RFC 6928";
     EXPECT_EQ(c->writable(), 0U);
 }
 
@@ -218,7 +218,7 @@ TEST_P(TcpRecovery, AnApplicationLimitedFlowKeepsItsInitialWindow) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     for (int order = 0; order < 100; ++order) {
-        ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+        ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
         const auto sent = collect();
         ASSERT_EQ(sent.size(), 1U);
         receive(peer_.ack(sent[0]));
@@ -230,7 +230,7 @@ TEST_P(TcpRecovery, AnApplicationLimitedFlowKeepsItsInitialWindow) {
 TEST_P(TcpRecovery, AWindowLimitedFlowGrows) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(20000)), 14600U) << "the tenth segment fills the window";
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(20000)), 14600U) << "the tenth segment fills the window";
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 10U);
     receive(peer_.ack(sent[9]));
@@ -245,7 +245,7 @@ TEST_P(TcpRecovery, MessagesSentWhileWritableCoversOneGrowTheWindowInCongestionA
     // the second round's makes it 11680, a window of 6570 and 5110 over: one segment more, 8030.
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(13140)), 13140U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(13140)), 13140U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 9U);
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
@@ -260,7 +260,7 @@ TEST_P(TcpRecovery, MessagesSentWhileWritableCoversOneGrowTheWindowInCongestionA
     const auto round = [&] {
         int messages = 0;
         while (messages < 8 && c->writable() >= 1460) {
-            EXPECT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+            EXPECT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
             ++messages;
         }
         EXPECT_EQ(messages, 4);
@@ -283,7 +283,7 @@ TEST_P(TcpRecovery, ASendThatFillsTheWindowGrowsItInCongestionAvoidance) {
     // window adds a segment.
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);
     const auto sent = collect();
     const auto dup  = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
@@ -293,7 +293,7 @@ TEST_P(TcpRecovery, ASendThatFillsTheWindowGrowsItInCongestionAvoidance) {
     receive(peer_.ack(sent[2]));
     ASSERT_EQ(c->congestion_window(), 2920U);
     ASSERT_EQ(c->congestion_state().ssthresh, 2920U) << "congestion avoidance";
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     const auto round = collect();
     ASSERT_EQ(round.size(), 2U);
     receive(peer_.ack(round[1]));
@@ -311,7 +311,7 @@ TEST_P(TcpRecovery, AnOfferTheCongestionWindowCutShortCountsAsTheWindowInUse) {
     // seen as unlimited would add nothing.
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(3920)), 3920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(3920)), 3920U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 3U);
     advance(200ms);
@@ -337,15 +337,15 @@ TEST_P(TcpRecovery, AnOfferTheCongestionWindowCutShortCountsAsTheWindowInUse) {
 TEST_P(TcpRecovery, LimitedTransmitAllowsTwoSegmentsBeyondTheWindowThenTheThirdDuplicateResendsTheHead) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(14600)), 14600U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 14600U);
     const auto sent = collect();
     const auto dup  = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
     EXPECT_TRUE(poll()->events.writable());
     EXPECT_EQ(c->writable(), 1460U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     receive(dup());
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     EXPECT_EQ(c->writable(), 0U) << "each duplicate took one segment out of what is in flight, and one went back in";
     EXPECT_EQ(c->in_flight(), 14600U);
     receive(dup());
@@ -373,7 +373,7 @@ TEST_P(TcpRecovery, LimitedTransmitStaysWithinThePeersWindow) {
     peer_.set_window(4380);
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(14600)), 4380U) << "the peer's window is the smaller one";
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 4380U) << "the peer's window is the smaller one";
     std::ignore    = collect();
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
@@ -384,7 +384,7 @@ TEST_P(TcpRecovery, LimitedTransmitStaysWithinThePeersWindow) {
 TEST_P(TcpRecovery, APartialAckResendsTheNewHeadAndTheFullAckEndsRecovery) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);  // three segments
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);  // three segments
     const auto sent = collect();
     const auto dup  = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
@@ -409,7 +409,7 @@ TEST_P(TcpRecovery, APartialAckResendsTheNewHeadAndTheFullAckEndsRecovery) {
 TEST_P(TcpRecovery, TwoLossesInOneWindowAreRepairedWithoutATimeout) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(14600)), 14600U);  // ten segments; the first and the sixth are lost
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 14600U);  // ten segments; the first and the sixth are lost
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 10U);
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
@@ -441,7 +441,7 @@ TEST_P(TcpRecovery, WithSackWhatTheBlocksReportIsWhatIsDelivered) {
     // and its window a quarter of the minimum, 2.5 ms, until three segments are reported, when it is zero.
     auto* c = open_passive(peer_, 10ms);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(14600)), 14600U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 14600U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 10U);
     advance(10ms);
@@ -481,7 +481,7 @@ TEST_P(TcpRecovery, WithSackDuplicatesThatReportNothingMarkNothing) {
     peer_.set_sack_permitted(true);
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(14600)), 14600U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 14600U);
     std::ignore    = collect();
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
@@ -500,13 +500,13 @@ TEST_P(TcpRecovery, WithSackDuplicatesThatReportNothingMarkNothing) {
 TEST_P(TcpRecovery, ATimeoutInRecoveryKeepsTheTarget) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(14600)), 14600U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 14600U);
     std::ignore    = collect();
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     receive(dup());
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     receive(dup());
     ASSERT_EQ(c->recovery_state(), RecoveryState::Recovery);
     ASSERT_EQ(c->congestion_state().ssthresh, 7300U) << "half of the window the 17520 outstanding had passed";
@@ -515,7 +515,7 @@ TEST_P(TcpRecovery, ATimeoutInRecoveryKeepsTheTarget) {
     // Five duplicates: 4380 delivered allow ceil(4380 * 7300 / 17520) = 1825, of which the head took 1460. The 365
     // left go as new data, so the flight a timeout would halve is no longer the one recovery halved.
     ASSERT_EQ(c->writable(), 365U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(365)), 365U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(365)), 365U);
     ASSERT_EQ(c->unacknowledged(), 17885U);
     std::ignore = collect();  // let the device return the fast retransmit on the next step
     advance(200ms);           // the RTO, restarted by the fast retransmit, before any ACK of new data
@@ -541,7 +541,7 @@ TEST_P(TcpRecovery, ASynTimeoutLeavesTheEstablishedConnectionOpen) {
     ASSERT_EQ(c->state(), aloe::tcp::State::Established);
     EXPECT_EQ(c->congestion_window(), 14600U) << "the initial window, taken at Established";
     std::ignore = collect();
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 2U);
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
@@ -555,7 +555,7 @@ TEST_P(TcpRecovery, ASynTimeoutLeavesTheEstablishedConnectionOpen) {
 TEST_P(TcpRecovery, TheRecoverGuardBlocksASecondFastRetransmitAfterATimeout) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     std::ignore = collect();
     advance(200ms);
     ASSERT_EQ(collect().size(), 1U) << "the timeout's resend";
@@ -571,14 +571,14 @@ TEST_P(TcpRecovery, TheRecoverGuardBlocksASecondFastRetransmitAfterATimeout) {
 TEST_P(TcpRecovery, AFastRetransmitIsAdmittedOnceAByteAboveWhatATimeoutFoundOutstandingIsAcknowledged) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 2U);
     advance(200ms);
     ASSERT_EQ(collect().size(), 1U) << "the timeout's resend of the head; recover is the last byte sent before it";
     receive(peer_.ack(sent[1]));  // exactly snd_nxt as it was at the timeout: recover + 1
     EXPECT_TRUE(collect().empty()) << "the ACK that covers recover ends the loss state";
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     const auto third = collect();
     ASSERT_EQ(third.size(), 1U);
     receive(peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), third[0].tcp->sequence + 1U));
@@ -596,14 +596,14 @@ TEST_P(TcpRecovery, AFastRetransmitIsAdmittedOnceAByteAboveWhatATimeoutFoundOuts
 TEST_P(TcpRecovery, DuplicatesAtTheOldSndNxtAfterANeedlessTimeoutStartNoRecovery) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(5840)), 5840U);  // four segments, all of which arrive, late
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(5840)), 5840U);  // four segments, all of which arrive, late
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 4U);
     advance(200ms);
     ASSERT_EQ(collect().size(), 1U) << "a needless resend of the head, which the peer will answer with a duplicate";
     receive(peer_.ack(sent[3]));  // everything, exactly the SND.NXT of the timeout
     ASSERT_EQ(c->recovery_state(), RecoveryState::Open);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     const auto fresh = collect();
     ASSERT_EQ(fresh.size(), 1U);
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
@@ -632,7 +632,7 @@ TEST_P(TcpRecovery, DuplicatesAtTheOldSndNxtAfterANeedlessTimeoutStartNoRecovery
 TEST_P(TcpRecovery, TheGuardHoldsAfterARecoveryThatEndedExactlyAtRecover) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);
     const auto sent = collect();
     const auto dup  = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
@@ -641,7 +641,7 @@ TEST_P(TcpRecovery, TheGuardHoldsAfterARecoveryThatEndedExactlyAtRecover) {
     ASSERT_EQ(collect().size(), 1U);
     receive(peer_.ack(sent[2]));  // the full ACK, of exactly what was outstanding when recovery began
     ASSERT_EQ(c->recovery_state(), RecoveryState::Open);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     const auto fresh = collect();
     ASSERT_EQ(fresh.size(), 1U);
     receive(dup());
@@ -668,7 +668,7 @@ TEST_P(TcpRecovery, FastRetransmitStillFiresWhenRecoverIsHalfTheSpaceBehind) {
     const aloe::wire::TcpSequence behind{c->acknowledged().value - 0x80000001U};
     ASSERT_TRUE(behind.after(c->acknowledged()));
     force_recover(*c, behind);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 2U);
     receive(peer_.ack(sent[0]));  // new data acknowledged outside recovery: recover slides behind snd_una
@@ -687,7 +687,7 @@ TEST_P(TcpRecovery, AFastRetransmitRestartsTheRetransmissionTimer) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->rto(), 200ms);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     const auto sent = collect();  // t0: the timer is armed for t0 + 200 ms
     advance(150ms);
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
@@ -709,7 +709,7 @@ TEST_P(TcpRecovery, AFastRetransmitRestartsTheRetransmissionTimer) {
 TEST_P(TcpRecovery, AfterATimeoutTheMarkedEntriesAreResentUnderSlowStart) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(14600)), 14600U);  // ten segments, none acknowledged
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 14600U);  // ten segments, none acknowledged
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 10U);
     advance(200ms);
@@ -749,7 +749,7 @@ TEST_P(TcpRecovery, AfterATimeoutNothingNewIsOfferedWhileMarkedEntriesWaitForThe
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     for (int segment = 0; segment < 5; ++segment) {
-        ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+        ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     }
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 5U);
@@ -759,7 +759,7 @@ TEST_P(TcpRecovery, AfterATimeoutNothingNewIsOfferedWhileMarkedEntriesWaitForThe
     EXPECT_EQ(c->in_flight(), 100U);
     EXPECT_EQ(c->lost_bytes(), 400U);
     EXPECT_EQ(c->writable(), 0U) << "the rest of the window is the marked entries': a resend goes before anything new";
-    EXPECT_EQ(c->send(aloe::frames::pattern(100)), 0U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(100)), 0U);
     // The head's ACK grows nothing: no send before the timeout was limited by the window, and the most in flight was
     // 500, so slow start would grow only a window below 1000. Linux, counting packets, grows here: five against one.
     // The four marked entries leave all the same, within the 1460.
@@ -773,7 +773,7 @@ TEST_P(TcpRecovery, AfterATimeoutNothingNewIsOfferedWhileMarkedEntriesWaitForThe
 TEST_P(TcpRecovery, TheAckThatEndsTheLossStateGrowsTheWindowToo) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);  // a lone segment, lost
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);  // a lone segment, lost
     const auto sent = collect();
     advance(200ms);
     ASSERT_EQ(collect().size(), 1U);
@@ -789,7 +789,7 @@ TEST_P(TcpRecovery, TheAckThatEndsTheLossStateGrowsTheWindowToo) {
 TEST_P(TcpRecoveryRefusing, AResendTheDeviceRefusedIsTriedAgainByTheNextPassAndCountedOnce) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 3U);
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
@@ -813,7 +813,7 @@ TEST_P(TcpRecoveryRefusing, AResendTheDeviceRefusedIsTriedAgainByTheNextPassAndC
 TEST_P(TcpUnbounded, NoPolicyTargetMeansNoRateReduction) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);
     const auto sent = collect();
     const auto dup  = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
@@ -838,7 +838,7 @@ TEST_P(TcpRecorded, TheHooksFireInOrderWithTheirValues) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->congestion_state().last_hook, "reset");
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     const auto sent = collect();
     advance(7ms);
     receive(peer_.ack(sent[0]));
@@ -857,7 +857,7 @@ TEST_P(TcpRecorded, TheHooksFireInOrderWithTheirValues) {
 TEST_P(TcpRecorded, AnAckInsideAnEntryCountsItsBytesAsDeliveredAtOnce) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     receive(peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), sent[0].tcp->sequence + 500U));
@@ -875,7 +875,7 @@ TEST_P(TcpRecorded, AnAckInsideAnEntryCountsItsBytesAsDeliveredAtOnce) {
 TEST_P(TcpRecorded, ThreeDuplicatesReachOnCongestion) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     std::ignore    = collect();
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
@@ -894,7 +894,7 @@ TEST_P(TcpRecorded, ThreeDuplicatesReachOnCongestion) {
 TEST_P(TcpRecorded, AFullAckReachesOnRecoveryEnd) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     const auto sent = collect();
     const auto dup  = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
@@ -910,7 +910,7 @@ TEST_P(TcpRecorded, AFullAckReachesOnRecoveryEnd) {
 TEST_P(TcpRecorded, APartialAckInRecoveryReachesNoHook) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);
     const auto sent = collect();
     const auto dup  = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     receive(dup());
@@ -926,7 +926,7 @@ TEST_P(TcpRecorded, APartialAckInRecoveryReachesNoHook) {
 TEST_P(TcpRecorded, ATimeoutSetsTheTargetOnceAndRestartsTheWindowAtEachExpiry) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     std::ignore = collect();
     advance(200ms);
     const auto& s = c->congestion_state();
@@ -948,7 +948,7 @@ TEST_P(TcpRecorded, ATimeoutSetsTheTargetOnceAndRestartsTheWindowAtEachExpiry) {
 TEST_P(TcpRecorded, InTheLossStateEveryAckOfNewDataReachesOnAckTheOneThatEndsItToo) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     const auto sent = collect();
     advance(200ms);
     const auto& s = c->congestion_state();
@@ -968,14 +968,14 @@ TEST_P(TcpRecorded, ASendAfterAnIdleLongerThanTheRtoReachesOnIdle) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->rto(), 200ms);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     receive(peer_.ack(collect()[0]));
     advance(100ms);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     EXPECT_EQ(c->congestion_state().last_hook, "on_ack") << "idle 100 ms, within the RTO";
     receive(peer_.ack(collect()[0]));
     advance(300ms);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     EXPECT_EQ(c->congestion_state().last_hook, "on_idle") << "idle 300 ms, past the RTO of 200";
 }
 
@@ -984,7 +984,7 @@ TEST_P(TcpRecovery, ADuplicateAckIsJudgedByTheScaledWindow) {
     peer_.set_window(512);  // 65536 bytes once scaled
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(14600)), 14600U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 14600U);
     std::ignore    = collect();
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
     for (int i = 0; i < 3; ++i) {

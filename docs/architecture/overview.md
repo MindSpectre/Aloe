@@ -120,7 +120,7 @@ which is what keeps a layer changeable and lets two halves run on two cores by c
 
 Every protocol brick has the same four verbs: feed it a burst, drain its events, call its non-blocking
 operations, flush. The [stream](stream.md) concept that TLS and WebSocket reuse is defined in these terms:
-`process`, `poll_event`, `unread` and `consume`, `prepare` and `commit` with `send` as the copying
+`process`, `poll_event`, `unread` and `consume`, `prepare` and `commit` with `try_send` as the copying
 convenience, `flush`; the connection senders in the runtime are expressed over them. Phase 1 gets the most design care although its code is the simplest, because the v1
 contract will cover this shape on the planned `release-v1` branch. The API and ABI on `main` may evolve independently.
 

@@ -47,7 +47,7 @@ TEST_P(TcpTimestamps, NegotiatedWhenBothOfferAndEverySegmentCarriesTheOption) {
     auto* c = accepted->connection;
     EXPECT_TRUE(c->timestamps());
     EXPECT_EQ(c->mss(), 1448U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1500)), 1500U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1500)), 1500U);
     const auto data = collect();
     ASSERT_EQ(data.size(), 2U) << "1448 and 52";
     EXPECT_EQ(data[0].tcp->data_offset, 32U);
@@ -108,11 +108,11 @@ TEST_P(TcpTimestamps, TheClockIsMilliseconds) {
     peer_.set_timestamps(100);
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
     const auto first = collect();
     ASSERT_EQ(first.size(), 1U);
     advance(5ms);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
     const auto second = collect();
     ASSERT_EQ(second.size(), 1U);
     EXPECT_EQ(*options_of(second[0])->timestamp_value - *options_of(first[0])->timestamp_value, 5U);
@@ -171,7 +171,7 @@ TEST_P(TcpTimestamps, TheEchoGivesASampleWhereKarnWouldNot) {
     peer_.set_timestamps(100);
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(200ms);
     const auto resent = collect();

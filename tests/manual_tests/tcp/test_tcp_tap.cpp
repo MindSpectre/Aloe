@@ -544,7 +544,7 @@ namespace {
                         connected.store(true);
                     }
                     if ((event->events.connected() || event->events.writable()) && !listen) {
-                        offered += c.send(to_send.subspan(offered));
+                        offered += c.try_send(to_send.subspan(offered));
                     }
                     if (event->events.readable() || event->events.writable()) {
                         if (listen) {
@@ -1226,7 +1226,7 @@ namespace {
             return error_;
         }
         [[nodiscard]] std::size_t send(const std::span<const std::byte> bytes) {
-            return connection_ == nullptr ? 0 : connection_->send(bytes);
+            return connection_ == nullptr ? 0 : connection_->try_send(bytes);
         }
         /// The connection raised a terminal event.
         [[nodiscard]] bool ended() const noexcept {
@@ -1692,7 +1692,7 @@ namespace {
                 }
                 c.consume(c.unread().size());
                 while (committed_ < offered_.size()) {
-                    const std::size_t accepted = c.send(std::span<const std::byte>{offered_}.subspan(committed_));
+                    const std::size_t accepted = c.try_send(std::span<const std::byte>{offered_}.subspan(committed_));
                     if (accepted == 0) {
                         break;  // the windows or the send cap: the rest at a later turn
                     }

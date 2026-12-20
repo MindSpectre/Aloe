@@ -887,7 +887,7 @@ TEST_P(TcpScoreboardBrick, ARandomChannelNeverBreaksTheScoreboard) {
                     for (std::size_t at = 0; at < size; ++at) {
                         bytes[at] = stream_byte(offered + static_cast<std::uint32_t>(at));
                     }
-                    offered += static_cast<std::uint32_t>(c->send(bytes));
+                    offered += static_cast<std::uint32_t>(c->try_send(bytes));
                 }
             }
             for (aloe::frames::ParsedFrame& frame : collect()) {

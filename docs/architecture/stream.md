@@ -24,7 +24,8 @@ link `Aloe::Common::Stream`. It depends on [`core`](core.md) only: no [`executio
   ...), `terminal()`, `terminal_event()`, `has`, `any`, `raw`, `from_raw`, `operator|=` and `==`.
 - **`aloe::stream::Error`** -- why an operation did not succeed: `Reset`, `TimedOut`, `Unresolved`, `Unreachable`, `PeerClosed`,
   `Refused`, `Unplaceable`, `TableFull`, `NoPort`, `NoRoute`, `Closed`.
-- **`aloe::stream::send(stream, bytes)`** -- prepare, copy, commit, per segment; returns the accepted prefix.
+- **`aloe::stream::try_send(stream, bytes)`** copies and commits one segment at a time and returns the
+  number of bytes accepted immediately.
 
 With `tcp::FailFastIcmpErrors`, `Unreachable` reports an ICMP error matched to a submitted,
 outstanding TCP segment. A stack using `tcp::IgnoreIcmpErrors` never raises this event. The application can
@@ -71,8 +72,17 @@ bool encode(S& stream, const Message& message) {
 }
 ```
 
-A caller that already holds the bytes uses `aloe::stream::send(stream, bytes)` and keeps the suffix the
-return value does not cover.
+For an existing buffer, pass a `std::span<const std::byte>` to `try_send`. It can accept all,
+some or none of the bytes. Advance the span by the returned count and keep the remaining bytes
+for the next `Writable` event.
+
+```cpp
+const auto accepted = aloe::stream::try_send(stream, pending);
+pending = pending.subspan(accepted);
+```
+
+On a TCP connection, `connection.try_send(pending)` offers the same operation. The count measures
+local commits. Use `connection.acknowledged()` to track what the peer has acknowledged.
 
 ## Design notes
 
@@ -86,9 +96,8 @@ return value does not cover.
   layer drops the prepared unit, counts it (TCP's `commits_refused`) and raises no hint: the events say why.
 - Events are edges and state is level. `unread()`, `writable()` and `peer_closed()` are levels. Only
   `poll_event()` and `release()` clear flags.
-- `send(bytes)` copies, reports the accepted prefix, never queues and never blocks. It stops at the first
-  null `prepare` or false `commit`, never retries inline and never merges two calls into one segment. It is
-  not POSIX `send(2)`.
+- `try_send(bytes)` stops at the first empty `prepare` or refused `commit`. It never retries inline,
+  retains no reference to the source buffer and never merges two calls into one segment.
 - `close` is half a close: the end of what this side sends, a FIN on TCP, and the stream stays readable. `abort`
   tears the connection down, a RST on TCP in every state but `SynSent`, as RFC 9293's ABORT has it. `release` is the
   owner's last call: the handle is invalid after it, and no event for the stream is raised or delivered again. After a
@@ -134,5 +143,5 @@ first task of the TLS phase, when a second implementation exists to validate the
 `Streams::unlisten(port)` is a listener's end: a parked `accept(port)` completes stopped, every connection in
 the backlog is released with a RST to its peer, and a later `accept(port)` listens afresh.
 
-The handle's `send(bytes)` and `close()` are senders; the brick's synchronous ones are reached through
-`connection()`, which models `IsStream`. The handle does not model `IsStream`, by design.
+The handle's `send(bytes)` and `close()` return senders. Use `connection().try_send(bytes)` and
+`connection().close()` for the synchronous operations. Only the underlying connection models `IsStream`.

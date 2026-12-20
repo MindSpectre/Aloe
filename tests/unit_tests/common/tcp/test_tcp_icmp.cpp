@@ -89,7 +89,7 @@ TEST_P(TcpIgnoreIcmp, EvenAParsedReportCannotEndTheConnectOrDataFlight) {
     receive(peer_.syn_ack(syn[0]));
     ASSERT_EQ(c->state(), State::Established);
     ASSERT_TRUE(poll());
-    ASSERT_EQ(c->send(pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(pattern(100)), 100U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     const auto original_mss = c->mss();
@@ -112,7 +112,7 @@ TEST_P(TcpIgnoreIcmp, EvenAParsedReportCannotEndTheConnectOrDataFlight) {
 TEST_P(TcpSelectiveIcmp, ThePolicyCanKeepAnEstablishedStreamAndStillRejectTheNextOpen) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(pattern(100)), 100U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     receive(icmp_error_frame(unreachable, sent[0]));
@@ -168,7 +168,7 @@ TEST_P(TcpIcmp, FragmentationNeededReportsTheMtuAndPreservesUnreadData) {
     ASSERT_EQ(c->mss(), 1460U);
     receive(peer_.data(pattern(20)));
     ASSERT_TRUE(poll());
-    ASSERT_EQ(c->send(pattern(1400)), 1400U);
+    ASSERT_EQ(c->try_send(pattern(1400)), 1400U);
     const auto out = collect();
     ASSERT_EQ(out.size(), 1U);
     auto report = unreachable;
@@ -203,8 +203,8 @@ TEST_P(TcpIcmp, OnlyASubmittedOutstandingStartCanEndTheConnection) {
     peer_.set_sack_permitted(true);
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(pattern(100)), 100U);
-    ASSERT_EQ(c->send(pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(pattern(100)), 100U);
     auto data = collect();
     ASSERT_EQ(data.size(), 2U);
     const auto first = data[0].tcp->sequence;
@@ -265,7 +265,7 @@ TEST_P(TcpIcmp, ReleasedFinEndsSilentlyAndTimeWaitIgnoresOldReports) {
 TEST_P(TcpIcmpRefusing, ARefusedTrimDoesNotPublishANewStart) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(pattern(100)), 100U);
     auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     const auto tail = sent[0].tcp->sequence + 20;
@@ -291,7 +291,7 @@ TEST_P(TcpIcmpHeld, ASubmittedTrimmedCopyCountsAfterItsLoanReturns) {
     configure_tcp({.retransmit_defers = 0});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(pattern(100)), 100U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt(), sent[0].tcp->sequence + 20));
@@ -315,7 +315,7 @@ TEST_P(TcpIcmp, ADelayedQuoteOfAPureAckCannotEndTheNextSend) {
     ASSERT_TRUE(aloe::frames::tcp_payload(ack[0]).empty());
     const auto report = icmp_error_frame(unreachable, ack[0]);
 
-    ASSERT_EQ(c->send(pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(pattern(100)), 100U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     ASSERT_EQ(sent[0].tcp->sequence, ack[0].tcp->sequence);

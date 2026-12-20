@@ -222,7 +222,7 @@ namespace aloe::runtime::detail {
             if (const auto error = op.owner->terminal(op.index)) {
                 return WaitOutcome{.error = *error};
             }
-            accepted += stream::send(c, bytes.subspan(accepted));
+            accepted += stream::try_send(c, bytes.subspan(accepted));
             if (accepted == bytes.size()) {
                 return WaitOutcome{.value = accepted};
             }

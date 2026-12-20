@@ -62,7 +62,7 @@ namespace {
         /// acknowledging them whole: SND.UNA moves by `count`, and the sum of its advances with it.
         void send_acknowledged(Connection& c, TcpPeer& peer, const std::size_t count) {
             for (std::size_t sent = 0; sent < count;) {
-                const std::size_t accepted = c.send(payload(std::min(count - sent, c.writable())));
+                const std::size_t accepted = c.try_send(payload(std::min(count - sent, c.writable())));
                 ASSERT_GT(accepted, 0U) << "the windows let nothing go";
                 for (const ParsedFrame& frame : collect()) {
                     peer.see(frame);
@@ -664,7 +664,7 @@ TEST_P(TcpChallenge, AChallengedSynLeavesTsRecentAlone) {
     auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "challenged";
     EXPECT_EQ(ts_echo_of(frames[0]), 100U) << "the challenge echoes TS.Recent as it stood";
-    ASSERT_EQ(c->send(payload(1)), 1U);
+    ASSERT_EQ(c->try_send(payload(1)), 1U);
     frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(ts_echo_of(frames[0]), 100U) << "the stack's next segment: the SYN never wrote TS.Recent";
@@ -854,7 +854,7 @@ TEST_P(TcpChallenge, AnAckOutsideItsBoundsLeavesTsRecentAlone) {
     auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "the first challenge; the limiter holds the second back";
     EXPECT_EQ(ts_echo_of(frames[0]), 100U);
-    ASSERT_EQ(c->send(payload(1)), 1U);
+    ASSERT_EQ(c->try_send(payload(1)), 1U);
     frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(ts_echo_of(frames[0]), 100U) << "the stack's next segment: neither segment wrote TS.Recent";
@@ -878,7 +878,7 @@ TEST_P(TcpChallenge, ABadAckInSynReceivedLeavesTsRecentAlone) {
     const auto event = poll();
     ASSERT_TRUE(event.has_value() && event->events.accepted()) << "the right ACK passed PAWS: TS.Recent was not 300";
     auto* c = event->connection;
-    ASSERT_EQ(c->send(payload(1)), 1U);
+    ASSERT_EQ(c->try_send(payload(1)), 1U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(ts_echo_of(frames[0]), 200U) << "the stack's first segment after the handshake: the right ACK's value";
@@ -964,7 +964,7 @@ TEST_P(TcpChallenge, TheBlocksOfAnAckBelowTheBoundMarkNothing) {
     ASSERT_NO_FATAL_FAILURE(send_acknowledged(*c, peer_, 3000));  // the bound stands 3000 below SND.UNA
     const TcpSequence una = c->acknowledged();
     for (int segment = 0; segment < 2; ++segment) {
-        ASSERT_EQ(c->send(payload(500)), 500U);
+        ASSERT_EQ(c->try_send(payload(500)), 500U);
         for (const ParsedFrame& frame : collect()) {
             peer_.see(frame);
         }

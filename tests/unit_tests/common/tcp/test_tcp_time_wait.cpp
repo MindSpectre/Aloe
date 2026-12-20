@@ -764,8 +764,8 @@ TEST_P(TcpTimeWait, NoSendNodeKeepsTheReleasedWaitAndItsSequenceFloor) {
     TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
     auto* busy = open_passive(other);
     ASSERT_NE(busy, nullptr);
-    ASSERT_EQ(busy->send(aloe::frames::pattern(1)), 1U);
-    ASSERT_EQ(busy->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(busy->try_send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(busy->try_send(aloe::frames::pattern(1)), 1U);
     ASSERT_EQ(collect().size(), 2U);
     ASSERT_EQ(tcp_->send_nodes_available(), 0U);
     TcpPeer fresh{aloe::testing::peer_spec(), peer_.snd_nxt() + 1U};

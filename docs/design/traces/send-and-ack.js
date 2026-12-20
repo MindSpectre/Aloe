@@ -59,9 +59,9 @@ Aloe.trace({
     },
     {
       "lane": "app",
-      "call": "Connection::send",
+      "call": "Connection::try_send",
       "at": "common/tcp/connection/tcp_connection.hpp",
-      "text": "The script's write is the stream's copying convenience, send(bytes): while bytes remain and the connection is writable, prepare a span, copy into it, commit it. A program that encodes its own messages calls prepare and commit itself and writes each message straight into the packet.",
+      "text": "The script's write follows the same loop as try_send(bytes). It prepares a span, copies bytes into it and commits them until all bytes are accepted or a step fails. The return value counts the bytes committed.",
       "see": "docs/architecture/stream.md"
     },
     {
@@ -172,7 +172,7 @@ Aloe.trace({
       "from": "app",
       "call": "Transmitter::commit",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "send() goes round twice more: 988 bytes from 989 and the last 524 from 1977, each prepared, committed, kept and lent the same way. The RTO is already armed for the queue's head.",
+      "text": "The try_send loop runs twice more, committing 988 bytes from 989 and the last 524 from 1977. The RTO is already armed for the queue's head.",
       "set": {
         "packets": {
           "P2": "988 bytes · queue entry #1 · lent",

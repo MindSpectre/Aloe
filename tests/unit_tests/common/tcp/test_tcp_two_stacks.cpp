@@ -355,7 +355,7 @@ namespace {
                 while (const auto event = client_.tcp.poll_event()) {
                     if (event->events.connected() || event->events.writable()) {
                         while (offered < bytes) {
-                            const std::size_t accepted = c.send(
+                            const std::size_t accepted = c.try_send(
                                 std::span<const std::byte>{sent}.subspan(offered, std::min(chunk, bytes - offered)));
                             if (accepted == 0) {
                                 break;  // resume on Writable
@@ -644,7 +644,7 @@ TEST_P(TcpTwoStacksMixed, AStaticStackAndALearningStackTalk) {
         while (const auto event = client_.tcp.poll_event()) {
             if (event->events.connected() || event->events.writable()) {
                 while (offered < message) {
-                    const std::size_t accepted = c.send(std::span<const std::byte>{sent}.subspan(offered));
+                    const std::size_t accepted = c.try_send(std::span<const std::byte>{sent}.subspan(offered));
                     if (accepted == 0) {
                         break;  // resume on Writable
                     }
@@ -679,7 +679,7 @@ TEST_P(TcpTwoStacks, AStalledReaderStopsAShortSegmentFloodAndRestartsItWithoutAT
     for (const bool stalled : {false, true}) {
         for (std::size_t sent = 0; sent < slots; sent += batch) {
             for (std::size_t i = 0; i < batch; ++i) {
-                ASSERT_EQ(c->send(tick_bytes), tick_bytes.size());
+                ASSERT_EQ(c->try_send(tick_bytes), tick_bytes.size());
             }
             exchange();
             ASSERT_EQ(c->unacknowledged(), 0U);
@@ -696,7 +696,7 @@ TEST_P(TcpTwoStacks, AStalledReaderStopsAShortSegmentFloodAndRestartsItWithoutAT
     ASSERT_TRUE(c->probing());
     for (int i = 0; i < 150; ++i) {
         exchange();
-        ASSERT_EQ(c->send(tick_bytes), 0U);
+        ASSERT_EQ(c->try_send(tick_bytes), 0U);
     }
     EXPECT_EQ(client_.tcp.counters().zero_window_probes, 1U);
     EXPECT_EQ(server_.tcp.counters().window_retractions, 1U);
@@ -712,7 +712,7 @@ TEST_P(TcpTwoStacks, AStalledReaderStopsAShortSegmentFloodAndRestartsItWithoutAT
     exchange();
     EXPECT_FALSE(c->probing());
     EXPECT_EQ(s->receive_window(), s->receive_budget());
-    ASSERT_EQ(c->send(tick_bytes), tick_bytes.size());
+    ASSERT_EQ(c->try_send(tick_bytes), tick_bytes.size());
     exchange();
     ASSERT_EQ(s->unread().size(), tick_bytes.size());
     EXPECT_TRUE(std::ranges::equal(s->unread().front(), tick_bytes));
@@ -732,7 +732,7 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsWithinTheSlotsLoseNothing) {
     EXPECT_EQ(s->receive_budget(), 4U * 1448U / 2U) << "the connection's budget counts its own full segments";
     EXPECT_EQ(s->window_shift(), 0U) << "four slots' largest budget fits the field unscaled";
     for (int i = 0; i < 4; ++i) {
-        EXPECT_EQ(c->send(aloe::frames::pattern(1)), 1U) << "one byte per segment: send never coalesces";
+        EXPECT_EQ(c->try_send(aloe::frames::pattern(1)), 1U) << "one byte per segment: send never coalesces";
     }
     exchange();
     EXPECT_EQ(s->unread().size(), 4U) << "four segments, four slots";
@@ -741,7 +741,7 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsWithinTheSlotsLoseNothing) {
     EXPECT_EQ(c->writable(), 0U);
     s->consume(4);
     exchange();
-    EXPECT_EQ(c->send(aloe::frames::pattern(1)), 1U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
     exchange();
     EXPECT_EQ(s->unread().size(), 1U) << "slots freed by consume take segments again";
     EXPECT_EQ(server_.tcp.counters().dropped_no_slot, 0U);
@@ -749,7 +749,7 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsWithinTheSlotsLoseNothing) {
     // The read reopened the whole window. Two segments now fill its remaining bytes, leaving one slot free.
     const std::uint32_t window = s->receive_window();
     EXPECT_EQ(window, s->receive_budget() - 1U);
-    EXPECT_EQ(c->send(aloe::frames::pattern(4U * 1448U)), window) << "the window stops the sender, not the cap";
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(4U * 1448U)), window) << "the window stops the sender, not the cap";
     EXPECT_EQ(c->writable(), 0U);
     exchange();
     EXPECT_EQ(s->unread().size(), 1U + window) << "two segments taken, three of four slots used";
@@ -766,7 +766,7 @@ TEST_P(TcpTwoStacksFourSlots, SmallSegmentsBeyondTheSlotsRecoverByTheTailProbe) 
     Tcp::ConnectionType* s = establish(c);
     ASSERT_NE(s, nullptr);
     for (int i = 0; i < 6; ++i) {
-        EXPECT_EQ(c->send(aloe::frames::pattern(1)), 1U);
+        EXPECT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
     }
     exchange();
     EXPECT_EQ(s->unread().size(), 4U);
@@ -901,7 +901,7 @@ TEST_P(TcpTwoStacks, ADuplicatedSegmentIsCountedAndReadOnce) {
     ASSERT_NE(server, nullptr);
     client_port_.set_impairment({.duplicate = 1.0});
     const auto payload = aloe::frames::pattern(100);
-    ASSERT_EQ(client->send(payload), 100U);
+    ASSERT_EQ(client->try_send(payload), 100U);
     exchange();
     client_port_.set_impairment({});
     EXPECT_EQ(client_port_.impairment_counters().duplicated, 1);
@@ -917,7 +917,7 @@ TEST_P(TcpTwoStacks, DelayedSegmentsArriveInOrderAfterTheStep) {
     ASSERT_NE(server, nullptr);
     client_port_.set_impairment({.delay = 5ms});
     for (std::uint8_t seed = 0; seed < 3; ++seed) {
-        ASSERT_EQ(client->send(aloe::frames::pattern(1000, seed)), 1000U);
+        ASSERT_EQ(client->try_send(aloe::frames::pattern(1000, seed)), 1000U);
     }
     client_.flush(now_);
     EXPECT_EQ(client_port_.impairment_counters().delayed, 3);
@@ -1037,12 +1037,12 @@ TEST_P(TcpTwoStacksLongFlight, AWindowPast65535BytesIsUsed) {
     Tcp::ConnectionType* s = establish(c);
     ASSERT_NE(s, nullptr);
     // The SYN-ACK's field is unscaled, 65535; the first ACK after the handshake states the scaled budget.
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
     exchange();
     ASSERT_EQ(c->unacknowledged(), 0U);
     std::size_t past_while_open = 0;  // in flight when the client first passed 65535 with room left to send
     while (c->writable() > 0) {
-        ASSERT_GT(c->send(aloe::frames::pattern(c->writable())), 0U);
+        ASSERT_GT(c->try_send(aloe::frames::pattern(c->writable())), 0U);
         if (past_while_open == 0 && c->unacknowledged() > 65535U && c->writable() > 0) {
             past_while_open = c->unacknowledged();
         }
@@ -1101,7 +1101,7 @@ TEST_P(TcpTwoStacks, TwoLoneSegmentsLostInARowAreBothProbed) {
     const TcpSequence first     = c->committed();
     script_client_segments({first, first + order}, Verdict{.action = Action::Drop});
     for (int sent = 0; sent < 2; ++sent) {
-        ASSERT_EQ(c->send(aloe::frames::pattern(order)), order);
+        ASSERT_EQ(c->try_send(aloe::frames::pattern(order)), order);
         client_.flush(now_);
         for (int t = 0; t < 1000 && c->unacknowledged() > 0; ++t) {
             tick();
@@ -1133,7 +1133,7 @@ TEST_P(TcpTwoStacks, AFrameHeldBehindTheNextCausesNoResend) {
     const auto flight       = aloe::frames::pattern(5U * mss);
     script_client_segments({first + static_cast<std::uint32_t>(3U * mss)},
                            Verdict{.action = Action::Delay, .delay = one_way + 1ms});
-    ASSERT_EQ(c->send(flight), flight.size());
+    ASSERT_EQ(c->try_send(flight), flight.size());
     client_.flush(now_);
     for (int t = 0; t < 1000 && c->unacknowledged() > 0; ++t) {
         tick();
@@ -1178,12 +1178,12 @@ TEST_P(TcpTwoStacks, AFrameHeldBehindFourIsResentOnceAndNotTheSecondTime) {
                            Verdict{.action = Action::Delay, .delay = one_way + 3ms});
     const auto& cc = client_.tcp.counters();
     for (int flight = 0; flight < 2; ++flight) {
-        ASSERT_EQ(c->send(aloe::frames::pattern(6U * mss)), 6U * mss);
+        ASSERT_EQ(c->try_send(aloe::frames::pattern(6U * mss)), 6U * mss);
         client_.flush(now_);
         for (int t = 0; t < 5; ++t) {
             tick();
         }
-        ASSERT_EQ(c->send(aloe::frames::pattern(mss)), mss);
+        ASSERT_EQ(c->try_send(aloe::frames::pattern(mss)), mss);
         client_.flush(now_);
         for (int t = 0; t < 25; ++t) {  // the resend's duplicate report is back two round trips after the flight
             tick();
@@ -1227,7 +1227,7 @@ TEST_P(TcpTwoStacks, NewDataFlowsDuringRecovery) {
                 at_recovery_end = c->committed();
             }
             while (offered < stream.size() && c->writable() > 0) {
-                const std::size_t accepted = c->send(std::span<const std::byte>{stream}.subspan(
+                const std::size_t accepted = c->try_send(std::span<const std::byte>{stream}.subspan(
                     offered, std::min(c->writable(), stream.size() - offered)));
                 if (accepted == 0) {
                     break;
@@ -1305,11 +1305,11 @@ TEST_P(TcpStalledReader, AFullReceiveQueueStillAllowsAcknowledgementsOfReplies) 
     ASSERT_NE(s, nullptr);
     // The last two segments leave before the client sees the zero window.
     for (int i = 0; i < 6; ++i) {
-        ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
+        ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
     }
     exchange();
     ASSERT_EQ(s->unread().size(), 4U);
-    ASSERT_EQ(s->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(s->try_send(aloe::frames::pattern(10)), 10U);
     exchange();
     ASSERT_EQ(c->unread().size(), 10U);
     exchange();

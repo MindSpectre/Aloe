@@ -59,7 +59,7 @@ namespace aloe::stream {
      * convenience for a caller that already holds bytes: encoding into `prepare` avoids the copy.
      */
     template <IsStream S>
-    std::size_t send(S& stream, const std::span<const std::byte> bytes) noexcept {
+    [[nodiscard]] std::size_t try_send(S& stream, const std::span<const std::byte> bytes) noexcept {
         std::size_t accepted = 0;
         while (accepted < bytes.size()) {
             const std::optional<std::span<std::byte>> room = stream.prepare(bytes.size() - accepted);

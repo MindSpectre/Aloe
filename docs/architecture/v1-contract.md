@@ -15,7 +15,7 @@ their documented configuration fields, result types and behavior.
 | [Time](core.md) and [wire formats](wire.md) | `core::Clock`, `TimePoint`, `Duration`, clock calibration, protocol values, codecs and checksums. |
 | [Devices](device.md) | `device::IsPacket`, `IsDevice`, packet metadata, capabilities and steering. The DPDK backend provides `ethdev::Eal`, `Port`, `Packet` and `register_thread`. |
 | [Loop](loop.md) and [IP](net.md) | `loop::ShardQueue`, `TimerWheel`, `Timer`, `Work`, `RunQueue`, `Inbox`, `net::Ipv4`, static and learned neighbours, datagrams, sends and error reports. |
-| [Streams](stream.md) and [TCP](tcp.md) | `stream::IsReadView`, `IsStream`, events, errors and `send`, `tcp::Stack`, `Connection`, endpoints, states, `IsIp`, `IsCongestionControl`, `IsIcmpErrorPolicy`, `FailFastIcmpErrors`, `IgnoreIcmpErrors` and `FixedMtu`. |
+| [Streams](stream.md) and [TCP](tcp.md) | `stream::IsReadView`, `IsStream`, events, errors and `try_send`, `tcp::Stack`, `Connection`, endpoints, states, `IsIp`, `IsCongestionControl`, `IsIcmpErrorPolicy`, `FailFastIcmpErrors`, `IgnoreIcmpErrors` and `FixedMtu`. |
 | [Runtime](runtime.md) | `runtime::Runtime`, `Shard`, `ShardContext`, `IsStack`, `Scheduler`, `TaskScope`, `task`, `TcpStack`, `Streams`, `Stream` and their sender operations. |
 
 ## Applications that own the loop
@@ -35,7 +35,7 @@ bounded forwarding to siblings on a miss. The runtime handles this on a best-eff
   starts at `Accepted`. Event flags can accumulate. Recheck the current levels after polling.
 - `unread()` borrows chunks and counts bytes. Discard the view on `consume`, the next TCP `process` or
   release. Keep one `prepare` outstanding at most. Its span expires at `commit` or release. A zero commit
-  discards it. A refused commit accepts no bytes. Synchronous `send` copies and returns the accepted prefix.
+  discards it. A refused commit accepts no bytes. Synchronous `try_send` copies and returns the accepted byte count.
   Use `acknowledged()` to track peer acknowledgement separately.
 - `close` ends sending. `PeerClosed` leaves earlier bytes readable. `abort` ends the connection immediately.
   `release` invalidates the handle even if the stack keeps the slot to finish a close or TIME-WAIT.

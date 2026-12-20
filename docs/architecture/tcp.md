@@ -47,7 +47,7 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `IcmpPolicy` for ICMP errors and `MtuPolicy` for segment sizing. Connection and event types use the same defaults.
 - **`aloe::tcp::Connection<Ip, CongestionControl, IcmpErrors, Mtu>`** -- one connection, a slot of its stack with a stable `index()` and
   address until `release`. It models `stream::IsStream`: `unread()` and `consume(n)` on the receive side; `writable()`,
-  `prepare(n)`, `commit(n)` and the copying convenience `send(bytes)` on the transmit side; `close()`, `abort()` and
+  `prepare(n)`, `commit(n)` and the copying convenience `try_send(bytes)` on the transmit side; `close()`, `abort()` and
   `release()`. `close()` sends a FIN in `Established` and `CloseWait` and does nothing elsewhere; `abort()` closes the
   connection at once, with a RST in every state but `SynSent`, and does nothing in `Closed` and `TimeWait`. `release()`
   is the owner's last call, after which the handle is invalid and no event for the connection is raised again: in
@@ -201,8 +201,8 @@ void echo(Tcp::ConnectionType& c) {
 Consuming after the commit keeps the bytes if the commit is refused; the consume then frees the window after the segment
 has left, which costs a window update at the flush when it at least doubles the window on offer. An application that
 produces its own messages has nothing to copy: it encodes straight into the span `prepare` returns and commits what it
-wrote. `send(bytes)` is the copying convenience for bytes that already exist elsewhere, and returns the prefix it
-accepted.
+wrote. For an existing buffer, `try_send(bytes)` copies as much as the connection accepts now.
+Keep `bytes.subspan(accepted)` for the next write, where `accepted` is the returned byte count.
 
 A program over a multi-queue device runs one such loop per queue, each with its own IP brick, TCP brick and
 wheel. Every queue shares one address, so over learning bricks the ARP reply to a request one loop sent can arrive on

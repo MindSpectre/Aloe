@@ -294,7 +294,7 @@ TEST_F(StreamsTest, UnreachableEndsPendingAndLaterWaits) {
     Slot<Bytes> readable;
     auto read = ex::connect(stream.readable(1), readable.receiver());
     ex::start(read);
-    ASSERT_EQ(stream.connection().send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(stream.connection().try_send(aloe::frames::pattern(10)), 10U);
     const auto data = on_the_wire();
     ASSERT_EQ(data.size(), 1U);
     auto datagram = data[0].ipv4_header;

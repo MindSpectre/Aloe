@@ -100,7 +100,7 @@ Aloe.map({
                 "stream::IsStream, stream::IsReadView",
                 "stream::Events, stream::Event — edges a brick reports",
                 "stream::Error",
-                "stream::send — the copying convenience over prepare and commit"
+                "stream::try_send — the copying convenience over prepare and commit"
             ],
             "subtargets": [
                 "Stream.Contract"

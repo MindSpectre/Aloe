@@ -69,7 +69,7 @@ TEST_P(TcpSendQueue, EachSentSegmentIsAnEntryUntilAcknowledged) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->queued_segments(), 0U) << "the SYN-ACK was acknowledged by the handshake";
-    EXPECT_EQ(c->send(aloe::frames::pattern(3000)), 3000U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(3000)), 3000U);
     EXPECT_EQ(c->queued_segments(), 3U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 3U);
@@ -92,7 +92,7 @@ TEST_P(TcpSendQueue, EachSentSegmentIsAnEntryUntilAcknowledged) {
 TEST_P(TcpSendQueue, APartialAckKeepsTheEntryWhole) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1000)), 1000U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1000)), 1000U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     const aloe::wire::TcpSequence first = frames[0].tcp->sequence;
@@ -107,8 +107,8 @@ TEST_P(TcpSendQueue, TheSendCapRefusesPrepareAndTheFreeingAckRaisesWritable) {
     configure_tcp({.send_segments = 2});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U) << "one byte per segment: two entries";
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U) << "one byte per segment: two entries";
     EXPECT_EQ(c->queued_segments(), 2U);
     EXPECT_EQ(c->writable(), 0U);
     EXPECT_FALSE(c->prepare(1).has_value());
@@ -134,7 +134,7 @@ TEST_P(TcpSendQueue, PureAcksTakeNoEntryAndAreForgotten) {
 TEST_P(TcpSendQueue, ReleaseWithEntriesLentLeaksNothing) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2000)), 2000U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2000)), 2000U);
     EXPECT_EQ(collect().size(), 2U);
     EXPECT_TRUE(tcp_->sent_segment(*c, 0).packet.lent());
     c->release();
@@ -180,7 +180,7 @@ TEST_P(TcpSendQueue, AHandshakeSegmentIsAnEntryResentFromItsPacket) {
 TEST_P(TcpSendQueue, TheFinIsTheLastEntryAndTheTimerResendsTheHead) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     c->close();
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 2U);
@@ -197,7 +197,7 @@ TEST_P(TcpSendQueue, AckAcrossTheSequenceWrapFreesTheRightEntries) {
     force_next_isn(aloe::wire::TcpSequence{0xfffffc00U});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2000)), 2000U) << "the second segment wraps past 2^32";
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2000)), 2000U) << "the second segment wraps past 2^32";
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 2U);
     EXPECT_EQ(frames[1].tcp->sequence, aloe::wire::TcpSequence{0xfffffc01U + 1460U});
@@ -223,8 +223,8 @@ TEST_P(TcpSendQueueRefusing, ARefusedCommitTakesNoEntry) {
 TEST_P(TcpSendPoolExhausted, CommitWithNoNodeIsRefusedWithAHint) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
     ASSERT_EQ(collect().size(), 2U);
     ASSERT_EQ(tcp_->send_nodes_available(), 0U) << "two unacknowledged segments hold both nodes";
     while (poll()) {}
@@ -247,8 +247,8 @@ TEST_P(TcpSendPoolExhausted, CommitWithNoNodeIsRefusedWithAHint) {
 TEST_P(TcpSendPoolExhausted, ConnectWithNoNodeFails) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
     ASSERT_EQ(collect().size(), 2U);
     ASSERT_EQ(tcp_->send_nodes_available(), 0U);
     const auto connected =
@@ -262,8 +262,8 @@ TEST_P(TcpSendPoolExhausted, ConnectWithNoNodeFails) {
 TEST_P(TcpSendPoolExhausted, PassiveOpenWithNoNodeCountsDroppedNoNode) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1)), 1U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 2U);
     ASSERT_EQ(tcp_->send_nodes_available(), 0U);
@@ -289,7 +289,7 @@ TEST_P(TcpSendPoolExhausted, CloseWithThePoolEmptySendsTheFinFromItsReservation)
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     std::size_t segments = 0;
-    while (c->send(aloe::frames::pattern(1)) == 1U) {
+    while (c->try_send(aloe::frames::pattern(1)) == 1U) {
         ++segments;
     }
     EXPECT_EQ(segments, 2U) << "two nodes for data: the third was set aside for the FIN at Established";
@@ -395,7 +395,7 @@ TEST_P(TcpRefusingNextHopGone, ArpThenTxThenArpKeepsTheTxDeadline) {
     configure_tcp({.tx_retry = 100ms, .tx_timeout = 105ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     ASSERT_EQ(collect().size(), 1U);
     advance(200ms);
     ASSERT_EQ(tcp_->counters().send_unresolved, 1U);
@@ -421,7 +421,7 @@ TEST_P(TcpRefusingNextHopGone, ArpPollBudgetSurvivesATxRefusal) {
     configure_tcp({.unresolved_polls = 2, .tx_retry = 110ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     ASSERT_EQ(collect().size(), 1U);
     advance(200ms);
     std::ignore = collect();
@@ -476,11 +476,11 @@ TEST_P(TcpSendQueue, IdleFinReservationsLeaveRoomForPayload) {
     auto* second = open_passive(other);
     ASSERT_NE(second, nullptr);
     ASSERT_EQ(tcp_->send_nodes_available(), 1U);
-    ASSERT_EQ(first->send(aloe::frames::pattern(1)), 1U);
+    ASSERT_EQ(first->try_send(aloe::frames::pattern(1)), 1U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     receive(peer_.ack(sent[0]));
-    EXPECT_EQ(second->send(aloe::frames::pattern(1)), 1U);
+    EXPECT_EQ(second->try_send(aloe::frames::pattern(1)), 1U);
     ASSERT_EQ(collect().size(), 1U);
     ASSERT_EQ(tcp_->send_nodes_available(), 0U);
     first->close();
