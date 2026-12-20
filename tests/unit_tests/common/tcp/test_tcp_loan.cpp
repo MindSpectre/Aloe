@@ -36,7 +36,7 @@ namespace {
 TEST_P(TcpLoan, AResendThatFindsThePacketLentIsDeferredAndGoesOnceReturned) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     ASSERT_EQ(collect().size(), 1U);
     EXPECT_EQ(loans_outstanding(), 2U) << "the SYN-ACK and the data segment: Held returns nothing on its own";
     advance(200ms);
@@ -60,7 +60,7 @@ TEST_P(TcpLoan, AResendThatFindsThePacketLentIsDeferredAndGoesOnceReturned) {
 TEST_P(TcpLoan, AFastRetransmitThatFindsThePacketLentIsCountedOnceAndGoesOnceReturned) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);  // three segments
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);  // three segments
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 3U);
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
@@ -85,7 +85,7 @@ TEST_P(TcpLoan, AFastRetransmitThatFindsThePacketLentIsCountedOnceAndGoesOnceRet
 TEST_P(TcpLoan, NothingNewIsOfferedWhileTheHeadsResendWaitsAfterATimeout) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1460)), 1460U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     advance(200ms);  // the RTO marks the head; its packet is still lent
@@ -94,7 +94,7 @@ TEST_P(TcpLoan, NothingNewIsOfferedWhileTheHeadsResendWaitsAfterATimeout) {
     EXPECT_EQ(c->in_flight(), 0U);
     EXPECT_EQ(c->lost_bytes(), 1460U);
     EXPECT_EQ(c->writable(), 0U) << "the window's one segment is the head's";
-    EXPECT_EQ(c->send(aloe::frames::pattern(1460)), 0U) << "new data would take the window and starve the resend";
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(1460)), 0U) << "new data would take the window and starve the resend";
     advance(1ms);
     const auto head = collect();  // the flush: the bound reached, the copy goes
     ASSERT_EQ(head.size(), 1U);
@@ -107,7 +107,7 @@ TEST_P(TcpLoan, NothingNewIsOfferedWhileTheHeadsResendWaitsAfterATimeout) {
 TEST_P(TcpLoan, NothingNewIsOfferedWhileTheHeadsResendWaitsInRecovery) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(14600)), 14600U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 14600U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 10U);
     const auto dup = [&] { return peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()); };
@@ -119,7 +119,7 @@ TEST_P(TcpLoan, NothingNewIsOfferedWhileTheHeadsResendWaitsInRecovery) {
     EXPECT_EQ(c->in_flight(), 8760U);
     EXPECT_EQ(c->congestion_window(), 9490U) << "730 above what is in flight, for the head";
     EXPECT_EQ(c->writable(), 0U) << "an entry that owes a resend goes before anything new";
-    EXPECT_EQ(c->send(aloe::frames::pattern(730)), 0U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(730)), 0U);
     advance(1ms);
     const auto head = collect();  // the flush: the copy goes, on the window it was allowed
     ASSERT_EQ(head.size(), 1U);
@@ -132,7 +132,7 @@ TEST_P(TcpLoan, NothingNewIsOfferedWhileTheHeadsResendWaitsInRecovery) {
 TEST_P(TcpLoan, WritableIsRaisedWhenTheFlushSendsTheLastEntryThatOwedAResend) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2920)), 2920U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2920)), 2920U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 2U);
     // Drains the pending events and says how many of them carried Writable.
@@ -145,7 +145,7 @@ TEST_P(TcpLoan, WritableIsRaisedWhenTheFlushSendsTheLastEntryThatOwedAResend) {
     };
     advance(200ms);  // the RTO marks both; the head's resend waits for its packet
     EXPECT_EQ(c->writable(), 0U);
-    EXPECT_EQ(c->send(aloe::frames::pattern(1460)), 0U) << "a writer is refused here, and waits for Writable";
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(1460)), 0U) << "a writer is refused here, and waits for Writable";
     advance(1ms);
     ASSERT_EQ(collect().size(), 1U) << "the head's copy; the second entry still owes its resend";
     receive(peer_.ack(sent[0]));  // slow start to two segments; the second entry's first try waits for its packet
@@ -158,14 +158,14 @@ TEST_P(TcpLoan, WritableIsRaisedWhenTheFlushSendsTheLastEntryThatOwedAResend) {
     EXPECT_EQ(writables(), 1) << "writable() rose at the flush";
     process_pending();
     EXPECT_EQ(writables(), 0) << "once";
-    EXPECT_EQ(c->send(aloe::frames::pattern(1460)), 1460U) << "the writer that was refused can write";
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(1460)), 1460U) << "the writer that was refused can write";
     return_loans();
 }
 
 TEST_P(TcpLoan, AFlushThatLeavesMarkedEntriesBehindRaisesNoWritable) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);
     ASSERT_EQ(collect().size(), 3U);
     advance(200ms);  // the RTO marks all three; the head waits
     advance(1ms);
@@ -180,12 +180,12 @@ TEST_P(TcpLoan, AFlushThatLeavesMarkedEntriesBehindRaisesNoWritable) {
 TEST_P(TcpLoan, WritableIsRaisedWhenAnExpirysResendClearsTheLastLostMark) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     ASSERT_EQ(collect().size(), 1U);
     advance(200ms);  // the first expiry marks the segment; its resend waits, and no flush follows
     EXPECT_EQ(c->lost_bytes(), 100U);
     EXPECT_EQ(c->writable(), 0U);
-    EXPECT_EQ(c->send(aloe::frames::pattern(100)), 0U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(100)), 0U);
     EXPECT_FALSE(poll().has_value());
     advance(1ms);  // the local retry reaches the copy bound without a flush
     EXPECT_EQ(tcp_->counters().retransmits, 1U);
@@ -205,7 +205,7 @@ TEST_P(TcpLoan, AWaitingHeadThatLeavesAtTheFlushRestartsTheRetransmissionTimer) 
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->rto(), 200ms);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);
     const auto sent = collect();  // t0: the timer is armed for t0 + 200 ms
     ASSERT_EQ(sent.size(), 3U);
     advance(150ms);
@@ -239,8 +239,8 @@ TEST_P(TcpLoan, AtTheRtoAReportedHeadWhosePacketIsLentWaitsThenLeavesAtTheFlush)
     // of zero the window is zero, and RACK would mark and resend the first entry before the ACK frees it.
     auto* c = open_passive(peer_, 10ms);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 2U);
     const aloe::wire::TcpSequence first = sent[0].tcp->sequence;
@@ -269,7 +269,7 @@ TEST_P(TcpLoan, AtTheRtoAReportedHeadWhosePacketIsLentWaitsThenLeavesAtTheFlush)
 TEST_P(TcpLoan, AfterATimeoutTheEntriesBehindTheHeadEachWaitForTheirPacketAndAreCountedOnce) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);  // three segments, all lent from here on
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);  // three segments, all lent from here on
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 3U);
     advance(200ms);  // the RTO marks all three; the head's resend finds its packet lent
@@ -308,7 +308,7 @@ TEST_P(TcpLoan, AWaitingEntryABlockThenReportsIsNotResentAndTheNextEntryIsTriedA
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     for (int segment = 0; segment < 3; ++segment) {
-        ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+        ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     }
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 3U);
@@ -360,7 +360,7 @@ TEST_P(TcpLoan, AWaitingEntryABlockThenReportsIsNotResentAndTheNextEntryIsTriedA
 TEST_P(TcpLoan, AnAckThatFreesTheHeadLeavesALaterWaitingEntryToTheFlush) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4380)), 4380U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4380)), 4380U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 3U);
     advance(200ms);
@@ -413,7 +413,7 @@ TEST_P(TcpLoan, ADuplicateSynWhileTheSynAckIsLentGetsItOnceReturned) {
 TEST_P(TcpLoan, AfterTheBoundACopyIsSentAndBothPacketsAreFreedOnce) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto first = collect();
     ASSERT_EQ(first.size(), 1U);
     advance(200ms);
@@ -437,7 +437,7 @@ TEST_P(TcpLoan, AfterTheBoundACopyIsSentAndBothPacketsAreFreedOnce) {
 TEST_P(TcpLoan, TheCopyCarriesOnlyTheUnacknowledgedPart) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1000)), 1000U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1000)), 1000U);
     const auto first = collect();
     ASSERT_EQ(first.size(), 1U);
     receive(peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), first[0].tcp->sequence + 400U));
@@ -457,7 +457,7 @@ TEST_P(TcpLoan, RetransmitDefersZeroCopiesAtOnce) {
     configure_tcp({.retransmit_defers = 0});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(200ms);
     EXPECT_EQ(collect().size(), 1U);
@@ -469,7 +469,7 @@ TEST_P(TcpLoan, RetransmitDefersZeroCopiesAtOnce) {
 TEST_P(TcpLoan, WithACopyOutAndBothLentTheNextResendDefersAgain) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(200ms);
     advance(1ms);
@@ -484,7 +484,7 @@ TEST_P(TcpLoan, WithACopyOutAndBothLentTheNextResendDefersAgain) {
 TEST_P(TcpLoan, WhenTheOriginalReturnsFirstTheCopyIsDropped) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(200ms);
     advance(1ms);
@@ -500,7 +500,7 @@ TEST_P(TcpLoan, WhenTheOriginalReturnsFirstTheCopyIsDropped) {
 TEST_P(TcpLoan, WhenTheCopyReturnsFirstItTakesTheOriginalsPlace) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(1000)), 1000U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(1000)), 1000U);
     const auto first = collect();
     ASSERT_EQ(first.size(), 1U);
     receive(peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), first[0].tcp->sequence + 400U));
@@ -530,7 +530,7 @@ TEST_P(TcpLoan, WhenTheCopyReturnsFirstItTakesTheOriginalsPlace) {
 TEST_P(TcpLoan, AnAckWhileLentFreesThePacketOnReturn) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     receive(peer_.ack(frames[0]));
@@ -543,7 +543,7 @@ TEST_P(TcpLoan, AnAckWhileLentFreesThePacketOnReturn) {
 TEST_P(TcpLoan, AbortWithLoansOutLeaksNothing) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2000)), 2000U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2000)), 2000U);
     std::ignore = collect();
     c->abort();
     EXPECT_EQ(collect().size(), 1U) << "the RST";
@@ -556,7 +556,7 @@ TEST_P(TcpLoan, AbortWithLoansOutLeaksNothing) {
 TEST_P(TcpLoan, ReleaseWhileDeferredLeavesNoDanglingEntry) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(200ms);
     EXPECT_EQ(tcp_->counters().retransmits_deferred, 1U);
@@ -575,7 +575,7 @@ TEST_P(TcpLoan, ReleaseWhileDeferredLeavesNoDanglingEntry) {
 TEST_P(TcpLoan, ReleaseWithACopyInFlightFreesBothPacketsOnce) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(200ms);
     advance(1ms);
@@ -590,7 +590,7 @@ TEST_P(TcpLoan, ReleaseWithACopyInFlightFreesBothPacketsOnce) {
 TEST_P(TcpLoanOnStep, ReclaimFreesAFinishedLoanBeforeTheResendDefers) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore  = collect();
     now_        += 200ms;
     fabric_->advance(now_);  // finished, not yet released: no queue call ran

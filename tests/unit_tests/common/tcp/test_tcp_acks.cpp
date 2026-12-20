@@ -63,7 +63,7 @@ TEST_P(TcpAcks, SameTickReplyCarriesTheAck) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     receive(peer_.data(aloe::frames::pattern(10)));
-    EXPECT_EQ(c->send(aloe::frames::pattern(4)), 4U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(4)), 4U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "the data segment, and no pure ACK after it";
     EXPECT_EQ(frames[0].tcp->acknowledgement, TcpSequence{aloe::testing::tcp_peer_isn + 11});

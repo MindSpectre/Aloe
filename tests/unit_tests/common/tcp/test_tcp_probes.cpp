@@ -163,7 +163,7 @@ TEST_P(TcpProbes, ASendWhileTheWindowOpenedTakesTheTimerBack) {
     peer_.set_window(100);
     receive(peer_.ack());
     EXPECT_FALSE(c->probing());
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(200ms);
     EXPECT_EQ(collect().size(), 1U) << "the RTO, not a probe";
@@ -194,7 +194,7 @@ TEST_P(TcpProbes, ProbesAfterExpiriesAtAClosedWindowCountFromNothing) {
     configure_tcp({.rto_max = std::chrono::seconds{1}, .data_retries = 3});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto data = collect();
     ASSERT_EQ(data.size(), 1U);
     peer_.set_window(0);
@@ -232,7 +232,7 @@ TEST_P(TcpProbes, ExpiriesAtAClosedWindowAfterProbesCountFromNothing) {
     receive(peer_.ack());  // the window opens
     EXPECT_FALSE(c->probing());
     EXPECT_TRUE(poll()->events.writable());
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     ASSERT_EQ(collect().size(), 1U);
     peer_.set_window(0);
     receive(peer_.ack());  // and closes on the data in flight
@@ -298,7 +298,7 @@ TEST_P(TcpProbes, AfterATimeoutTheAckOfTheDataLeavesAHeldFinToTheWindow) {
     peer_.set_window(100);
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     ASSERT_EQ(collect().size(), 1U);
     c->close();
     EXPECT_TRUE(collect().empty()) << "the FIN does not fit behind the data: it waits, unsent";

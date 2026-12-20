@@ -533,7 +533,7 @@ TEST_P(TcpClose, AClosedConnectionLeavesTheFlowTable) {
                 c->abort();
                 break;
             case Ending::TimeOut:
-                ASSERT_EQ(c->send(text("lost")), 4U);
+                ASSERT_EQ(c->try_send(text("lost")), 4U);
                 // The RTO at rto_min, 200 ms, doubling: the data again at 200 ms and the time-out at 600 ms. The wheel
                 // fires a timer once per advance, so time moves in steps of 100 ms.
                 for (int step = 0; step < 10 && c->state() != State::Closed; ++step) {

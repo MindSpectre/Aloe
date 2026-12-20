@@ -32,8 +32,8 @@ namespace aloe::runtime {
      * or with bytes unread during the close, resets it and frees the slot at once; one whose connection already
      * ended frees the slot with nothing sent.
      *
-     * The synchronous `send` and `close` of the brick are reached through `connection()`; the
-     * members here with those names are senders. A moved-from or released handle is inert.
+     * Use `connection().try_send(bytes)` for an immediate write and `connection().close()` for a synchronous
+     * half-close. The handle's `send` and `close` return senders. A moved-from or released handle is inert.
      */
     template <typename Stack>
     class Stream {

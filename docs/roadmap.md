@@ -31,7 +31,7 @@ resolutions are forwarded between shards.
 
 The [stream](architecture/stream.md) contract every later layer reuses exists: `process` a burst,
 `poll_event` to drain, `unread` and `consume` over the received packets, `prepare` and `commit` into the
-packet that leaves, a convenience `send` that reports the bytes it accepted and never coalesces two sends into
+packet that leaves, a convenience `try_send` that reports the bytes it accepted and never coalesces two sends into
 one segment, and `flush`. The connection senders, accept, connect, readable, writable, acked, send, close and
 closed, are a runtime layer written over the event list, after the bricks, with `runtime::TcpStack` as the
 ready-made shard stack; the shard gained the per-tick hooks they need. `examples/tcp_echo` and
@@ -163,7 +163,7 @@ throughput and latency hold up against Linux under netem, and a soak run shows n
 ## 3. TLS
 
 TLS 1.3 client and server over OpenSSL, bound to the Aloe stream so records move without copies. TLS is a
-stream layer with the same shape as the layers below it: a brick with `process`, `events`, `send` and
+stream layer with the same shape as the layers below it: a brick with `process`, `events`, `try_send` and
 `flush`, and senders over it in the runtime. Its first task makes the runtime's stream wrappers generic over
 `stream::IsStream`, with `tls::Stream` as the second implementation that validates the boundary; until then
 they are written over `tcp::Stack`. The record layer runs on the connection's core; NIC TLS offload through

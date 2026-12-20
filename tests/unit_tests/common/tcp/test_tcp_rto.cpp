@@ -40,7 +40,7 @@ namespace {
             configure_tcp(config);
             c_ = open_passive(peer_);
             ASSERT_NE(c_, nullptr);
-            ASSERT_EQ(c_->send(aloe::frames::pattern(100)), 100U);
+            ASSERT_EQ(c_->try_send(aloe::frames::pattern(100)), 100U);
             ASSERT_EQ(collect().size(), 1U);
         }
 
@@ -118,7 +118,7 @@ TEST_P(TcpRto, TheEstimatorFollowsRfc6298WithLinuxsFloor) {
     EXPECT_EQ(c.rto(), 210ms) << "10 + max(4 * 5, 200)";
     std::ignore = poll();
     std::ignore = collect();  // the handshake ACK
-    ASSERT_EQ(c.send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c.try_send(aloe::frames::pattern(10)), 10U);
     const auto data = collect();
     ASSERT_EQ(data.size(), 1U);
     advance(30ms);
@@ -143,7 +143,7 @@ TEST_P(TcpRto, ALargeSampleGoesAboveTheFloorAndTheCeilingHolds) {
 TEST_P(TcpRto, ALostDataSegmentIsResentAtTheRtoThenDoubling) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto first = collect();
     ASSERT_EQ(first.size(), 1U);
     EXPECT_EQ(wheel_.pending(), 1U);
@@ -165,7 +165,7 @@ TEST_P(TcpRto, ALostDataSegmentIsResentAtTheRtoThenDoubling) {
 TEST_P(TcpRto, AnAckOfNewDataResetsTheRetryCountAndKarnKeepsTheBackoff) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2000)), 2000U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2000)), 2000U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 2U);
     advance(200ms);
@@ -180,7 +180,7 @@ TEST_P(TcpRto, AnAckOfNewDataResetsTheRetryCountAndKarnKeepsTheBackoff) {
     advance(50ms);
     receive(peer_.ack(frames[1]));  // frees only the second entry, resent too: still no sample
     EXPECT_EQ(tcp_->counters().rtt_samples, 1U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     const auto third = collect();
     ASSERT_EQ(third.size(), 1U);
     advance(20ms);
@@ -195,7 +195,7 @@ TEST_P(TcpRto, AnAckOfNewDataResetsTheRetryCountAndKarnKeepsTheBackoff) {
 TEST_P(TcpRto, KarnDiscardsTheSampleWhenAnyFreedEntryWasRetransmitted) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2000)), 2000U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2000)), 2000U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 2U);
     advance(200ms);
@@ -211,7 +211,7 @@ TEST_P(TcpRto, KarnDiscardsTheSampleWhenAnyFreedEntryWasRetransmitted) {
 TEST_P(TcpRto, AnAckBetweenExpiriesReArmsToNowPlusRto) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2000)), 2000U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2000)), 2000U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 2U);
     advance(100ms);
@@ -232,7 +232,7 @@ TEST_P(TcpRto, DataRetriesEndInTimedOut) {
     configure_tcp({.data_retries = 2});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(200ms);
     ASSERT_EQ(collect().size(), 1U);
@@ -292,7 +292,7 @@ TEST_P(TcpRto, TheUserTimeoutEndsTheConnectionAtTheDeadlineWithTheLastRtoClamped
     configure_tcp({.user_timeout = std::chrono::milliseconds{500}});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(200ms);
     EXPECT_EQ(collect().size(), 1U) << "one resend";
@@ -311,7 +311,7 @@ TEST_P(TcpRto, AUserTimeoutShorterThanTheRtoEndsAtTheDeadline) {
     configure_tcp({.user_timeout = std::chrono::milliseconds{100}});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     std::ignore = collect();
     advance(100ms);
     const auto event = poll();
@@ -335,7 +335,7 @@ TEST_P(TcpRto, TheUserTimeoutDoesNotBoundTheHandshake) {
 TEST_P(TcpRto, TheFirstExpiryTellsTheCongestionControl) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     std::ignore = collect();
     EXPECT_GT(c->congestion_window(), c->mss()) << "the initial window";
     advance(200ms);
@@ -349,7 +349,7 @@ TEST_P(TcpRtoRefusing, ARefusedResendIsChargedOnceOnSubmission) {
     configure_tcp({.data_retries = 1});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto original = collect();
     ASSERT_EQ(original.size(), 1U);
     refuse();
@@ -377,7 +377,7 @@ TEST_P(TcpRtoRefusing, ARefusedResendIsChargedOnceOnSubmission) {
 TEST_P(TcpRtoRefusing, AnAckCancelsThePendingResend) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto original = collect();
     ASSERT_EQ(original.size(), 1U);
     refuse();
@@ -395,7 +395,7 @@ TEST_P(TcpRtoRefusing, RepeatedRefusalsKeepTheOriginalTxDeadline) {
     configure_tcp({.tx_retry = 3ms, .tx_timeout = 7ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     ASSERT_EQ(collect().size(), 1U);
     refuse();
     advance(200ms);
@@ -423,7 +423,7 @@ TEST_P(TcpRtoRefusing, TheUserDeadlineClampsALocalRetry) {
     configure_tcp({.user_timeout = 205ms, .tx_retry = 10ms, .tx_timeout = 50ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     ASSERT_EQ(collect().size(), 1U);
     refuse();
     advance(200ms);
@@ -440,7 +440,7 @@ TEST_P(TcpRtoRefusing, EachSubmittedRetryClearsItsTxDeadline) {
     configure_tcp({.tx_timeout = 3ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     ASSERT_EQ(collect().size(), 1U);
     for (const auto wait : {200ms, 400ms}) {
         refuse();
@@ -459,7 +459,7 @@ TEST_P(TcpRtoRefusing, AClosedWindowResendStaysAProbeAcrossLocalRetries) {
     configure_tcp({.data_retries = 1});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     ASSERT_EQ(collect().size(), 1U);
     peer_.set_window(0);
     receive(peer_.ack());
@@ -484,7 +484,7 @@ TEST_P(TcpRtoHeld, AnExpiredLoanWaitCannotSubmitFromFlush) {
     configure_tcp({.tx_timeout = 5ms});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     ASSERT_EQ(collect().size(), 1U);
     advance(200ms);
     return_loans();
@@ -538,7 +538,7 @@ TEST_P(TcpRtoRefusing, TxStallFreesAReleasedFinWithoutUsingItsRetryCap) {
 TEST_P(TcpRtoHeld, ADeferredResendThatLosesItsNextHopResumesOnTheArpPoll) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     ASSERT_EQ(collect().size(), 1U);
     advance(121s);  // the RTO finds the packet still lent and defers the resend; the ARP entry expires meanwhile
     EXPECT_EQ(tcp_->counters().retransmits, 0U);
@@ -737,7 +737,7 @@ TEST_P(TcpRto, AClosedWindowProbeDoesNotReleaseTheOtherLostSegments) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     for (int i = 0; i < 3; ++i) {
-        ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+        ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     }
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 3U);
@@ -768,7 +768,7 @@ TEST_P(TcpRto, AClosedWindowProbeDoesNotReleaseTheOtherLostSegments) {
 TEST_P(TcpRto, AnAdvancingAckClosesTheWindowBeforeTheResendPass) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(2000)), 2000U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(2000)), 2000U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 2U);
     advance(200ms);

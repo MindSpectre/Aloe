@@ -291,7 +291,7 @@ namespace {
                 typename Tcp::ConnectionType& c   = *event->connection;
                 const aloe::stream::Events events = event->events;
                 if (arguments.connect && (events.connected() || events.writable()) && offered < greeting.size()) {
-                    offered += c.send(greeting.subspan(offered));  // a short send resumes on Writable
+                    offered += c.try_send(greeting.subspan(offered));  // a short send resumes on Writable
                 }
                 if (events.readable() || events.writable()) {
                     if (arguments.listen) {

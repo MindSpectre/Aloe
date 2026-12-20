@@ -144,9 +144,9 @@ namespace aloe::tcp {
         [[nodiscard]] bool commit(const std::size_t count) noexcept {
             return block_.stack.commit(block_, count);
         }
-        /// `stream::send`: prepare, copy, commit per segment; the bytes accepted.
-        [[nodiscard]] std::size_t send(const std::span<const std::byte> bytes) noexcept {
-            return stream::send(*this, bytes);
+        /// Copies and commits as much as possible now. Keep the suffix beyond the returned byte count.
+        [[nodiscard]] std::size_t try_send(const std::span<const std::byte> bytes) noexcept {
+            return stream::try_send(*this, bytes);
         }
         /// The sequence after the last committed byte, including sequence space assigned to the SYN or FIN.
         [[nodiscard]] Sequence committed() const noexcept {

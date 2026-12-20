@@ -737,7 +737,7 @@ TEST_P(TcpReceive, AnEmptyPoolTakesTheConnectionsOwnHighestNodeWithDataUnread) {
 TEST_P(TcpReceive, TheAckFieldOfASegmentAboveAGapTakesEffect) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     peer_.see(sent[0]);
@@ -752,7 +752,7 @@ TEST_P(TcpReceive, TheAckFieldOfASegmentAboveAGapTakesEffect) {
 TEST_P(TcpReceive, APureAckAboveRcvNxtIsProcessedAndNotAnswered) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
     peer_.see(sent[0]);
@@ -836,8 +836,8 @@ TEST_P(TcpSend, TwoCommitsAreTwoSegments) {
     auto* c = open_active(peer_);
     ASSERT_NE(c, nullptr);
     const TcpSequence first = c->committed();
-    EXPECT_EQ(c->send(text("ab")), 2U);
-    EXPECT_EQ(c->send(text("cd")), 2U);
+    EXPECT_EQ(c->try_send(text("ab")), 2U);
+    EXPECT_EQ(c->try_send(text("cd")), 2U);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 2U);
     EXPECT_EQ(payload_of(frames[0]), text("ab"));
@@ -858,7 +858,7 @@ TEST_P(TcpSend, ClampedByPeerMssAndWindow) {
     ASSERT_TRUE(out.has_value());
     EXPECT_EQ(out->size(), 100U);
     ASSERT_TRUE(c->commit(0));
-    EXPECT_EQ(c->send(aloe::frames::pattern(300)), 100U) << "the window, then prepare gives nothing";
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(300)), 100U) << "the window, then prepare gives nothing";
     EXPECT_EQ(c->writable(), 0U);
     auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
@@ -880,7 +880,7 @@ TEST_P(TcpSend, PeerWindowShrinkBelowInFlight) {
     peer_.spec().window = 1000;
     auto* c             = open_active(peer_);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->send(aloe::frames::pattern(600)), 600U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(600)), 600U);
     auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
     peer_.spec().window = 500;
@@ -919,14 +919,14 @@ TEST_P(TcpSend, CommitRefusedWhenTheWindowShrankSinceThePrepare) {
     event = poll();
     ASSERT_TRUE(event.has_value());
     EXPECT_TRUE(event->events.writable()) << "the reopened window";
-    EXPECT_EQ(c->send(aloe::frames::pattern(1000)), 1000U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(1000)), 1000U);
 }
 
 TEST_P(TcpSend, StaleAckDoesNotRewriteTheWindow) {
     auto* c = open_active(peer_);
     ASSERT_NE(c, nullptr);
     const TcpSequence old_una = c->acknowledged();
-    EXPECT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
     peer_.see(frames[0]);
@@ -951,7 +951,7 @@ TEST_P(TcpSend, CommitZeroCancelsAndEmptySendPreparesNothing) {
     EXPECT_TRUE(c->commit(0));
     EXPECT_EQ(c->committed(), before);
     EXPECT_EQ(c->writable(), aloe::testing::tcp_fabric_mss);
-    EXPECT_EQ(c->send({}), 0U);
+    EXPECT_EQ(c->try_send({}), 0U);
     EXPECT_TRUE(collect().empty());
     EXPECT_EQ(tcp_->counters().data_segments_sent, 0U);
     EXPECT_EQ(tcp_->pending_events(), 0U) << "no hint for a cancelled preparation";
@@ -1012,7 +1012,7 @@ TEST_P(TcpSend, AckProgressRaisesWritableFromZeroAndAcrossAPositiveValue) {
     peer_.spec().window = 100;
     auto* c             = open_active(peer_);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(c->writable(), 0U);
@@ -1060,7 +1060,7 @@ TEST_P(TcpSendRefusing, RefusalPreservesNumbersAndRaisesOneHint) {
     advance(0ms);
     EXPECT_FALSE(poll().has_value()) << "one hint per refusal";
     allow();
-    EXPECT_EQ(c->send(text("hello")), 5U);
+    EXPECT_EQ(c->try_send(text("hello")), 5U);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->sequence, sequence) << "the refused segment's number was never spent";
@@ -1086,13 +1086,13 @@ TEST_P(TcpSendRefusing, PartialHelperSendStopsAtTheRefusal) {
     ASSERT_NE(c, nullptr);
     const TcpSequence sequence = c->committed();
     // The ring holds one packet; the device refuses the second flush.
-    EXPECT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     refuse();
-    EXPECT_EQ(c->send(aloe::frames::pattern(3000)), 0U)
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(3000)), 0U)
         << "the first segment of this send is refused: nothing accepted";
     EXPECT_EQ(c->committed(), sequence + 100U);
     allow();
-    EXPECT_EQ(c->send(aloe::frames::pattern(3000)), 3000U);
+    EXPECT_EQ(c->try_send(aloe::frames::pattern(3000)), 3000U);
     const auto frames = collect_queued();
     ASSERT_EQ(frames.size(), 4U) << "100, 1460, 1460, 80";
     EXPECT_EQ(payload_of(frames[1]).size(), 1460U);
@@ -1107,8 +1107,8 @@ TEST_P(TcpScaledSend, APeersScaledWindowLetsTheFlightPass65535Bytes) {
     ASSERT_NE(c, nullptr);
     EXPECT_EQ(c->peer_window_shift(), 7U);
     std::size_t sent = 0;
-    for (std::size_t accepted = c->send(aloe::frames::pattern(65535)); accepted > 0;
-         accepted             = c->send(aloe::frames::pattern(65535))) {
+    for (std::size_t accepted = c->try_send(aloe::frames::pattern(65535)); accepted > 0;
+         accepted             = c->try_send(aloe::frames::pattern(65535))) {
         sent += accepted;
     }
     EXPECT_EQ(sent, c->unacknowledged());

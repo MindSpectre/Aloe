@@ -64,7 +64,7 @@ namespace {
 
         /// `c` sends `count` bytes in one segment, which `peer` sees and leaves unacknowledged.
         void send_unacknowledged(Connection& c, TcpPeer& peer, const std::size_t count) {
-            ASSERT_EQ(c.send(aloe::frames::pattern(count)), count);
+            ASSERT_EQ(c.try_send(aloe::frames::pattern(count)), count);
             for (const ParsedFrame& frame : collect()) {
                 peer.see(frame);
             }
@@ -731,7 +731,7 @@ TEST_P(TcpWindow, PureAcksStayWithinThePeersRetractedWindowWithoutMovingTheSendE
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
     const auto first = c->committed();
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     ASSERT_EQ(collect().size(), 1U);
     for (const auto window : std::array<std::uint16_t, 4>{0, 25, 100, 200}) {
         peer_.set_window(window);

@@ -193,52 +193,58 @@ TEST(StreamEvents, ACombinedSnapshotPrefersFailureToClosed) {
     EXPECT_EQ(events.terminal_event(), Event::Reset);
 }
 
-TEST(StreamSend, SplitsAtWritable) {
+TEST(StreamTrySend, SplitsAtWritable) {
     StubStream stub;
     const auto bytes = five();
-    EXPECT_EQ(aloe::stream::send(stub, bytes), 5U);
+    EXPECT_EQ(aloe::stream::try_send(stub, bytes), 5U);
     EXPECT_EQ(stub.committed_sizes, (std::vector<std::size_t>{3, 2}));
     EXPECT_EQ(stub.wire, bytes);
 }
 
-TEST(StreamSend, StopsOnRefusedCommit) {
+TEST(StreamTrySend, ARefusedCommitLeavesTheSuffixForTheCaller) {
     StubStream stub;
     stub.refuse_commit_number = 2;
-    EXPECT_EQ(aloe::stream::send(stub, five()), 3U);
+    const auto bytes          = five();
+    const auto accepted       = aloe::stream::try_send(stub, bytes);
+    ASSERT_EQ(accepted, 3U);
     EXPECT_EQ(stub.committed_sizes, (std::vector<std::size_t>{3}));
     EXPECT_EQ(stub.prepared_sizes.size(), 2U) << "no third attempt after a refusal";
+
+    stub.refuse_commit_number = 0;
+    EXPECT_EQ(aloe::stream::try_send(stub, std::span{bytes}.subspan(accepted)), 2U);
+    EXPECT_EQ(stub.wire, bytes);
 }
 
-TEST(StreamSend, StopsOnNullPrepare) {
+TEST(StreamTrySend, StopsOnNullPrepare) {
     StubStream stub;
     stub.null_prepare_after = 1;
-    EXPECT_EQ(aloe::stream::send(stub, five()), 3U);
+    EXPECT_EQ(aloe::stream::try_send(stub, five()), 3U);
     EXPECT_EQ(stub.prepared_sizes.size(), 1U);
 }
 
-TEST(StreamSend, EmptyInputMakesNoPrepare) {
+TEST(StreamTrySend, EmptyInputMakesNoPrepare) {
     StubStream stub;
-    EXPECT_EQ(aloe::stream::send(stub, {}), 0U);
+    EXPECT_EQ(aloe::stream::try_send(stub, {}), 0U);
     EXPECT_TRUE(stub.prepared_sizes.empty());
 }
 
-TEST(StreamSend, ClampsToTheRemainderWhenPrepareOverDelivers) {
+TEST(StreamTrySend, ClampsToTheRemainderWhenPrepareOverDelivers) {
     StubStream stub;
     stub.segment     = 10;
     stub.surplus     = 4;
     const auto bytes = five();
-    EXPECT_EQ(aloe::stream::send(stub, bytes), 5U);
+    EXPECT_EQ(aloe::stream::try_send(stub, bytes), 5U);
     EXPECT_EQ(stub.committed_sizes, (std::vector<std::size_t>{5}));
     EXPECT_EQ(stub.wire, bytes);
 }
 
-TEST(StreamSend, DoesNotCoalesceCalls) {
+TEST(StreamTrySend, DoesNotCoalesceCalls) {
     StubStream stub;
     stub.segment = 10;
     const std::array<std::byte, 2> a{std::byte{1}, std::byte{2}};
     const std::array<std::byte, 2> b{std::byte{3}, std::byte{4}};
-    EXPECT_EQ(aloe::stream::send(stub, a), 2U);
-    EXPECT_EQ(aloe::stream::send(stub, b), 2U);
+    EXPECT_EQ(aloe::stream::try_send(stub, a), 2U);
+    EXPECT_EQ(aloe::stream::try_send(stub, b), 2U);
     EXPECT_EQ(stub.committed_sizes, (std::vector<std::size_t>{2, 2})) << "two calls, two segments";
 }
 

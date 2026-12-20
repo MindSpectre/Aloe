@@ -500,7 +500,7 @@ TEST_P(TcpRelease, ResendsIntoAnAnsweredClosedWindowDoNotKeepIt) {
         Connection* c = open_passive(peer);
         ASSERT_NE(c, nullptr);
         const std::uint32_t index = c->index();
-        ASSERT_EQ(c->send(text("data")), 4U);
+        ASSERT_EQ(c->try_send(text("data")), 4U);
         c->close();
         ASSERT_EQ(collect().size(), 2U) << "the data and the FIN";
         peer.set_window(0);
@@ -552,7 +552,7 @@ TEST_P(TcpRelease, AnAckOfNewDataClearsTheCount) {
     configure_tcp({.released_retries = 2});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(text("data")), 4U);
+    ASSERT_EQ(c->try_send(text("data")), 4U);
     const TcpSequence data_end = c->committed();
     c->close();
     ASSERT_EQ(collect().size(), 2U) << "the data and the FIN";

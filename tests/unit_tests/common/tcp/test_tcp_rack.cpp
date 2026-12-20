@@ -442,7 +442,7 @@ TEST_P(TcpRackBrick, AnEchoWithinItsMillisecondLeavesTheReorderingWindow) {
     auto* c = open_passive(peer_, 500us);  // the SYN-ACK's own stamp: srtt and the minimum round trip 0.5 ms
     ASSERT_NE(c, nullptr);
     ASSERT_EQ(c->reordering_window(), 125us) << "a quarter of 0.5 ms";
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     std::ignore = collect();  // lost
     advance(50ms);            // the tail probe, 2 * 0.5 + 40 ms after the send, sends it again
     const auto probe = collect();
@@ -706,7 +706,7 @@ TEST_P(TcpRackBrick, ALossFoundOnTheAckThatEndsRecoveryBeginsTheNext) {
     ASSERT_NE(c, nullptr);
     const std::uint32_t mss = c->mss();
     ASSERT_EQ(mss, 1448U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(10U * mss)), 10U * mss);  // the initial window, 14480
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10U * mss)), 10U * mss);  // the initial window, 14480
     sent = collect();
     ASSERT_EQ(sent.size(), 10U);
     advance(10ms);
@@ -716,7 +716,7 @@ TEST_P(TcpRackBrick, ALossFoundOnTheAckThatEndsRecoveryBeginsTheNext) {
     ASSERT_EQ(c->congestion_state().ssthresh, 7240U);
     const auto head = collect();
     ASSERT_EQ(head.size(), 1U);
-    ASSERT_EQ(c->send(aloe::frames::pattern(4U * mss)), 4U * mss);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(4U * mss)), 4U * mss);
     ASSERT_EQ(collect().size(), 4U);
     advance(10ms);
     // At 30 ms the ACK covers `recover` and reports the last three new segments; it echoes the head's resend, which

@@ -182,7 +182,7 @@ TEST_P(TcpSack, ADataSegmentCarriesNoBlocksAndTheOwedAckStillGoes) {
     ASSERT_NE(c, nullptr);
     burst_above(1000, 5, 100);
     EXPECT_EQ(pure_acks(collect_queued()), 3U) << "the fourth and fifth are owed to the flush";
-    ASSERT_EQ(c->send(aloe::frames::pattern(10)), 10U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(10)), 10U);
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 2U);
     EXPECT_EQ(aloe::frames::tcp_payload(frames[0]).size(), 10U);

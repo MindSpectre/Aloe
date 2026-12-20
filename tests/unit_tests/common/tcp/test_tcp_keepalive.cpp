@@ -106,7 +106,7 @@ namespace {
         /// `c` sends `count` bytes, which the peer sees and acknowledges at once: SND.UNA moves by `count`, and the sum
         /// of its advances with it, so an ACK up to `count` below it is old and inside the bound.
         void acknowledge_data(Connection& c, const std::size_t count) {
-            ASSERT_EQ(c.send(aloe::frames::pattern(count)), count);
+            ASSERT_EQ(c.try_send(aloe::frames::pattern(count)), count);
             for (const ParsedFrame& frame : this->collect()) {
                 this->peer_.see(frame);
             }
@@ -402,7 +402,7 @@ TEST_P(TcpKeepaliveBrick, NothingIsProbedWhileSomethingIsQueued) {
     configure_tcp({.data_retries = 15, .keepalive_idle = 2s, .keepalive_interval = 1s, .keepalive_probes = 3});
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
-    ASSERT_EQ(c->send(aloe::frames::pattern(100)), 100U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
     const auto data = collect();
     ASSERT_EQ(data.size(), 1U);
     // Never acknowledged: the RTO's resends at 200 ms, doubling from rto_min, and nothing else.

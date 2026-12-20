@@ -56,7 +56,7 @@ namespace aloe::testing {
         /// `count` sends of 100 bytes, collected into `into`; false, with a failure added, when they did not all leave.
         [[nodiscard]] bool send(Connection& c, const int count, std::vector<frames::ParsedFrame>& into) {
             for (int sent_count = 0; sent_count < count; ++sent_count) {
-                if (c.send(frames::pattern(100)) != 100U) {
+                if (c.try_send(frames::pattern(100)) != 100U) {
                     ADD_FAILURE() << "send " << sent_count << " was not accepted whole";
                     return false;
                 }
