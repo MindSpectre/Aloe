@@ -197,11 +197,15 @@ namespace aloe::scenario {
     }
 
     template <typename HarnessT>
-    void BasicCapture<HarnessT>::operator()(const Event& event, const std::span<const Live> live, const Peer& peer) {
+    void BasicCapture<HarnessT>::operator()(const Event& event,
+                                            const std::span<const Live> live,
+                                            const Peer& peer,
+                                            const std::span<const Unreachable> unreachable) {
         auto& tcp = harness_.tcp();
         CapturedLine captured{.line                 = event.line,
                               .nodes_available      = tcp.nodes_available(),
                               .send_nodes_available = tcp.send_nodes_available()};
+        captured.unreachable.assign(unreachable.begin(), unreachable.end());
         const std::optional<wire::TcpSequence> isn = peer.stack_isn();
         for (const Live& bound : live) {
             const auto& connection = *bound.connection;
@@ -289,6 +293,20 @@ namespace aloe::scenario {
                 write_connection(json, connection);
             }
             json.close(']');
+            if (!line.unreachable.empty()) {
+                json.key("unreachable");
+                json.open('[');
+                for (const auto& [descriptor, error] : line.unreachable) {
+                    json.open('{');
+                    json.member("descriptor", descriptor);
+                    json.member("type", std::to_underlying(error.type));
+                    json.member("code", error.code);
+                    json.member("mtu", error.mtu);
+                    json.member("reporter", error.reporter.to_string());
+                    json.close('}');
+                }
+                json.close(']');
+            }
             json.close('}');
         }
         json.close(']');

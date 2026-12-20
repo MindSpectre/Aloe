@@ -33,12 +33,12 @@ namespace aloe::tcp::detail {
      * block's send side through the Transmitter, in place, and tells the Receiver what moved. It names neither the
      * Receiver nor the Lifecycle: an ACK ends a connection only through what the Receiver does with the outcome.
      */
-    template <typename Ip, typename CongestionControl>
+    template <typename StackT>
     class AckProcessor {
     public:
-        using ControlBlock    = detail::ControlBlock<Ip, CongestionControl>;
-        using Context         = StackContext<Ip, CongestionControl>;
-        using Transmitter     = detail::Transmitter<Ip, CongestionControl>;
+        using ControlBlock    = detail::ControlBlock<StackT>;
+        using Context         = StackContext<StackT>;
+        using Transmitter     = detail::Transmitter<StackT>;
         using Sequence        = wire::TcpSequence;
         using Freed           = Transmitter::Freed;
         using Reported        = Transmitter::Reported;

@@ -77,6 +77,59 @@ TEST(ParseScript, ParsesFlagsNumbersAndFields) {
     EXPECT_EQ(packet(*script, 5).flags, (TcpFlags{TcpFlag::Syn}));
 }
 
+TEST(ParseScript, ParsesInboundIcmpWithARelativeQuoteAndAnOptionalMtu) {
+    using aloe::scenario::IcmpLine;
+    using aloe::wire::IcmpType;
+    const auto script = parse_script("+0 < icmp unreachable frag_needed mtu 1200 [1:1449(1448)]\n"
+                                     "+0 < icmp unreachable host_unreachable [1:1001(1000)]\n"
+                                     "+0 < icmp unreachable\n"
+                                     "+0 < icmp time_exceeded [0:0(0)]\n"
+                                     "+0 < icmp parameter_problem\n"
+                                     "+0 < icmp source_quench\n"
+                                     "+0 < icmp redirect\n");
+    ASSERT_TRUE(script.has_value()) << script.error().message;
+    const auto line = [&script](const std::size_t index) {
+        return std::get<IcmpLine>(script->events.at(index).action);
+    };
+    EXPECT_EQ(line(0),
+              (IcmpLine{.type   = IcmpType::DestinationUnreachable,
+                        .code   = 4,
+                        .mtu    = 1200,
+                        .first  = 1,
+                        .last   = 1449,
+                        .length = 1448}));
+    EXPECT_EQ(
+        line(1),
+        (IcmpLine{.type = IcmpType::DestinationUnreachable, .code = 1, .first = 1, .last = 1001, .length = 1000}));
+    EXPECT_EQ(line(2), (IcmpLine{.type = IcmpType::DestinationUnreachable}));
+    EXPECT_EQ(line(3), (IcmpLine{.type = IcmpType::TimeExceeded}));
+    EXPECT_EQ(line(4).type, IcmpType::ParameterProblem);
+    EXPECT_EQ(line(5).type, IcmpType::SourceQuench);
+    EXPECT_EQ(line(6).type, IcmpType::Redirect);
+}
+
+TEST(ParseScript, RejectsMalformedOrUnsupportedIcmpLines) {
+    for (const auto* input : {"+0 > icmp unreachable",
+                              "+0 < icmp",
+                              "+0 < icmp type_3",
+                              "+0 < icmp unreachable code_3",
+                              "+0 < icmp unreachable host_unreachable mtu 1200",
+                              "+0 < icmp unreachable frag_needed mtu 65536",
+                              "+0 < icmp unreachable frag_needed mtu1200",
+                              "+0 < icmp time_exceeded id 5",
+                              "+0 < icmp time_exceeded host_unreachable",
+                              "+0 < icmp unreachable [udp 1]",
+                              "+0 < icmp redirect [raw 123]",
+                              "+0 < icmp unreachable [1:9(9)]",
+                              "+0 < icmp unreachable [1:2(1)",
+                              "+0 < icmp unreachable [1:65536(65535)]"}) {
+        const auto result = parse_script(input);
+        ASSERT_FALSE(result.has_value()) << input;
+        EXPECT_EQ(result.error().line, 1U);
+        EXPECT_GT(result.error().column, 3U);
+    }
+}
+
 TEST(ParseScript, ParsesEveryOption) {
     const auto script = parse_script(
         "+0 < S 0:0(0) win 65535 <mss 1000,sackOK,nop,nop,nop,wscale 7,TS val 100 ecr 200,sack 1:2 3:4,eol>\n"

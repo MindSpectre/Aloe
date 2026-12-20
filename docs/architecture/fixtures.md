@@ -24,6 +24,10 @@ only make sense inside Aloe's own test binaries, such as the EAL as a gtest envi
   zero checksums. `pattern(length, seed)` is a recognisable payload.
 - **`aloe::frames::arp_request`**, **`arp_reply`**, **`arp_frame`**, **`icmp_echo_frame`** with an **`EchoSpec`**
   -- the ARP and ICMP frames a peer would send.
+- **`aloe::frames::icmp_error_frame(spec, quoted_frame)`** builds a report from an **`IcmpErrorSpec`** and the
+  Ethernet frame that prompted it. It quotes the IPv4 header with its options and up to eight transport bytes.
+  Set `source` to the reporter's address and `destination` to the original sender's. For fragmentation needed,
+  set `code` to 4 and `mtu` to the next-hop MTU. `bad_checksum` corrupts only the ICMP checksum.
 - **`aloe::frames::parse_frame(bytes)`** -- a transmitted frame taken apart into a **`ParsedFrame`**: the
   Ethernet header, and the ARP packet, IPv4 header, ICMP header and L4 bytes where present. Nothing for a frame
   shorter than an Ethernet header. `l4_checksum_residue` checks a TCP or UDP checksum.

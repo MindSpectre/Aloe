@@ -23,6 +23,7 @@ target_link_libraries(${TCP}.Table PUBLIC
 add_library(${TCP}.Stack INTERFACE
         config/tcp_config.hpp
         config/tcp_counters.hpp
+        config/tcp_icmp_errors.hpp
         congestion/congestion_control.hpp
         congestion/newreno.hpp
         congestion/no_congestion_control.hpp
@@ -54,6 +55,7 @@ add_library(${TCP}.Stack INTERFACE
         pool/detail/sent_segment_pool.hpp
         stack/detail/ack_processor.hpp
         stack/detail/connection_table.hpp
+        stack/detail/error_processor.hpp
         stack/detail/isn_generator.hpp
         stack/detail/lifecycle.hpp
         stack/detail/receiver.hpp

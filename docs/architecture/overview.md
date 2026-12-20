@@ -74,6 +74,7 @@ for (;;) {
     const std::size_t n = queue.receive(burst);
     ip.process(std::span{burst}.first(n), now);                      // ARP and ping answered; datagrams sorted per transport
     tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now);   // segments in; immediate ACKs queued
+    tcp.process_errors(ip.errors(), now);                         // match ICMP quotes after processing ACKs
     std::ignore = wheel.advance(now);                                // retransmits and probes, before the drain
 
     while (const auto event = tcp.poll_event()) {                    // the explicit drain: a connection and its flags
@@ -121,14 +122,12 @@ Every protocol brick has the same four verbs: feed it a burst, drain its events,
 operations, flush. The [stream](stream.md) concept that TLS and WebSocket reuse is defined in these terms:
 `process`, `poll_event`, `unread` and `consume`, `prepare` and `commit` with `send` as the copying
 convenience, `flush`; the connection senders in the runtime are expressed over them. Phase 1 gets the most design care although its code is the simplest, because the v1
-freeze at the end of phase 2 fixes that shape.
+contract will cover this shape on the planned `release-v1` branch. The API and ABI on `main` may evolve independently.
 
-The seam between IPv4 and the transports is a list: `net::Ipv4::process` sorts the datagrams it
-accepts into one list per transport, and the loop hands `received(Tcp)` to TCP and `received(Udp)` to
-UDP. IPv4 calls nobody above it. ARP is private to the brick, as it is to the kernel, and how the brick knows its
-neighbours is a policy its type names, as the congestion control is a policy of `tcp::Stack<Ip, CongestionControl>`:
-`net::StaticNeighbours`, a table from the configuration that nothing changes, or `net::LearnedNeighbours`, resolved on
-the wire and kept until it expires (see the [net page](net.md)). Each is a part of its own with only its own state,
+`net::Ipv4::process` sorts the datagrams it accepts into one list per transport. The loop hands
+`received(Tcp)` to TCP and `received(Udp)` to UDP. IPv4 calls nobody above it. ARP is private to
+the brick. Its neighbour policy selects `net::StaticNeighbours`, a frozen table from the configuration,
+or `net::LearnedNeighbours`, resolved on the wire and kept until expiry (see the [net page](net.md)). Each is a part of its own with only its own state,
 and a brick of one mode has no member, field or state of the other. `tcp` and the runtime follow the choice through
 one constant of the brick: over a static brick they compile no ARP poll, no staleness of a connection's template and
 no forwarding of resolutions between shards. The choice is a type parameter rather than a build-wide flag because a
@@ -136,6 +135,10 @@ flag would build each preset twice or leave one mode unverified, while the fixtu
 benchmark and the examples use both modes in one build, and because a program built with a different flag than the
 library would meet it with a different layout and no error. The build option `USE_STATIC_ARP`, on by default, only
 picks which policy `net::Ipv4<Device>` means when its type names none.
+
+TCP's [ICMP policy](tcp.md#icmp-errors) selects fail-fast delivery or a compile-time opt-out.
+The runtime applies the choice to IPv4 collection and cross-shard routing as well. A program composing
+the bricks can keep collecting IP reports for another transport while TCP ignores them.
 
 Protocol headers include `<aloe/core>`, `<aloe/wire>`, `<aloe/loop>` and `<aloe/device>` and never `<aloe/execution>` or
 `<aloe/log>`. No target below the runtime links `execution` or `log`, so stdexec and quill stay out of the

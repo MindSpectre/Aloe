@@ -38,15 +38,15 @@ namespace aloe::tcp::detail {
      * leaves every change of the connection's state to the Lifecycle and sends through the Transmitter, in place, as
      * each step of the procedure asks.
      */
-    template <typename Ip, typename CongestionControl>
+    template <typename StackT>
     class Receiver {
     public:
-        using Packet       = Ip::Packet;
-        using ControlBlock = detail::ControlBlock<Ip, CongestionControl>;
-        using Context      = StackContext<Ip, CongestionControl>;
-        using Lifecycle    = detail::Lifecycle<Ip, CongestionControl>;
-        using AckProcessor = detail::AckProcessor<Ip, CongestionControl>;
-        using Transmitter  = detail::Transmitter<Ip, CongestionControl>;
+        using Packet       = typename StackT::Packet;
+        using ControlBlock = detail::ControlBlock<StackT>;
+        using Context      = StackContext<StackT>;
+        using Lifecycle    = detail::Lifecycle<StackT>;
+        using AckProcessor = detail::AckProcessor<StackT>;
+        using Transmitter  = detail::Transmitter<StackT>;
         using Datagram     = net::Ipv4Datagram<Packet>;
         using Sequence     = wire::TcpSequence;
 

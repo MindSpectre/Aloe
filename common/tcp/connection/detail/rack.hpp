@@ -175,9 +175,9 @@ namespace aloe::tcp::detail {
          * `window_of()` gives the reordering window, asked once and only when an entry needs it: an empty queue, or a
          * head never resent and not sent before RACK's segment, an in-order ACK's case, computes none.
          */
-        template <device::IsPacket Packet, std::invocable<> WindowOf>
-        [[nodiscard]] Detected detect(RetransmissionQueue<Packet>& queue,
-                                      SentSegmentPool<Packet>& pool,
+        template <device::IsPacket Packet, bool TrackIcmp, std::invocable<> WindowOf>
+        [[nodiscard]] Detected detect(RetransmissionQueue<Packet, TrackIcmp>& queue,
+                                      SentSegmentPool<Packet, TrackIcmp>& pool,
                                       WindowOf&& window_of,
                                       const core::TimePoint now) noexcept {
             advanced_ = false;
@@ -187,7 +187,7 @@ namespace aloe::tcp::detail {
             }
             std::optional<core::Duration> window{};
             for (std::uint32_t index = queue.head(); index != no_node; index = pool.node(index).next) {
-                const SentSegment<Packet>& entry = pool.node(index);
+                const SentSegment<Packet, TrackIcmp>& entry = pool.node(index);
                 if (entry.transmits == 0) {
                     break;  // it never left, and nothing behind it did
                 }
@@ -216,9 +216,9 @@ namespace aloe::tcp::detail {
         }
 
         /// `detect` with the reordering window already known.
-        template <device::IsPacket Packet>
-        [[nodiscard]] Detected detect(RetransmissionQueue<Packet>& queue,
-                                      SentSegmentPool<Packet>& pool,
+        template <device::IsPacket Packet, bool TrackIcmp>
+        [[nodiscard]] Detected detect(RetransmissionQueue<Packet, TrackIcmp>& queue,
+                                      SentSegmentPool<Packet, TrackIcmp>& pool,
                                       const core::Duration window,
                                       const core::TimePoint now) noexcept {
             return detect(queue, pool, [window] noexcept { return window; }, now);

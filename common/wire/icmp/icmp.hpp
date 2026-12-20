@@ -13,8 +13,32 @@ namespace aloe::wire {
 
     /// The ICMP types the brick acts on. Any other byte is still representable, and dropped.
     enum class IcmpType : std::uint8_t {
-        EchoReply   = 0,
-        EchoRequest = 8,
+        EchoReply              = 0,
+        DestinationUnreachable = 3,
+        SourceQuench           = 4,
+        Redirect               = 5,
+        EchoRequest            = 8,
+        TimeExceeded           = 11,
+        ParameterProblem       = 12,
+    };
+
+    enum class UnreachableCode : std::uint8_t {
+        Network             = 0,
+        Host                = 1,
+        Protocol            = 2,
+        Port                = 3,
+        FragmentationNeeded = 4,
+        SourceRouteFailed   = 5,
+        NetworkUnknown      = 6,
+        HostUnknown         = 7,
+        SourceHostIsolated  = 8,
+        NetworkProhibited   = 9,
+        HostProhibited      = 10,
+        NetworkTos          = 11,
+        HostTos             = 12,
+        Filtered            = 13,
+        PrecedenceViolation = 14,
+        PrecedenceCutoff    = 15,
     };
 
     struct IcmpHeader {

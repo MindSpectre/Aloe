@@ -176,8 +176,8 @@ byte-exact under `netem delay 5ms reorder 25% 50%` with no retransmission timeou
 both read from the kernel's `TCP_INFO`. It caps the tap's `gso_max_segs` at 1 while netem is installed, so netem sees
 single segments rather than 64 KB bursts, needs `ip` and `tc` with `sch_netem`, and runs alone, since the earlier
 suites' loop threads keep part of the 1024-packet pool in their mempool caches:
-`sudo ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap --gtest_filter='TcpTapReceive.*'`. These cases have
-not yet been run against a kernel, so a first failure may be the test's. The two netem cases read `tcpi_total_rto`,
+`sudo ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap --gtest_filter='TcpTapReceive.*'`.
+The two netem cases read `tcpi_total_rto`,
 which Linux has from 6.7, and skip on an older kernel, so a run counts only on Linux 6.7 or later. The binary reads
 `tcpi_total_rto`, `tcpi_snd_wnd` and `tcpi_bytes_acked` from glibc's `<netinet/tcp.h>`: glibc 2.43, the version Fedora
 44 ships and so the toolchain image CI builds on, declares them, and an older glibc without them fails to compile it,
@@ -186,11 +186,19 @@ connects, and the stack's frames go through a wrapper device that drops or reord
 that a tail loss is repaired by a tail probe and never by the retransmission timeout, that one data segment in fifty
 lost over 2 MB costs few timeouts against the resends and probes that repair the rest, and that a data segment swapped
 with the next frame of its burst is waited for rather than resent, so the kernel sends few duplicate SACKs; the last
-reads the system-wide `TCPDSACKOldSent` from `/proc/net/netstat` and wants an otherwise idle machine. These cases have
-not been run against a kernel yet either, and run alone for the same reason:
+reads the system-wide `TCPDSACKOldSent` from `/proc/net/netstat` and wants an otherwise idle machine. Run these cases alone for the same reason.
 `sudo ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap --gtest_filter='TcpTapRecovery.*'`. Without root
 every case is skipped. To watch the traffic while it runs, `sudo tcpdump -ni aloe-tcp tcp` in another shell; the
 interface goes away when the suite exits.
+
+`TcpTapIcmp` needs `nft` and kernel support for ICMP rejection. Each case creates a temporary nftables table
+matching only TCP from 10.78.0.2 to 10.78.0.1 port 7007 on `aloe-tcp` and removes it on teardown. A rejected
+SYN and rejected data on an established connection must each yield `Unreachable` before a resend. Where user
+namespaces are enabled, run these cases in a temporary network namespace.
+
+```bash
+unshare --user --map-root-user --net sh -c 'ip link set lo up && ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap --gtest_filter=TcpTapIcmp.*'
+```
 
 The client scenarios need the host firewall to let a SYN reach the kernel listener through the tap. Fedora's
 firewalld puts a new interface in its default zone, which opens only TCP ports 1025-65535, so a kernel
@@ -341,6 +349,11 @@ invocation or override them per preset in `CMakePresets.json`. Boolean options t
   their type names none, is `net::StaticNeighbours`; ON by default. OFF makes it `net::LearnedNeighbours`. It moves
   that alias and nothing else: every test, fixture, example and the benchmark names its policy, so both bricks are
   built and tested either way, and a build with it off passes the same tests
+- `DEFAULT_ICMP_ERROR_POLICY` accepts `FAIL_FAST` (the default) or `IGNORE`. Configure with
+  `cmake --preset release -DDEFAULT_ICMP_ERROR_POLICY=IGNORE` and rebuild to omit ICMP error
+  collection, TCP correlation and runtime forwarding in stacks that use the defaults. ICMP echo
+  still works. Set the option back to `FAIL_FAST` and rebuild to end connections on matching reports.
+  [Explicit policy arguments](../architecture/tcp.md#icmp-errors) override the build choice.
 - `ASSUME_RSS_DEFAULT_ALGORITHM` accepts `UNKNOWN` (the default) or `TOEPLITZ`. With `UNKNOWN`,
   Aloe declines to predict the queue when a DPDK port reports `RTE_ETH_HASH_FUNCTION_DEFAULT`.
   Configure with `cmake --preset release -DASSUME_RSS_DEFAULT_ALGORITHM=TOEPLITZ` and rebuild only

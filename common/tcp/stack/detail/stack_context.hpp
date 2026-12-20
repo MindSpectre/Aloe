@@ -22,16 +22,17 @@ namespace aloe::tcp::detail {
      * the pool of held segments, the blocks, the counters and the stamp of the last `process`, `flush` or
      * `connect`. One per shard, owned by the stack, held by reference by its parts.
      */
-    template <typename Ip, typename CongestionControl>
+    template <typename StackT>
     struct StackContext {
+        using Ip           = typename StackT::Ip;
         using Packet       = Ip::Packet;
-        using ControlBlock = detail::ControlBlock<Ip, CongestionControl>;
+        using ControlBlock = detail::ControlBlock<StackT>;
 
         /// `validated` is the config after `TcpConfig::validate`; one block per slot is built here over `owner`, with
         /// the trampolines of its three timers.
         StackContext(Ip& ip_brick,
                      const TcpConfig& validated,
-                     Stack<Ip, CongestionControl>& owner,
+                     StackT& owner,
                      const loop::Timer::Function fire,
                      const loop::Timer::Function fire_ack,
                      const loop::Timer::Function fire_life)

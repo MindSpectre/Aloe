@@ -5,6 +5,7 @@
 #include <aloe/loop>
 #include <aloe/wire>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,10 @@
 
 namespace aloe::runtime {
 
+    namespace detail {
+        class IcmpInbox;
+    }
+
     struct ShardContextConfig {
         std::uint16_t index             = 0;  ///< The shard's, and its queue's, index.
         core::Duration timer_resolution = std::chrono::milliseconds{1};
@@ -27,14 +32,14 @@ namespace aloe::runtime {
      *
      * Owns the run queue, the inbox, the timer wheel, the task scope, the tick stamp and the
      * counters. One thread owns a context for its whole life. Other threads can push to the inbox, call
-     * `post_control`, and call `post_arp`. A thread-local pointer, `current()`, names the context the calling
-     * thread is running, which is how the scheduler tells same-shard from cross-shard.
+     * `post_control`, and post ARP resolutions and ICMP errors. A thread-local pointer, `current()`, names the context
+     * the calling thread is running, which is how the scheduler tells same-shard from cross-shard.
      *
      * `run_once(now)` is its one verb: record the stamp, move the inbox's contents onto the run
-     * queue, advance the wheel, run the work that was queued when the step began. Work queued
-     * while the chain runs waits for the next step. Stop is a flag plus the scope's stop request;
-     * `drained()` observes whether anything is left, and `try_finish()` is the loop's exit: it closes
-     * control admission atomically with a successful drain check.
+     * queue, drain one batch of forwarded errors, advance the wheel, run the work queued when the step began. Work
+     * queued while the chain runs waits for the next step. Stop is a flag plus the scope's stop request; `drained()`
+     * observes whether anything is left, and `try_finish()` is the loop's exit: it closes control admission atomically
+     * with a successful drain check.
      */
     class ShardContext {
     public:
@@ -70,6 +75,12 @@ namespace aloe::runtime {
             void (*learn)(void*, wire::Ipv4Address, wire::MacAddress, core::TimePoint) noexcept = nullptr;
         };
 
+        /// A TCP stack registers its pre-timer pass with its inbox. The context only knows how to run that pass.
+        struct IcmpSink {
+            void* object                                   = nullptr;
+            void (*drain)(void*, core::TimePoint) noexcept = nullptr;
+        };
+
         /// Records the step's stamp before any stack callback; runs nothing and advances no timer.
         void set_now(const core::TimePoint now) noexcept {
             now_ = now;
@@ -100,7 +111,7 @@ namespace aloe::runtime {
         /**
          * Shard thread. False while no stop is requested, without taking the lock. Otherwise rechecks
          * `drained()` under the control lock and, when it holds, closes admission atomically with the
-         * check for both `post_control` and `post_arp`. `Shard::run` exits on true.
+         * check for control work, ARP and ICMP forwards. `Shard::run` exits on true.
          */
         [[nodiscard]] bool try_finish() noexcept;
 
@@ -112,7 +123,9 @@ namespace aloe::runtime {
         /// Shard thread: hands a resolution to the sink with the current stamp.
         void deliver_arp(wire::Ipv4Address address, wire::MacAddress mac) noexcept;
 
-        /// One step. Returns whether anything ran or fired.
+        /// The shard skips the pre-timer check when its stack has compiled out ICMP delivery.
+        /// A standalone context and the shutdown path always drain any registered sink.
+        template <bool PollIcmp = true>
         bool run_once(core::TimePoint now) noexcept;
 
         /**
@@ -128,9 +141,10 @@ namespace aloe::runtime {
             return stopping_;
         }
 
-        /// Stop requested, scope empty, both queues empty. Armed timers do not count. Observes; closes nothing.
+        /// Stop requested, scope empty, all queues empty. Armed timers do not count. Observes; closes nothing.
         [[nodiscard]] bool drained() const noexcept {
-            return stopping_ && scope_.empty() && ready_.empty() && inbox_.empty();
+            return stopping_ && scope_.empty() && ready_.empty() && inbox_.empty() &&
+                   !icmp_pending_.load(std::memory_order_acquire);
         }
 
         /// The stamp of the current or last step, never a clock read.
@@ -171,6 +185,8 @@ namespace aloe::runtime {
         }
 
     private:
+        friend class detail::IcmpInbox;
+
         struct ArpForwardWork : loop::Work {
             ArpForwardWork() noexcept;
             static void deliver(loop::Work& work) noexcept;
@@ -194,7 +210,12 @@ namespace aloe::runtime {
         bool stopping_ = false;
         std::vector<ShardContext*> siblings_{};
         std::mutex control_mutex_{};
-        bool control_closed_ = false;  ///< Guarded by `control_mutex_`.
+        bool control_closed_           = false;  ///< Guarded by `control_mutex_`.
+        // The TCP stack owns the queue. Admission shares the final drain check's lock. The flag lets the shard
+        // skip both lock and callback on an empty step.
+        detail::IcmpInbox* icmp_inbox_ = nullptr;
+        IcmpSink icmp_sink_{};
+        std::atomic<bool> icmp_pending_ = false;
         ArpSink arp_sink_{};
         std::array<ArpForwardWork, arp_forward_capacity> arp_forwards_{};
         ArpForwardWork* free_arp_forward_ = nullptr;  ///< Guarded by `control_mutex_`.

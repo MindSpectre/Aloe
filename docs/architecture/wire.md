@@ -14,7 +14,7 @@ bricks read and write its formats.
 | `ethernet/` | `Aloe.Common.Wire.Ethernet` | `MacAddress`; `EthernetHeader`, `EtherType`.                                        |
 | `ipv4/`     | `Aloe.Common.Wire.Ipv4` | `Ipv4Address` and its multicast MAC; `Ipv4Subnet`; `Ipv4Protocol`; `Ipv4Header`; the header checksum and the pseudo-header sum. |
 | `arp/`      | `Aloe.Common.Wire.Arp`  | `ArpPacket`, `ArpOperation`, for Ethernet over IPv4.                                     |
-| `icmp/`     | `Aloe.Common.Wire.Icmp` | `IcmpHeader`, `IcmpType`.                                                                |
+| `icmp/`     | `Aloe.Common.Wire.Icmp` | `IcmpHeader`, `IcmpType`, `UnreachableCode`, `IcmpError`.                                |
 | `tcp/`      | `Aloe.Common.Wire.Tcp`  | `TcpSequence`, `TcpFlag`, `TcpFlags`, `TcpHeader`, `TcpOptions`, `TcpSackBlock`.         |
 
 ## Key types
@@ -29,6 +29,11 @@ bricks read and write its formats.
   byte still representable.
 - **The headers** -- `EthernetHeader`, `ArpPacket`, `Ipv4Header`, `IcmpHeader`, each with a static
   `parse(bytes)` returning `std::optional`, a const `write(out)`, and its length as `size`, all `constexpr`.
+- **`aloe::wire::IcmpError`** reads a destination unreachable, time exceeded or parameter problem message.
+  `IcmpHeader` carries the type and code. `UnreachableCode` names the sixteen destination unreachable codes.
+  `IcmpError::parse(message)` returns the quoted IPv4 header in `original`, the first eight transport bytes
+  in `prefix` and the next-hop MTU in `mtu`. Only fragmentation needed carries an MTU, and zero means
+  the reporter supplied none. The caller checks the ICMP checksum.
 - **`aloe::wire::TcpSequence`**, **`TcpFlag`**/**`TcpFlags`**, **`TcpHeader`**, **`TcpOptions`**, **`TcpSackBlock`** --
   `TcpSequence` is a sequence number with serial arithmetic (`a - b` is the wrapped signed distance, `before`, `after`);
   `TcpFlags` is the flag byte as a set; `TcpHeader` keeps the data offset in bytes and leaves the options to
@@ -63,6 +68,12 @@ A format is a type that reads and writes itself: `parse` is a static constructor
 returns nothing for a frame it cannot accept, so a failed parse never leaves a half-filled object, and the
 result can be a `const` local or checked in a `static_assert`. Headers `parse` and `write`, because parsing
 can fail; addresses `load` and `store`, because copying a fixed number of bytes cannot.
+
+An ICMP quote may end well before the original IPv4 datagram did. `Ipv4Header::parse_prefix` requires
+the entire header, including any options. The ordinary `parse` requires the entire datagram too.
+`IcmpError::parse` checks that the eight bytes after the header fit both the original total length
+and the quote. A nonzero RFC 4884 length bounds the quote in four-byte words so extension data cannot
+supply missing bytes. The quoted header's checksum is left unchecked.
 
 The module is grouped by protocol rather than by kind, so one protocol is one directory: a reader looking
 for "what does Aloe know about IPv4" opens `wire/ipv4/`, and the address, the header and the checksum are

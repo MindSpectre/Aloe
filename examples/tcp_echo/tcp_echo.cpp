@@ -284,6 +284,7 @@ namespace {
             const std::size_t received = queue.receive(burst);
             ip.process(std::span<Port::Packet>{burst}.first(received), now);
             tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now);
+            tcp.process_errors(ip.errors(), now);
             std::ignore = wheel.advance(now);  // timer events join the receive events before the drain
 
             while (const auto event = tcp.poll_event()) {
@@ -310,7 +311,8 @@ namespace {
                     c.state() == aloe::tcp::State::CloseWait) {
                     c.close();  // everything the peer sent went back: our FIN follows it
                 }
-                if (events.closed() || events.reset() || events.timed_out() || events.unresolved()) {
+                if (events.closed() || events.reset() || events.timed_out() || events.unresolved() ||
+                    events.unreachable()) {
                     c.release();
                     if (arguments.connect) {
                         interrupted.store(true);  // the client's one session is over

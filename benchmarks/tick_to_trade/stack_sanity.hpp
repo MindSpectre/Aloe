@@ -25,6 +25,7 @@ namespace aloe::benchmarks {
                 problems += std::format(" {}={}", name, value);
             }
         };
+        expect_zero(tcp.icmp_errors, "tcp.icmp_errors");
         expect_zero(tcp.dropped_bad_slice, "tcp.dropped_bad_slice");
         expect_zero(tcp.dropped_bad_header, "tcp.dropped_bad_header");
         expect_zero(tcp.dropped_bad_checksum, "tcp.dropped_bad_checksum");
@@ -85,6 +86,8 @@ namespace aloe::benchmarks {
         expect_zero(ip.dropped_bad_checksum, "ip.dropped_bad_checksum");
         expect_zero(ip.dropped_fragment, "ip.dropped_fragment");
         expect_zero(ip.dropped_protocol, "ip.dropped_protocol");
+        expect_zero(ip.icmp_errors, "ip.icmp_errors");
+        expect_zero(ip.dropped_icmp_error, "ip.dropped_icmp_error");
         expect_zero(ip.dropped_icmp, "ip.dropped_icmp");
         expect_zero(ip.dropped_martian, "ip.dropped_martian");
         expect_zero(ip.dropped_tcp_broadcast, "ip.dropped_tcp_broadcast");

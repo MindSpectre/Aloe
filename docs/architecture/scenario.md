@@ -16,7 +16,7 @@ written from the RFCs and from what Aloe does, and its opening comment says wher
 ## Key types
 
 - **`aloe::scenario::Script`**, **`parse_script(text)`**, **`ParseError`** -- the parsed model: the events in
-  order, each with its `TimeSpec`, its 1-based source `line` and either a `PacketLine` or a `CallLine`; the
+  order, each with its `TimeSpec`, its 1-based source `line` and a `PacketLine`, `IcmpLine` or `CallLine`; the
   script's `tolerance` when it sets one; the `TcpConfig` fields its `--tcp_*` lines set (`ScriptTcpOptions`);
   and the policies it runs under (`CongestionChoice`: `NewReno`, `None` or `Both`). `parse_script` returns
   `std::expected<Script, ParseError>`; a `ParseError` carries the line, the column and what was wrong.
@@ -44,7 +44,7 @@ written from the RFCs and from what Aloe does, and its opening comment says wher
   `path:line: message`. `observe(observer)`, before `run`, sets a function the runner calls after every event that
   succeeded, once it has settled, with the event, the connections the script holds descriptors for (`Live`), those
   `close` handed to the stack among them under the number they had for as long as their slot is taken, and the
-  `Peer`.
+  `Peer`. A four-argument observer also receives the `Unreachable` reports from that event.
 - **`aloe::scenario::Capture`**, **`CapturedLine`**, **`CapturedConnection`**, **`CapturedEntry`**,
   **`to_json(script, congestion, neighbours, lines)`** -- an observer that records each connection's state after every
   line, for the [design page](../design/); `StaticCapture` and the other two are the same class over the other
@@ -110,18 +110,27 @@ the column, for anything outside it:
   harness's configuration.
 - **Event times.** `+t` after the previous event, `t` since the script's start, a window `t1~t2` or `+a~+b`, and
   `*` for any time, with `t` an integer or a decimal number of seconds.
-- **Packet lines.** `<` for what the peer injects, `>` for what the stack must send. Flags from the letters `S`,
+- **TCP packet lines.** `<` for what the peer injects, `>` for what the stack must send. Flags from the letters `S`,
   `F`, `R`, `P` and `U`, with `.` for ACK alone or as a suffix (`S.`, `P.`, `F.`, `R.`) and `-` for none; then
   `first:last(length)`, where `last - first` must equal `length`; then `ack n`, `win n` and `urg n`, each at most
   once; then an option list in angle brackets, comma-separated, of `mss n`, `nop`, `eol`, `sackOK`, `wscale n`,
   `sack a:b c:d` and `TS val v ecr e` in any order, or `<...>` for any options. A sack option's blocks are
   separated by spaces, as in packetdrill, since a comma starts the next option: `<sack 1001:2001 3001:4001,nop,nop>`.
+- **ICMP lines.** The peer can inject an error quoting a TCP segment sent by the stack. For example,
+  `+0 < icmp unreachable frag_needed mtu 1200 [1:1449(1448)]` reports a 1200-byte next-hop MTU. The
+  bracketed range follows the TCP length rule above and defaults to `[0:0(0)]`. Its first number uses
+  the same base as an inbound `ack`. The runner quotes the IPv4 header and first eight TCP bytes of the
+  latest observed transmission with that start and payload length. For an unsent range it builds a
+  synthetic quote. The peer reports from its own address.
+  The type is `unreachable`, `time_exceeded`, `parameter_problem`, `source_quench` or `redirect`. Only
+  `unreachable` takes an optional code word, defaulting to `net_unreachable`. Only `frag_needed` accepts
+  `mtu N`. Outbound ICMP, `id`, raw and UDP quotes and numeric type or code names are parse errors.
 - **Call lines.** `name(arguments) = result`, with an errno word after a `-1` and an optional `(text)` after
   that, as `= -1 EINPROGRESS (Operation now in progress)`. Arguments are integers, `...`, bare words
   (`SOCK_STREAM`, `IPPROTO_TCP`, `SO_REUSEADDR`, `O_RDWR|O_NONBLOCK`), a bracketed value (`[1]`) or a quoted
   string. The parser keeps calls generic; the runner decides which names it binds.
 
-IPv4 header information in parentheses or brackets, `udp`, `icmp`, `gre` and `mpls` lines, unknown flag letters
+IPv4 header information in parentheses or brackets, `udp`, `gre` and `mpls` lines, unknown flag letters
 and unknown TCP options are parse errors too, and so is anything left on a line after what it should hold.
 
 ## The binding to the brick
@@ -148,8 +157,27 @@ and line, never silently:
 
 The errno words a `read` or `recv` of `-1` may expect: `EAGAIN` (a live connection, nothing unread, the peer
 open), `ETIMEDOUT` (the connection ended `TimedOut`), `ECONNRESET` (`Reset` after it was established),
-`ECONNREFUSED` (`Reset` before it was, a RST answering our SYN) and `EHOSTUNREACH` (`Unresolved`); any other
-word fails as `unbound errno <word>`. A `read` that asks for data of a connection that has ended fails with the
+`ECONNREFUSED` (`Reset` before it was, a RST answering our SYN) and `EHOSTUNREACH` (`Unresolved`).
+For `Unreachable` the runner saves the report before releasing the slot. A `time_exceeded` report gives
+`EHOSTUNREACH`, a `parameter_problem` gives `EPROTO`, and `unreachable` follows Linux's code mapping.
+
+| Destination unreachable code word | errno |
+|---|---|
+| `net_unreachable`, `net_unknown`, `net_prohibited`, `net_unreachable_for_tos` | `ENETUNREACH` |
+| `host_unreachable`, `host_prohibited`, `host_unreachable_for_tos`, `packet_filtered`, `precedence_violation`, `precedence_cutoff` | `EHOSTUNREACH` |
+| `protocol_unreachable` | `ENOPROTOOPT` |
+| `port_unreachable` | `ECONNREFUSED` |
+| `frag_needed` | `EMSGSIZE` |
+| `source_route_failed` | `EOPNOTSUPP` |
+| `host_unknown` | `EHOSTDOWN` |
+| `source_host_isolated` | `ENONET` |
+
+These errors end the connection only when the quote identifies the start of a submitted SYN, SYN-ACK,
+data segment or FIN still outstanding. TCP ignores quotes of pure ACKs, bare probes and SACKed segments.
+Source quench and redirect are ignored. An accepted `frag_needed` ends the connection with the reported
+MTU available for diagnosis. The stack never splits the segment or retries it at a smaller size.
+
+Any other errno word fails as `unbound errno <word>`. A `read` that asks for data of a connection that has ended fails with the
 event that ended it. An unsatisfied `accept`, `read` or `recv` fails as `<name>: not satisfied:` and what it found
 at the descriptor: the unread count, whether the peer closed and the state, or the event that ended it.
 
@@ -178,7 +206,8 @@ its outbound lines show it.
 
 **The clock is virtual.** It starts at the epoch and moves only as the script asks, one wheel resolution at a
 time. One step is: `now += resolution`, `fabric.advance`, a receive pass through IP and TCP at the new stamp over
-whatever the fabric delivered to the stack's port (usually nothing), `wheel.advance`, a drain of the stack's
+whatever the fabric delivered to the stack's port (usually nothing), `tcp.process_errors(ip.errors(), now)`,
+`wheel.advance`, a drain of the stack's
 events (which binds them to the descriptors and releases a connection whose terminal event arrived),
 `tcp.flush`, `queue.flush`, and then every frame the peer's port received joins the runner's queue of sent
 segments, stamped with `now`.
@@ -222,7 +251,7 @@ A mismatch says so first: `early:`, `late:`, `missing:`, `unexpected:` or `bad c
 
 What the runner does not model yet, which a script author needs to know:
 
-- The runner releases a connection at its first terminal event, `Closed`, `Reset`, `TimedOut` or `Unresolved`, so
+- The runner releases a connection at its first terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` or `Unreachable`, so
   whatever was unread is gone after it. After a `shutdown`, the peer's data and its FIN complete the close, which
   raises `Closed` as the connection enters `TimeWait`, and a later `read` fails where Linux would return the data.
 - `close(n)` frees the number `n` at once, but the connection it handed to the stack keeps its four-tuple until it
@@ -294,6 +323,10 @@ its place under `n` for as long as its slot is taken, so the lines after the `cl
 `TimeWait` and gone once its slot is free, or once a new connection takes the slot: a SYN that ends the wait opens one
 there at once, in `SynReceived`, which appears under no number until its `accept`.
 
+On the line where an ICMP error ends a descriptor's connection, the capture includes an `unreachable` array
+of reports. Each holds the `descriptor`, numeric `type` and `code`, `mtu` (zero if absent) and dotted-decimal
+`reporter`. The connection itself has already left `connections`. Ignored reports leave no entry.
+
 A connection's keys are what `tcp::Connection` and `tcp::Stack` expose for tests and monitoring, and nothing more:
 `state`, `mss`, the options (`timestamps`, `sack`, `window_scaling`, `window_shift`, `peer_window_shift`), `snd.una`
 and `snd.nxt` (`acknowledged()` and `committed()`, relative to the stack's ISN as the script writes them, null until
@@ -357,6 +390,22 @@ comment.
 | `handshake/syn-below-the-mss-floor-is-refused`                   | A SYN with `mss 47` takes no slot and draws `R.`; one with `mss 48` opens, and a `write` of 72 leaves as two segments of 36.                         |
 | `handshake/syn-ack-below-the-mss-floor-refuses-the-open`         | `--tcp_min_peer_mss=600`: a SYN-ACK without the option, 536 assumed, draws `R` at 1, and `read` reports `ECONNREFUSED`.                              |
 | `handshake/syn-payload-is-not-acknowledged`                      | A SYN with ten bytes: the SYN-ACK acknowledges 1 alone; the bytes sent again after the handshake are taken, `ack 11 win 65525`.                      |
+| `icmp/connect-net-unreachable`                                   | A network error quoting the active SYN ends the connect with `ENETUNREACH`.                                                                          |
+| `icmp/connect-host-unreachable`                                  | A host error quoting the SYN ends the connect with `EHOSTUNREACH`.                                                                                   |
+| `icmp/connect-port-unreachable`                                  | A port error quoting the SYN ends the connect with `ECONNREFUSED`.                                                                                   |
+| `icmp/connect-net-prohibited`                                    | Network access denied while connecting gives `ENETUNREACH`.                                                                                          |
+| `icmp/host-unreachable-ends-data`                                | An error for outstanding data triggers a reset and `EHOSTUNREACH`.                                                                                   |
+| `icmp/fragmentation-needed`                                      | A reported MTU of 1200 ends the connection with `EMSGSIZE`, a reset and no smaller resend.                                                           |
+| `icmp/time-exceeded-ends-data`                                   | An expired TTL on data triggers a reset and `EHOSTUNREACH`.                                                                                          |
+| `icmp/parameter-problem-ends-data`                               | A parameter problem on data triggers a reset and `EPROTO`.                                                                                           |
+| `icmp/invalid-quotes-are-ignored`                                | A sequence outside the flight, inside a segment, at SND.NXT or already acknowledged leaves the connection open.                                      |
+| `icmp/sacked-data-is-ignored`                                    | A SACK report disqualifies a quote even before the cumulative ACK.                                                                                   |
+| `icmp/pure-ack-and-keepalive-are-ignored`                        | Quotes of a pure ACK and a bare probe leave an idle connection usable.                                                                               |
+| `icmp/redirect-and-source-quench-are-ignored`                    | Neither message ends the connection even with an otherwise matching quote.                                                                           |
+| `icmp/syn-ack-error-frees-half-open`                             | The SYN-ACK error frees the half-open slot in silence. The late handshake ACK draws a reset.                                                         |
+| `icmp/unsent-fin-is-ignored`                                     | A FIN blocked by the peer window cannot be quoted successfully. The FIN leaves when the window opens.                                                |
+| `icmp/fin-error-ends-released-close`                             | The report for a submitted FIN triggers a reset and frees the released flow.                                                                         |
+| `icmp/time-wait-ignores-errors`                                  | A report for a previous FIN leaves TIME-WAIT in place. The peer’s repeated FIN still draws an ACK.                                                   |
 | `data/inbound-data-is-acked-at-flush`                            | `--tcp_receive_segments=4`: data in, ACK at `+0` with the window less what is unread; a `read` sends an update only if it doubles it.                |
 | `data/write-segments-by-peer-mss`                                | The peer's SYN carried `mss 1000`: a `write` of 2500 leaves as three `P.` of 988, 988 and 524, the MSS less the timestamp option.                    |
 | `data/duplicate-is-acked-at-once`                                | A segment that arrives twice is answered at once with the same acknowledgement, and `read` sees its bytes once.                                      |

@@ -67,12 +67,13 @@ target_link_libraries(${WIRE}.Arp INTERFACE
 ##############################################################################
 add_library(${WIRE}.Icmp INTERFACE
         icmp/icmp.hpp
+        icmp/icmp_error.hpp
 )
 target_include_directories(${WIRE}.Icmp INTERFACE
         icmp/
 )
 target_link_libraries(${WIRE}.Icmp INTERFACE
-        ${WIRE}.Bytes
+        ${WIRE}.Ipv4
 )
 ##############################################################################
 

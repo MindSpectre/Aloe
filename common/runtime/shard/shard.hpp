@@ -120,8 +120,9 @@ namespace aloe::runtime {
             if constexpr (detail::HasOnTick<Stack>) {
                 stack_.on_tick(now);
             }
-            busy = queue_.flush() > 0 || busy;
-            busy = context_.run_once(now) || busy;
+            busy                     = queue_.flush() > 0 || busy;
+            constexpr bool skip_icmp = requires { requires !Stack::handles_icmp_errors; };
+            busy                     = context_.run_once<!skip_icmp>(now) || busy;
             if constexpr (detail::HasOnFlush<Stack>) {
                 stack_.on_flush(now);
             }

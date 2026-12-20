@@ -22,6 +22,7 @@
 #include <ipv4_config.hpp>
 #include <ipv4_counters.hpp>
 #include <ipv4_datagram.hpp>
+#include <ipv4_error.hpp>
 #include <ipv4_neighbours.hpp>
 #include <ipv4_prebuilt.hpp>
 
@@ -44,7 +45,9 @@ namespace aloe::net {
      * only for an existing entry. Every member runs on the owning thread. Nothing here is synchronised, blocks,
      * throws after construction, logs, reads a clock, or allocates after construction except packets.
      */
-    template <device::IsDevice DeviceT, IsNeighbours NeighboursT = Neighbours>
+    template <device::IsDevice DeviceT,
+              IsNeighbours NeighboursT = Neighbours,
+              bool CollectIcmpErrors   = collect_icmp_errors_by_default>
     class Ipv4 {
     public:
         using Device          = DeviceT;
@@ -54,7 +57,9 @@ namespace aloe::net {
         using Prebuilt        = Ipv4Prebuilt<typename NeighboursT::Validity>;
 
         /// Whether the brick resolves its neighbours on the wire and has the learning members.
-        static constexpr bool learns_neighbours = NeighboursT::learns;
+        static constexpr bool learns_neighbours    = NeighboursT::learns;
+        /// False omits the error list and quotation parser. ICMP echo is independent.
+        static constexpr bool collects_icmp_errors = CollectIcmpErrors;
 
         static constexpr std::size_t headers_size = Prebuilt::size;
 
@@ -98,6 +103,11 @@ namespace aloe::net {
         /// The datagrams of `protocol`, TCP or UDP, from the last `process`, until the next one.
         [[nodiscard]] std::span<Ipv4Datagram<Packet>> received(const wire::Ipv4Protocol protocol) noexcept {
             return input_.received(protocol);
+        }
+
+        /// Errors quoting our TCP or UDP datagrams, valid until the next process().
+        [[nodiscard]] std::span<const Ipv4Error> errors() const noexcept {
+            return input_.errors();
         }
 
         /// The mappings ARP frames gave entries the table holds in the last `process`, until the next one, and with
@@ -298,7 +308,7 @@ namespace aloe::net {
         Ipv4Counters counters_{};
         Part arp_;
         detail::Output<Device, Part> output_;
-        detail::Input<Device, Part> input_;
+        detail::Input<Device, Part, CollectIcmpErrors> input_;
     };
 
 }  // namespace aloe::net
