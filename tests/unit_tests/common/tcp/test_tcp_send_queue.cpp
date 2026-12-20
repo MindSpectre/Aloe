@@ -330,7 +330,7 @@ TEST_P(TcpRefusingNextHopGone, AFinTheDeviceRefusedFindsNoNextHopOnRetryAndPolls
     advance(10ms);
     EXPECT_EQ(c->state(), aloe::tcp::State::FinWait1) << "two polls, below the bound";
     advance(10ms);
-    EXPECT_EQ(c->state(), aloe::tcp::State::Closed) << "the third poll is the bound: Unresolved, not the data retries";
+    EXPECT_EQ(c->state(), aloe::tcp::State::Closed) << "the third ARP poll ends the connection";
     EXPECT_EQ(tcp_->counters().connections_unresolved, 1U);
     EXPECT_EQ(tcp_->counters().arp_polls_exhausted, 1U);
     EXPECT_EQ(tcp_->counters().tcp_retries_exhausted, 0U);
@@ -440,7 +440,7 @@ TEST_P(TcpRefusingNextHopGone, ArpPollBudgetSurvivesATxRefusal) {
     EXPECT_EQ(tcp_->counters().tx_stalls_timed_out, 0U);
     EXPECT_EQ(tcp_->counters().retransmits, 0U);
     const auto event = poll();
-    ASSERT_TRUE(event && event->events.unresolved());
+    ASSERT_TRUE(event && event->events.neighbour_unresolved());
 }
 
 TEST_P(TcpSendQueue, EstablishedSetsANodeAsideForTheFin) {

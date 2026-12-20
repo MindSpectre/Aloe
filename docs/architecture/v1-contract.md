@@ -55,13 +55,15 @@ completion. Success means all bytes were committed. `close` shares the closed wa
 
 ## Terminal outcomes
 
+An occupied local port gives `AddressInUse` on accept. A refused active open gives `Refused` on connect.
+
 The TCP brick selects ICMP handling at compile time with its third template argument. The runtime
 accepts the same policy after the neighbour type. `DEFAULT_ICMP_ERROR_POLICY` selects the default
 `tcp::IcmpErrors` alias and IPv4 error collection. Its values are `FAIL_FAST` (the default) and `IGNORE`.
 With `tcp::IgnoreIcmpErrors`, ICMP errors raise no stream event and leave retransmission timers intact.
 ICMP echo continues to work. See [policy selection](tcp.md#icmp-errors).
 
-An owned connection ends with one terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` (ARP) or
+An owned connection ends with one terminal event, `Closed`, `Reset`, `TimedOut`, `NeighbourUnresolved` (ARP) or
 `Unreachable` (ICMP). Use `events.terminal()` to detect any of these and `events.terminal_event()`
 to get the reason. `PeerClosed` alone leaves the local send direction open.
 With `tcp::FailFastIcmpErrors` a matching ICMP report ends the connection.

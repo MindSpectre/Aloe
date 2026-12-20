@@ -159,7 +159,7 @@ and line, never silently:
 
 The errno words a `read` or `recv` of `-1` may expect: `EAGAIN` (a live connection, nothing unread, the peer
 open), `ETIMEDOUT` (the connection ended `TimedOut`), `ECONNRESET` (`Reset` after it was established),
-`ECONNREFUSED` (`Reset` before it was, a RST answering our SYN) and `EHOSTUNREACH` (`Unresolved`).
+`ECONNREFUSED` (`Reset` before it was, a RST answering our SYN) and `EHOSTUNREACH` (`NeighbourUnresolved`).
 For `Unreachable` the runner saves the report before releasing the slot. A `time_exceeded` report gives
 `EHOSTUNREACH`, a `parameter_problem` gives `EPROTO`, and `unreachable` follows Linux's code mapping.
 
@@ -253,7 +253,7 @@ A mismatch says so first: `early:`, `late:`, `missing:`, `unexpected:` or `bad c
 
 What the runner does not model yet, which a script author needs to know:
 
-- The runner releases a connection at its first terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` or `Unreachable`, so
+- The runner releases a connection at its first terminal event, `Closed`, `Reset`, `TimedOut`, `NeighbourUnresolved` or `Unreachable`, so
   whatever was unread is gone after it. After a `shutdown`, the peer's data and its FIN complete the close, which
   raises `Closed` as the connection enters `TimeWait`, and a later `read` fails where Linux would return the data.
 - `close(n)` frees the number `n` at once, but the connection it handed to the stack keeps its four-tuple until it

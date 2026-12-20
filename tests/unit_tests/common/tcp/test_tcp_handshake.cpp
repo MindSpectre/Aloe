@@ -877,7 +877,7 @@ TEST_P(TcpHandshake, UnresolvedPollsExhaustIntoUnresolved) {
     advance(10ms);  // the 300th poll, three seconds after the first send: the bound Linux's probes give
     const auto event = poll();
     ASSERT_TRUE(event.has_value());
-    EXPECT_TRUE(event->events.unresolved());
+    EXPECT_TRUE(event->events.neighbour_unresolved());
     EXPECT_FALSE(event->events.timed_out()) << "a different failure from a SYN that left and was ignored";
     EXPECT_EQ((*connected)->state(), aloe::tcp::State::Closed);
     EXPECT_EQ(wheel_.pending(), 0U);
@@ -923,7 +923,7 @@ TEST_P(TcpHandshake, UnresolvedFinClosesAnEstablishedConnection) {
     }
     const auto event = poll();
     ASSERT_TRUE(event.has_value());
-    EXPECT_TRUE(event->events.unresolved());
+    EXPECT_TRUE(event->events.neighbour_unresolved());
     EXPECT_EQ(c->state(), aloe::tcp::State::Closed);
     EXPECT_EQ(tcp_->counters().connections_unresolved, 1U);
     EXPECT_EQ(tcp_->counters().connections_closed, 0U) << "not a normal close";

@@ -91,8 +91,8 @@ namespace aloe::scenario {
                     return "Reset";
                 case stream::Event::TimedOut:
                     return "TimedOut";
-                case stream::Event::Unresolved:
-                    return "Unresolved";
+                case stream::Event::NeighbourUnresolved:
+                    return "NeighbourUnresolved";
                 case stream::Event::Unreachable:
                     return "Unreachable";
             }
@@ -754,7 +754,7 @@ namespace aloe::scenario {
         if (word == "ECONNREFUSED" && binding.terminal == stream::Event::Reset) {
             return !binding.established;
         }
-        if (word == "EHOSTUNREACH" && binding.terminal == stream::Event::Unresolved) {
+        if (word == "EHOSTUNREACH" && binding.terminal == stream::Event::NeighbourUnresolved) {
             return true;
         }
         if (word == "EPROTO" || std::ranges::contains(unreachable_words, word)) {

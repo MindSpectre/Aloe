@@ -480,7 +480,7 @@ TEST_F(StreamsTest, AcceptedBacklogAndListenerErrors) {
     auto in_use_op = ex::connect(small_streams.accept(80), in_use.receiver());
     ex::start(in_use_op);
     ASSERT_TRUE(in_use.value.has_value());
-    EXPECT_EQ(in_use.value->error(), Error::Refused) << "listened outside Streams: not ours to serve";
+    EXPECT_EQ(in_use.value->error(), Error::AddressInUse) << "another listener already owns this port";
 }
 
 TEST_F(StreamsTest, PeerClosedBelowThresholdAndUnreadStaysReadable) {
@@ -749,7 +749,7 @@ TEST_F(StreamsTest, ConnectToASilentNextHopIsUnresolved) {
     }
     EXPECT_EQ(ran, 1U);
     ASSERT_TRUE(opened.value.has_value());
-    EXPECT_EQ(opened.value->error(), Error::Unresolved);
+    EXPECT_EQ(opened.value->error(), Error::NeighbourUnresolved);
     EXPECT_GE(now_ - start, 3000ms);
     // The life-cycle design: "`table_size()` falls at `Closed` instead of at `release()`".
     EXPECT_EQ(tcp_.slots_in_use(), 0U) << "released by the operation";

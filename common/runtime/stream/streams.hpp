@@ -211,7 +211,7 @@ namespace aloe::runtime {
             slots_[index].owned = true;
         }
 
-        /// The listener for `port`, created through the brick when absent. Refused when someone else listens there.
+        /// Reuse our listener or create one. A port held by another listener gives AddressInUse.
         [[nodiscard]] std::expected<void, stream::Error> ensure_listener(const std::uint16_t port) noexcept {
             if (find_listener(port) != nullptr) {
                 return {};
@@ -222,7 +222,7 @@ namespace aloe::runtime {
             const auto listened = tcp_.listen(port);
             if (!listened) {
                 return std::unexpected{listened.error() == tcp::ListenError::TableFull ? stream::Error::TableFull
-                                                                                       : stream::Error::Refused};
+                                                                                       : stream::Error::AddressInUse};
             }
             Listener& listener = listeners_[listener_count_++];
             listener.port      = port;

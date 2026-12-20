@@ -40,8 +40,8 @@ namespace aloe::runtime::detail {
                 return stream::Error::Reset;
             case stream::Event::TimedOut:
                 return stream::Error::TimedOut;
-            case stream::Event::Unresolved:
-                return stream::Error::Unresolved;
+            case stream::Event::NeighbourUnresolved:
+                return stream::Error::NeighbourUnresolved;
             case stream::Event::Unreachable:
                 return stream::Error::Unreachable;
             default:

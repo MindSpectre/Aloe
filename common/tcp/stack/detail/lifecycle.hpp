@@ -891,7 +891,7 @@ namespace aloe::tcp::detail {
             }
             ++context_.counters.connections_unresolved;
             set_closed(block);
-            raise(block, stream::Event::Unresolved);
+            raise(block, stream::Event::NeighbourUnresolved);
         }
 
         Context& context_;
