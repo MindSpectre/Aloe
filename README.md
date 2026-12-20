@@ -124,6 +124,7 @@ for (;;) {
     const std::size_t received = queue.receive(burst);
     ip.process(std::span<Port::Packet>{burst}.first(received), now);
     tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now);
+    tcp.process_errors(ip.errors(), now);
     std::ignore = wheel.advance(now);
 
     while (const auto event = tcp.poll_event()) {
@@ -134,7 +135,8 @@ for (;;) {
         if (c.peer_closed() && c.unread().empty()) {
             c.close();
         }
-        if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
+        if (event->events.closed() || event->events.reset() || event->events.timed_out() ||
+            event->events.unresolved() || event->events.unreachable()) {
             c.release();
         }
     }
