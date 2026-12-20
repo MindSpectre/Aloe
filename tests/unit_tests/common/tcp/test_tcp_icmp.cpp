@@ -26,7 +26,9 @@ namespace {
     using TcpIcmpRefusing = aloe::testing::TcpRefusingFixture;
     using TcpIcmpHeld     = aloe::testing::TcpHeldFixture;
     using Ip              = aloe::net::Ipv4<aloe::fabric::Port, aloe::net::LearnedNeighbours, true>;
-    using ExplicitTcp     = aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>;
+    using ExplicitTcp = aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors, aloe::tcp::FixedMtu>;
+    static_assert(std::same_as<ExplicitTcp::MtuPolicy, aloe::tcp::FixedMtu>);
+    static_assert(std::same_as<aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>, ExplicitTcp>);
     static_assert(std::same_as<ExplicitTcp::IcmpPolicy, aloe::tcp::FailFastIcmpErrors>);
     static_assert(std::same_as<ExplicitTcp::ConnectionType,
                                aloe::tcp::Connection<Ip, aloe::tcp::NewReno, aloe::tcp::FailFastIcmpErrors>>);
@@ -47,6 +49,9 @@ namespace {
         aloe::testing::BasicTcpFixture<aloe::net::LearnedNeighbours, KeepEstablishedOnHostUnreachable>;
     using TcpIgnoreIcmp = aloe::testing::BasicTcpFixture<aloe::net::LearnedNeighbours, aloe::tcp::IgnoreIcmpErrors>;
     using Ignoring      = aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::IgnoreIcmpErrors>;
+    static_assert(
+        std::same_as<Ignoring,
+                     aloe::tcp::Stack<Ip, aloe::tcp::NewReno, aloe::tcp::IgnoreIcmpErrors, aloe::tcp::FixedMtu>>);
     static_assert(!Ignoring::handles_icmp_errors);
     static_assert(sizeof(aloe::tcp::detail::ControlBlock<Ignoring>) <
                   sizeof(aloe::tcp::detail::ControlBlock<ExplicitTcp>));
@@ -87,11 +92,13 @@ TEST_P(TcpIgnoreIcmp, EvenAParsedReportCannotEndTheConnectOrDataFlight) {
     ASSERT_EQ(c->send(pattern(100)), 100U);
     const auto sent = collect();
     ASSERT_EQ(sent.size(), 1U);
-    auto mtu = unreachable;
-    mtu.code = 4;
-    mtu.mtu  = 96;
+    const auto original_mss = c->mss();
+    auto mtu                = unreachable;
+    mtu.code                = 4;
+    mtu.mtu                 = 96;
     receive(icmp_error_frame(mtu, sent[0]));
     EXPECT_EQ(c->state(), State::Established);
+    EXPECT_EQ(c->mss(), original_mss);
     EXPECT_FALSE(c->icmp_error());
     EXPECT_FALSE(poll());
     EXPECT_TRUE(collect().empty());
@@ -158,6 +165,7 @@ TEST_P(TcpIcmp, TheRouterReportEndsAnActiveOpenWithoutAReset) {
 TEST_P(TcpIcmp, FragmentationNeededReportsTheMtuAndPreservesUnreadData) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->mss(), 1460U);
     receive(peer_.data(pattern(20)));
     ASSERT_TRUE(poll());
     ASSERT_EQ(c->send(pattern(1400)), 1400U);
@@ -173,6 +181,8 @@ TEST_P(TcpIcmp, FragmentationNeededReportsTheMtuAndPreservesUnreadData) {
     EXPECT_EQ(c->state(), State::Closed);
     ASSERT_TRUE(c->icmp_error());
     EXPECT_EQ(c->icmp_error()->mtu, 1200U);
+    EXPECT_EQ(c->mss(), 1460U);
+    EXPECT_EQ(tcp_->mss(), 1460U);
     EXPECT_EQ(c->icmp_error()->code, 4U);
     EXPECT_EQ(tcp_->counters().icmp_fragmentation_needed, 1U);
     EXPECT_EQ(c->unread().size(), 20U);
@@ -182,6 +192,11 @@ TEST_P(TcpIcmp, FragmentationNeededReportsTheMtuAndPreservesUnreadData) {
     EXPECT_TRUE(aloe::testing::is_flags(rst[0], {TcpFlag::Rst, TcpFlag::Ack}));
     c->release();
     EXPECT_EQ(tcp_->slots_in_use(), 0U);
+
+    auto* fresh = open_passive(peer_);
+    ASSERT_NE(fresh, nullptr);
+    EXPECT_EQ(fresh->mss(), 1460U) << "a reported path MTU does not carry over into a new connection";
+    fresh->release();
 }
 
 TEST_P(TcpIcmp, OnlyASubmittedOutstandingStartCanEndTheConnection) {

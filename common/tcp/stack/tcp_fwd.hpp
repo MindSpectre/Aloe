@@ -17,14 +17,18 @@
 namespace aloe::tcp {
 
     struct NewReno;
+    struct FixedMtu;
 
-    template <typename Ip, typename CongestionControl, typename IcmpErrorsT = IcmpErrors>
+    template <typename Ip, typename CongestionControl, typename IcmpErrorsT = IcmpErrors, typename Mtu = FixedMtu>
     class Connection;
 
-    template <typename Ip, typename CongestionControl, typename IcmpErrorsT = IcmpErrors>
+    template <typename Ip, typename CongestionControl, typename IcmpErrorsT = IcmpErrors, typename Mtu = FixedMtu>
     struct ConnectionEvent;
 
-    template <typename Ip, typename CongestionControl = NewReno, typename IcmpErrorsT = IcmpErrors>
+    template <typename Ip,
+              typename CongestionControl = NewReno,
+              typename IcmpErrorsT       = IcmpErrors,
+              typename Mtu               = FixedMtu>
     class Stack;
 
     /// What the brick asks of the IP layer below it: `net::Ipv4<Device, Neighbours>` of either neighbour policy, or

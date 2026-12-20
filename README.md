@@ -51,6 +51,7 @@ is cut. The stack makes no deployment or latency claim yet.
   `Unreachable` and reports the MTU for fragmentation needed. Set
   [`DEFAULT_ICMP_ERROR_POLICY`](docs/guides/getting-started.md#options) to `IGNORE` to select
   `tcp::IgnoreIcmpErrors` by default. The standard build selects `FAIL_FAST`.
+  Both modes use [`tcp::FixedMtu`](docs/architecture/tcp.md#fixed-mtu) to keep the negotiated MSS fixed.
 - **Next:** finish the phase checks and review the [proposed v1 contract](docs/architecture/v1-contract.md).
   TLS and HTTP/1.1 with WebSocket follow.
 

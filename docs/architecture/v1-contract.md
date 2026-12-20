@@ -15,7 +15,7 @@ their documented configuration fields, result types and behavior.
 | [Time](core.md) and [wire formats](wire.md) | `core::Clock`, `TimePoint`, `Duration`, clock calibration, protocol values, codecs and checksums. |
 | [Devices](device.md) | `device::IsPacket`, `IsDevice`, packet metadata, capabilities and steering. The DPDK backend provides `ethdev::Eal`, `Port`, `Packet` and `register_thread`. |
 | [Loop](loop.md) and [IP](net.md) | `loop::ShardQueue`, `TimerWheel`, `Timer`, `Work`, `RunQueue`, `Inbox`, `net::Ipv4`, static and learned neighbours, datagrams, sends and error reports. |
-| [Streams](stream.md) and [TCP](tcp.md) | `stream::IsReadView`, `IsStream`, events, errors and `send`, `tcp::Stack`, `Connection`, endpoints, states, `IsIp`, `IsCongestionControl`, `IsIcmpErrorPolicy`, `FailFastIcmpErrors` and `IgnoreIcmpErrors`. |
+| [Streams](stream.md) and [TCP](tcp.md) | `stream::IsReadView`, `IsStream`, events, errors and `send`, `tcp::Stack`, `Connection`, endpoints, states, `IsIp`, `IsCongestionControl`, `IsIcmpErrorPolicy`, `FailFastIcmpErrors`, `IgnoreIcmpErrors` and `FixedMtu`. |
 | [Runtime](runtime.md) | `runtime::Runtime`, `Shard`, `ShardContext`, `IsStack`, `Scheduler`, `TaskScope`, `task`, `TcpStack`, `Streams`, `Stream` and their sender operations. |
 
 ## Applications that own the loop
@@ -63,9 +63,10 @@ ICMP echo continues to work. See [policy selection](tcp.md#icmp-errors).
 
 An owned connection ends with one terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` (ARP) or
 `Unreachable` (ICMP). With `tcp::FailFastIcmpErrors` a matching ICMP report ends the connection.
-Fragmentation needed follows the same rule. The reported MTU is diagnostic only. TCP keeps the negotiated
-MSS and does not split or retry the segment at a smaller size. Copy `icmp_error()` before release, through
-`connection()` on a retained runtime stream. When ICMP ends a runtime connect, the caller gets
+The fourth argument of `tcp::Stack` and fifth of `runtime::TcpStack` default to `tcp::FixedMtu`, the
+only MTU policy in v1. A fragmentation-needed report follows the selected ICMP policy. Its MTU
+is diagnostic only. TCP keeps the negotiated MSS and does not split the segment for retransmission.
+Copy `icmp_error()` before release, through `connection()` on a retained runtime stream. When ICMP ends a runtime connect, the caller gets
 `stream::Error::Unreachable` without the detailed report.
 
 See the tests for [stream operations](../../tests/unit_tests/common/runtime/test_streams.cpp),
