@@ -135,8 +135,7 @@ for (;;) {
         if (c.peer_closed() && c.unread().empty()) {
             c.close();
         }
-        if (event->events.closed() || event->events.reset() || event->events.timed_out() ||
-            event->events.unresolved() || event->events.unreachable()) {
+        if (event->events.terminal()) {
             c.release();
         }
     }

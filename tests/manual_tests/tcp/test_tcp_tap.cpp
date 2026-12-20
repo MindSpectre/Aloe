@@ -562,14 +562,11 @@ namespace {
                     if (listen && c.peer_closed() && c.unread().empty() && c.state() == aloe::tcp::State::CloseWait) {
                         c.close();
                     }
-                    if (event->events.closed()) {
+                    if (const auto terminal = event->events.terminal_event()) {
                         clean_close_.store(
-                            (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait) &&
-                                !event->events.reset(),
+                            *terminal == aloe::stream::Event::Closed &&
+                                (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait),
                             std::memory_order_release);
-                        ended_.store(true, std::memory_order_release);
-                        c.release();
-                    } else if (event->events.reset() || event->events.timed_out() || event->events.unreachable()) {
                         ended_.store(true, std::memory_order_release);
                         c.release();
                     }
@@ -1167,12 +1164,11 @@ namespace {
                 if (event->events.connected() || event->events.accepted()) {
                     connection_ = &c;
                 }
-                if (event->events.closed() || event->events.reset() || event->events.timed_out() ||
-                    event->events.unreachable()) {
-                    clean_close_ = event->events.closed() && !event->events.reset() &&
+                if (const auto terminal = event->events.terminal_event()) {
+                    clean_close_ = *terminal == aloe::stream::Event::Closed &&
                                    (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait);
                     ended_       = true;
-                    if (event->events.unreachable()) {
+                    if (*terminal == aloe::stream::Event::Unreachable) {
                         error_ = c.icmp_error();
                     }
                     if (connection_ == &c) {
@@ -1679,9 +1675,8 @@ namespace {
                 if (event->events.accepted()) {
                     connection_ = &c;
                 }
-                if (event->events.closed() || event->events.reset() || event->events.timed_out() ||
-                    event->events.unreachable()) {
-                    clean_close_ = event->events.closed() && !event->events.reset() &&
+                if (const auto terminal = event->events.terminal_event()) {
+                    clean_close_ = *terminal == aloe::stream::Event::Closed &&
                                    (c.state() == aloe::tcp::State::Closed || c.state() == aloe::tcp::State::TimeWait);
                     ended_       = true;
                     if (connection_ == &c) {

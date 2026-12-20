@@ -340,7 +340,7 @@ namespace {
                     if (s.peer_closed() && s.unread().empty() && s.state() == aloe::tcp::State::CloseWait) {
                         s.close();
                     }
-                    if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
+                    if (event->events.terminal()) {
                         server_end_ =
                             End{.events = event->events, .state = s.state(), .connection = keep_ends_ ? &s : nullptr};
                         if (!keep_ends_) {
@@ -373,7 +373,7 @@ namespace {
                             c.close();
                         }
                     }
-                    if (event->events.closed() || event->events.reset() || event->events.timed_out()) {
+                    if (event->events.terminal()) {
                         client_end_ =
                             End{.events = event->events, .state = c.state(), .connection = keep_ends_ ? &c : nullptr};
                         if (!keep_ends_) {

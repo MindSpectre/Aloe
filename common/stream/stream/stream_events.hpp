@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <utility>
 
 namespace aloe::stream {
@@ -78,6 +79,24 @@ namespace aloe::stream {
             return has(Event::Unreachable);
         }
 
+        /// The connection ended. PeerClosed alone ends only the peer's sending direction.
+        [[nodiscard]] constexpr bool terminal() const noexcept {
+            constexpr Events mask{terminal_events};
+            return (raw_ & mask.raw_) != 0;
+        }
+
+        /// The stack raises one terminal event. For combined snapshots prefer failures to Closed.
+        [[nodiscard]] constexpr std::optional<Event> terminal_event() const noexcept {
+            if (terminal()) {
+                for (const Event event : terminal_events) {
+                    if (has(event)) {
+                        return event;
+                    }
+                }
+            }
+            return std::nullopt;
+        }
+
         [[nodiscard]] constexpr bool any() const noexcept {
             return raw_ != 0;
         }
@@ -98,6 +117,9 @@ namespace aloe::stream {
         friend constexpr bool operator==(const Events&, const Events&) noexcept = default;
 
     private:
+        static constexpr std::initializer_list<Event> terminal_events{
+            Event::Reset, Event::TimedOut, Event::Unresolved, Event::Unreachable, Event::Closed};
+
         std::uint16_t raw_ = 0;
     };
 

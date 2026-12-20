@@ -21,7 +21,7 @@ link `Aloe::Common::Stream`. It depends on [`core`](core.md) only: no [`executio
 - **`aloe::stream::Event`** -- `Connected`, `Accepted`, `Readable`, `Writable`, `Acked`, `PeerClosed`,
   `Closed`, `Reset`, `TimedOut`, `Unresolved`, `Unreachable`; each an edge, raised when its condition becomes true.
 - **`aloe::stream::Events`** -- a set of `Event` with one query per member (`connected()`, `readable()`,
-  ...), `has`, `any`, `raw`, `from_raw`, `operator|=` and `==`.
+  ...), `terminal()`, `terminal_event()`, `has`, `any`, `raw`, `from_raw`, `operator|=` and `==`.
 - **`aloe::stream::Error`** -- why an operation did not succeed: `Reset`, `TimedOut`, `Unresolved`, `Unreachable`, `PeerClosed`,
   `Refused`, `Unplaceable`, `TableFull`, `NoPort`, `NoRoute`, `Closed`.
 - **`aloe::stream::send(stream, bytes)`** -- prepare, copy, commit, per segment; returns the accepted prefix.
@@ -32,6 +32,16 @@ copy `connection.icmp_error()` before release. A runtime connect that fails befo
 returns only the error. See [TCP error handling](tcp.md#icmp-errors).
 
 ## Usage
+
+In a [TCP loop](tcp.md#usage), use `events.terminal()` to decide when to release a connection.
+Use `events.terminal_event()` when the application also needs the reason. It returns
+`std::optional<Event>`, empty when the snapshot contains no terminal flag.
+`PeerClosed` alone leaves the local send direction open. A terminal event can arrive alongside
+`Readable`, so consume any data the application needs before release.
+
+The stack raises one terminal event per owned connection. If an application combines snapshots
+with multiple terminal flags, `terminal_event()` checks for `Reset`, `TimedOut`, `Unresolved`,
+`Unreachable` and `Closed` in that order and returns the first match. Both queries leave every flag intact.
 
 A decoder reads the view and consumes what it used:
 
