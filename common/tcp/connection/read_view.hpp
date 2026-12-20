@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
-#include <ranges>
 #include <span>
 
 #include <detail/held_segment_pool.hpp>
@@ -15,7 +14,7 @@ namespace aloe::tcp {
     /**
      * @brief The unread bytes of a connection: one span per held packet, over the pool's storage.
      *
-     * A forward range whose value type is `std::span<const std::byte>`; `size()` counts bytes. The
+     * A forward range whose value type is `std::span<const std::byte>`. The
      * view is a pair of indices and a count, copied freely, and is invalidated by `consume` and by
      * the next `process`. The pool pointer is mutable because the packet concept offers `data()`
      * only on a non-const packet; the bytes handed out are const.
@@ -23,8 +22,7 @@ namespace aloe::tcp {
      * Invariant, kept by whoever builds the view: `bytes` equals the sum of the lengths of the
      * chain that starts at `head`, and `head` is `no_node` only when `bytes` is zero. Iteration
      * follows the chain to its end and ignores `bytes` except to treat zero as empty. The
-     * constructor asserts the invariant in debug builds. The view is deliberately not a
-     * `std::ranges::sized_range`: `size()` counts bytes, not chunks.
+     * constructor asserts the invariant in debug builds.
      */
     template <device::IsPacket Packet>
     class ReadView {
@@ -85,7 +83,8 @@ namespace aloe::tcp {
 #endif
         }
 
-        [[nodiscard]] std::size_t size() const noexcept {
+        /// Total unread payload in bytes. Iteration visits one chunk per held packet.
+        [[nodiscard]] std::size_t size_bytes() const noexcept {
             return bytes_;
         }
 
@@ -113,7 +112,3 @@ namespace aloe::tcp {
     };
 
 }  // namespace aloe::tcp
-
-/// `size()` counts bytes, so the range library must not take it for the chunk count.
-template <aloe::device::IsPacket Packet>
-inline constexpr bool std::ranges::disable_sized_range<aloe::tcp::ReadView<Packet>> = true;

@@ -508,7 +508,7 @@ TEST_P(TcpChallenge, TheNextConnectionOnTheSlotStartsClean) {
     advance(500ms);
     receive(data_at(second, second.snd_nxt(), back(d->acknowledged(), 1)));
     EXPECT_EQ(tcp_->counters().dropped_old_ack, 1U) << "too old: the slot's sum of acknowledged bytes went with it";
-    EXPECT_EQ(d->unread().size(), 0U);
+    EXPECT_EQ(d->unread().size_bytes(), 0U);
     EXPECT_EQ(collect().size(), 1U) << "challenged";
 }
 
@@ -592,7 +592,7 @@ TEST_P(TcpChallenge, APawsAnswerGoesThroughTheLimitUnlessTheSegmentCarriesData) 
     }
     EXPECT_EQ(tcp_->counters().dropped_paws, 4U);
     EXPECT_EQ(tcp_->counters().acks_rate_limited, 1U);
-    EXPECT_EQ(c->unread().size(), 0U);
+    EXPECT_EQ(c->unread().size_bytes(), 0U);
 }
 
 TEST_P(TcpChallenge, ASynInsideTheWindowIsChallenged) {
@@ -697,7 +697,7 @@ TEST_P(TcpChallenge, ASynThatOverlapsRcvNxtIsChallengedAndNothingIsTaken) {
     // reads the flag as the segment arrived.
     receive(peer_.segment(TcpFlags{TcpFlag::Syn, TcpFlag::Ack}, payload(10), back(next, 5), c->committed()));
     EXPECT_EQ(c->state(), State::Established);
-    EXPECT_EQ(c->unread().size(), 0U) << "a SYN's payload is never taken";
+    EXPECT_EQ(c->unread().size_bytes(), 0U) << "a SYN's payload is never taken";
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "challenged";
     expect_pure_ack(frames[0], c->committed(), next);
@@ -715,7 +715,7 @@ TEST_P(TcpChallenge, AnAckOfUnsentDataIsChallengedAndItsPayloadNotTaken) {
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "one challenge";
     expect_pure_ack(frames[0], c->committed(), next);
-    EXPECT_EQ(c->unread().size(), 0U) << "dropped whole";
+    EXPECT_EQ(c->unread().size_bytes(), 0U) << "dropped whole";
     expected.segments_received   += 1;
     expected.dropped_unexpected  += 1;
     expected.challenge_acks_sent += 1;
@@ -733,7 +733,7 @@ TEST_P(TcpChallenge, AnAckBelowSndUnaBeforeAnythingWasAcknowledgedIsTooOldOnAPas
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "one challenge";
     expect_pure_ack(frames[0], c->committed(), next);
-    EXPECT_EQ(c->unread().size(), 0U) << "dropped whole";
+    EXPECT_EQ(c->unread().size_bytes(), 0U) << "dropped whole";
     expected.segments_received   += 1;
     expected.dropped_old_ack     += 1;
     expected.challenge_acks_sent += 1;
@@ -749,13 +749,13 @@ TEST_P(TcpChallenge, AnActiveOpenTakesDataThatAcknowledgesOnlyTheIss) {
     ASSERT_NE(c, nullptr);
     const TcpSequence next = peer.snd_nxt();
     receive(data_at(peer, next, back(c->acknowledged(), 1)));
-    EXPECT_EQ(c->unread().size(), 10U) << "taken";
+    EXPECT_EQ(c->unread().size_bytes(), 10U) << "taken";
     EXPECT_EQ(tcp_->counters().dropped_old_ack, 0U);
     EXPECT_EQ(tcp_->counters().challenge_acks_sent, 0U);
     std::ignore = collect();
     receive(data_at(peer, next + 10U, back(c->acknowledged(), 2)));
     EXPECT_EQ(tcp_->counters().dropped_old_ack, 1U) << "one below the ISS is too old";
-    EXPECT_EQ(c->unread().size(), 10U) << "and dropped whole";
+    EXPECT_EQ(c->unread().size_bytes(), 10U) << "and dropped whole";
 }
 
 TEST_P(TcpChallenge, AnAckJustInsideTheBoundIsOldAndItsPayloadIsTaken) {
@@ -767,7 +767,7 @@ TEST_P(TcpChallenge, AnAckJustInsideTheBoundIsOldAndItsPayloadIsTaken) {
     const TcpSequence acknowledged = c->acknowledged();
     peer_.set_timestamps(200);  // newer, at RCV.NXT: an old ACK inside the bound passed every check, and takes it
     receive(data_at(peer_, next, back(acknowledged, 3000)));
-    EXPECT_EQ(c->unread().size(), 10U) << "taken";
+    EXPECT_EQ(c->unread().size_bytes(), 10U) << "taken";
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "the ACK of the data, and no challenge";
     expect_pure_ack(frames[0], c->committed(), next + 10U);
@@ -790,7 +790,7 @@ TEST_P(TcpChallenge, AnAckOneBelowTheBoundIsChallengedWithItsFin) {
     expect_pure_ack(frames[0], c->committed(), next);
     EXPECT_FALSE(c->peer_closed()) << "the FIN is dropped with the payload";
     EXPECT_EQ(c->state(), State::Established);
-    EXPECT_EQ(c->unread().size(), 0U);
+    EXPECT_EQ(c->unread().size_bytes(), 0U);
     expected.segments_received   += 1;
     expected.dropped_old_ack     += 1;
     expected.challenge_acks_sent += 1;
@@ -805,14 +805,14 @@ TEST_P(TcpChallenge, TheBoundIsTheLargestWindowOnceMoreWasAcknowledged) {
     ASSERT_NO_FATAL_FAILURE(send_acknowledged(*c, peer_, 3000));
     const TcpSequence next = peer_.snd_nxt();
     receive(data_at(peer_, next, back(c->acknowledged(), 1000)));
-    EXPECT_EQ(c->unread().size(), 10U) << "at the bound: taken";
+    EXPECT_EQ(c->unread().size_bytes(), 10U) << "at the bound: taken";
     EXPECT_EQ(tcp_->counters().dropped_old_ack, 0U);
     std::ignore = collect();
     receive(data_at(peer_, next + 10U, back(c->acknowledged(), 1001)));
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "one challenge";
     expect_pure_ack(frames[0], c->committed(), next + 10U);
-    EXPECT_EQ(c->unread().size(), 10U) << "one below it: dropped whole";
+    EXPECT_EQ(c->unread().size_bytes(), 10U) << "one below it: dropped whole";
     EXPECT_EQ(tcp_->counters().dropped_old_ack, 1U);
     EXPECT_EQ(tcp_->counters().challenge_acks_sent, 1U);
 }
@@ -827,14 +827,14 @@ TEST_P(TcpChallenge, TheAckBoundHoldsAcrossTheTopOfTheSequenceSpace) {
     ASSERT_EQ(bound.value, 0xfffffff1U);
     const TcpSequence next = peer_.snd_nxt();
     receive(data_at(peer_, next, bound));
-    EXPECT_EQ(c->unread().size(), 10U) << "at the bound, across zero: taken";
+    EXPECT_EQ(c->unread().size_bytes(), 10U) << "at the bound, across zero: taken";
     EXPECT_EQ(tcp_->counters().dropped_old_ack, 0U);
     std::ignore = collect();
     receive(data_at(peer_, next + 10U, back(bound, 1)));
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "one challenge";
     expect_pure_ack(frames[0], c->committed(), next + 10U);
-    EXPECT_EQ(c->unread().size(), 10U) << "one below it: dropped whole";
+    EXPECT_EQ(c->unread().size_bytes(), 10U) << "one below it: dropped whole";
     EXPECT_EQ(tcp_->counters().dropped_old_ack, 1U);
     EXPECT_EQ(tcp_->counters().challenge_acks_sent, 1U);
 }
@@ -936,7 +936,7 @@ TEST_P(TcpChallenge, ABareFinAboveAGapWithAnAckBelowTheBoundIsNotRememberedAndAR
     EXPECT_EQ(tcp_->counters().challenge_acks_sent, 2U);
     EXPECT_EQ(tcp_->counters().connections_reset, 0U);
     receive(peer_.segment(TcpFlags{TcpFlag::Psh, TcpFlag::Ack}, payload(1000), next, peer_.rcv_nxt()));
-    EXPECT_EQ(c->unread().size(), 1000U) << "the gap filled";
+    EXPECT_EQ(c->unread().size_bytes(), 1000U) << "the gap filled";
     EXPECT_FALSE(c->peer_closed()) << "and no FIN was remembered behind it";
 }
 

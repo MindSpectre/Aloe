@@ -121,7 +121,7 @@ TEST_P(TcpAcks, ThreeGapSegmentsInOneBurstAttemptThreeDuplicateAcks) {
     ASSERT_EQ(pure_acks(frames), 1U);
     EXPECT_EQ(frames[0].tcp->acknowledgement, expected + 40U);
     EXPECT_TRUE(collect().empty()) << "and nothing more at the flush";
-    EXPECT_EQ(c->unread().size(), 43U);
+    EXPECT_EQ(c->unread().size_bytes(), 43U);
     EXPECT_EQ(c->out_of_order_segments(), 0U);
     // Nothing held above: ordinary again.
     receive(peer_.segment({TcpFlag::Psh, TcpFlag::Ack}, aloe::frames::pattern(5), expected + 40U, peer_.rcv_nxt()));

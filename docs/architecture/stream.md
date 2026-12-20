@@ -9,12 +9,11 @@ link `Aloe::Common::Stream`. It depends on [`core`](core.md) only: no [`executio
 
 ## Key types
 
-- **`aloe::stream::IsReadView<V>`** -- a forward range of `std::span<const std::byte>` chunks, each a span
-  into the layer's own storage, with `size()` counting bytes (not chunks), `empty()` and `front()`. A read view is never a
-  `std::ranges::sized_range`, whose `size()` is the chunk count: a view with a member `size()` opts out
-  through `std::ranges::disable_sized_range`, and the concept rejects one that does not. A view whose
-  iterators can be subtracted, as random-access ones can, is sized whatever it declares, so a read view's
-  iterators are forward ones.
+- **`aloe::stream::IsReadView<V>`** is a forward range of `std::span<const std::byte>` chunks
+  borrowed from the layer. `size_bytes()` returns the total unread payload, `empty()` tests for
+  zero bytes and `front()` returns the first chunk of a nonempty view. The range is unsized.
+  For two chunks of three and five bytes, `view.size_bytes()` returns eight and
+  `std::ranges::distance(view)` returns two.
 - **`aloe::stream::IsStream<S>`** -- the zero-copy stream: `index()`, `events()`, `unread()` (an
   `IsReadView`), `consume(n)`, `peer_closed()`, `writable()`, `prepare(n)`, `commit(n)`, `close()`,
   `abort()` and `release()`.

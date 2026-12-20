@@ -301,7 +301,7 @@ namespace {
                             std::fwrite(chunk.data(), 1, chunk.size(), stdout);
                             echoed += chunk.size();
                         }
-                        c.consume(c.unread().size());
+                        c.consume(c.unread().size_bytes());
                     }
                 }
                 if (arguments.connect && (echoed >= greeting.size() || c.peer_closed())) {

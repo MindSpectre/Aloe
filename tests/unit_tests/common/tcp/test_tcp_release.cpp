@@ -103,7 +103,7 @@ namespace {
             for (auto event = poll(); event.has_value(); event = poll()) {
                 std::ignore = event;  // drained: the test starts with no event pending
             }
-            if (c->state() != state || c->unread().size() != unread) {
+            if (c->state() != state || c->unread().size_bytes() != unread) {
                 ADD_FAILURE() << "the close did not reach the state asked for, with " << unread << " bytes unread";
                 return nullptr;
             }
@@ -979,7 +979,7 @@ TEST_P(TcpRelease, TheNextConnectionOnAFreedSlotStartsClean) {
     ASSERT_TRUE(readable.has_value());
     EXPECT_EQ(readable->connection, fresh);
     EXPECT_TRUE(readable->events.readable());
-    EXPECT_EQ(fresh->unread().size(), 3U);
+    EXPECT_EQ(fresh->unread().size_bytes(), 3U);
 }
 
 TEST_P(TcpReleaseRefusing, DataAfterThePeersFinWhileItsAckWaitsIsNotAReset) {

@@ -105,7 +105,7 @@ namespace aloe::tcp {
         [[nodiscard]] View unread() const noexcept {
             return block_.stack.unread(block_);
         }
-        /// `count` at most `unread().size()`, asserted. Frees packets as they empty; may reopen the window.
+        /// `count` at most `unread().size_bytes()`, asserted. Frees packets as they empty; may reopen the window.
         void consume(const std::size_t count) noexcept {
             block_.stack.consume(block_, count);
         }

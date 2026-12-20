@@ -229,7 +229,7 @@ namespace {
                     std::fwrite(chunk.data(), 1, chunk.size(), stdout);
                     got += chunk.size();
                 }
-                stream->consume(stream->unread().size());
+                stream->consume(stream->unread().size_bytes());
             }
             std::ignore = co_await stream->close();
         }

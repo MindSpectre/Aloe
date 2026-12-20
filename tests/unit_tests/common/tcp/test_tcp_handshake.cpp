@@ -385,7 +385,7 @@ TEST_P(TcpHandshake, ASynWithAnAcceptableAckAtItsFirstNumberCompletesTheOpen) {
     EXPECT_TRUE(event->events.accepted());
     const auto& c = *event->connection;
     EXPECT_EQ(c.state(), aloe::tcp::State::Established);
-    EXPECT_EQ(c.unread().size(), 10U) << "the payload is taken";
+    EXPECT_EQ(c.unread().size_bytes(), 10U) << "the payload is taken";
     const auto frames = collect();
     EXPECT_TRUE(std::ranges::none_of(frames, [](const aloe::frames::ParsedFrame& frame) {
         return frame.tcp && frame.tcp->flags.has(TcpFlag::Rst);
@@ -687,7 +687,7 @@ TEST_P(TcpHandshake, ASynWithPayloadIsCountedAndItsPayloadNotAcknowledged) {
     receive(peer_.segment(TcpFlags{TcpFlag::Ack}, {}, irs + 1U, peer_.rcv_nxt()));
     const auto event = poll();
     ASSERT_TRUE(event.has_value() && event->events.accepted());
-    EXPECT_EQ(event->connection->unread().size(), 0U) << "nothing of the SYN's payload was held";
+    EXPECT_EQ(event->connection->unread().size_bytes(), 0U) << "nothing of the SYN's payload was held";
 
     aloe::frames::TcpPeer plain{aloe::testing::peer_spec(41000), TcpSequence{aloe::testing::tcp_peer_isn}};
     receive(plain.syn());
@@ -1487,7 +1487,7 @@ TEST_P(TcpHandshake, ASynAckWithDataKeepsItsWindowUnscaled) {
     receive(peer_.segment(
         TcpFlags{TcpFlag::Syn, TcpFlag::Ack}, aloe::frames::pattern(1), peer_.snd_nxt(), peer_.rcv_nxt(), true));
     ASSERT_EQ(c.state(), aloe::tcp::State::Established);
-    EXPECT_EQ(c.unread().size(), 1U) << "the SYN-ACK's byte, through the synchronized path";
+    EXPECT_EQ(c.unread().size_bytes(), 1U) << "the SYN-ACK's byte, through the synchronized path";
     EXPECT_EQ(c.peer_window_shift(), 7U);
     EXPECT_EQ(c.writable(), 1000U) << "the SYN-ACK's field is bytes, its payload notwithstanding";
     std::ignore = collect();

@@ -33,7 +33,7 @@ bounded forwarding to siblings on a miss. The runtime handles this on a best-eff
 - Setup can throw. Nonblocking `listen` and `connect` report immediate failures through `std::expected`.
   A successful `connect` gives ownership immediately. Wait for `Connected` before writing. Passive ownership
   starts at `Accepted`. Event flags can accumulate. Recheck the current levels after polling.
-- `unread()` borrows chunks and counts bytes. Discard the view on `consume`, the next TCP `process` or
+- `unread().size_bytes()` counts unread bytes. Discard the borrowed view on `consume`, the next TCP `process` or
   release. Keep one `prepare` outstanding at most. Its span expires at `commit` or release. A zero commit
   discards it. A refused commit accepts no bytes. Synchronous `try_send` copies and returns the accepted byte count.
   Use `acknowledged()` to track peer acknowledgement separately.

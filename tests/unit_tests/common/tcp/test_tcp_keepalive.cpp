@@ -368,7 +368,7 @@ TEST_P(TcpKeepaliveBrick, InOrderDataWithAnOldAckPutsTheProbeOff) {
     ASSERT_NO_FATAL_FAILURE(acknowledge_data(*c, 100));
     ASSERT_TRUE(run_until(1500ms).empty());
     receive(with_old_ack(*c, peer_.snd_nxt(), aloe::frames::pattern(10)));  // at 1.5 s
-    ASSERT_EQ(c->unread().size(), 10U) << "taken";
+    ASSERT_EQ(c->unread().size_bytes(), 10U) << "taken";
     ASSERT_EQ(collect().size(), 1U) << "the data's ACK";
     const auto sent = run_until(3600ms);
     ASSERT_EQ(stamps(sent), (std::vector<std::int64_t>{3500})) << "2 s after the data, none at the idle time";
@@ -390,7 +390,7 @@ TEST_P(TcpKeepaliveBrick, DataAboveAGapDoesNotPutTheProbeOffAndTheDataThatFillsI
     expect_probe(first[0].frame, c->acknowledged(), next);
     ASSERT_TRUE(run_until(2500ms).empty());
     receive(with_old_ack(*c, next, aloe::frames::pattern(10)));  // the gap filled, at 2.5 s
-    ASSERT_EQ(c->unread().size(), 20U) << "joined";
+    ASSERT_EQ(c->unread().size_bytes(), 20U) << "joined";
     ASSERT_EQ(collect().size(), 1U) << "the ACK of the run";
     // The expiry at 3 s finds 500 ms of silence and waits the rest: the next probe 2 s after the data that filled it.
     const auto second = run_until(4600ms);

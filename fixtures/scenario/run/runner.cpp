@@ -723,7 +723,7 @@ namespace aloe::scenario {
         if (call.result == 0) {
             return connection.peer_closed() && connection.unread().empty();
         }
-        const std::size_t available = std::min(connection.unread().size(), *count);
+        const std::size_t available = std::min(connection.unread().size_bytes(), *count);
         if (available == 0) {
             return false;
         }
@@ -783,7 +783,7 @@ namespace aloe::scenario {
         }
         const typename HarnessT::Connection& connection = *binding.connection;
         return std::format("{} unread, the peer {}, state {}",
-                           connection.unread().size(),
+                           connection.unread().size_bytes(),
                            connection.peer_closed() ? "closed" : "open",
                            state_name(connection.state()));
     }

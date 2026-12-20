@@ -21,7 +21,7 @@ namespace {
     using View   = aloe::tcp::ReadView<Packet>;
 
     static_assert(std::ranges::forward_range<View>);
-    static_assert(!std::ranges::sized_range<View>, "size() counts bytes, not chunks");
+    static_assert(!std::ranges::sized_range<View>);
 
     class TcpBuffers : public ::testing::Test {
     protected:
@@ -72,7 +72,8 @@ TEST_F(TcpBuffers, RetainsPacketsAndIteratesSpans) {
     EXPECT_EQ(chain.tail, c);
     EXPECT_EQ(chain.count, 3U);
     const View view{pool, chain.head, 10};
-    EXPECT_EQ(view.size(), 10U);
+    EXPECT_EQ(view.size_bytes(), 10U);
+    EXPECT_EQ(std::ranges::distance(view), 3) << "each held packet contributes one chunk";
     EXPECT_FALSE(view.empty());
     EXPECT_EQ(view.front().size(), 3U);
     std::vector<std::size_t> sizes;
@@ -87,7 +88,6 @@ TEST_F(TcpBuffers, RetainsPacketsAndIteratesSpans) {
     EXPECT_EQ(starts[2], pool.node(c).packet.data().data() + 60);
     // The pattern helper seeds byte i with offset + i, so the byte at index 54 of a seed-54 packet is 108.
     EXPECT_EQ(std::to_integer<int>(view.front()[0]), 108) << "the first payload byte, not the first packet byte";
-    EXPECT_EQ(std::ranges::distance(view), 3) << "iteration counts chunks; size() counts bytes";
     auto it = view.begin();
     ++it;
     EXPECT_EQ((*it).size(), 5U);
@@ -104,16 +104,17 @@ TEST_F(TcpBuffers, PartialFrontOffsetAndEmptyView) {
     pool.node(a).offset   += 4;  // four bytes consumed
     pool.node(a).length   -= 4;
     const View view{pool, a, 2};
-    EXPECT_EQ(view.size(), 2U);
+    EXPECT_EQ(view.size_bytes(), 2U);
     EXPECT_EQ(view.front().size(), 2U);
     // Index 58 of a seed-54 packet holds 54 + 58 = 112.
     EXPECT_EQ(std::to_integer<int>(view.front()[0]), 112);
     const View empty;
     EXPECT_TRUE(empty.empty());
-    EXPECT_EQ(empty.size(), 0U);
+    EXPECT_EQ(empty.size_bytes(), 0U);
     EXPECT_EQ(empty.begin(), empty.end());
     const View none{pool, aloe::tcp::detail::no_node, 0};
     EXPECT_TRUE(none.empty());
+    EXPECT_EQ(none.size_bytes(), 0U);
 }
 
 TEST_F(TcpBuffers, ExhaustionRefusesAndReleaseReturnsThePacket) {

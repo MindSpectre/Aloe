@@ -173,7 +173,7 @@ Aloe.trace({
       "lane": "app",
       "call": "Connection::unread",
       "at": "common/tcp/connection/tcp_connection.hpp",
-      "text": "The program reads. unread() is a ReadView: a forward range of spans, one per held packet's unconsumed payload, pointing into the packets themselves. The script's read copies 1000 bytes out of it; a decoder would parse them in place.",
+      "text": "The program calls unread() to borrow a ReadView. Each chunk points into one held packet. Here size_bytes() reports 1000 bytes, which the script reads. A decoder could parse them in place.",
       "set": {
         "packets": {
           "P1": "1000 bytes · receive queue · read through the view"

@@ -553,7 +553,7 @@ namespace {
                             for (const std::span<const std::byte> chunk : c.unread()) {
                                 received_.insert(received_.end(), chunk.begin(), chunk.end());
                             }
-                            c.consume(c.unread().size());
+                            c.consume(c.unread().size_bytes());
                             if (received_.size() == to_send.size()) {
                                 c.close();
                             }
@@ -671,7 +671,7 @@ namespace {
             for (const std::span<const std::byte> chunk : stream->unread()) {
                 received->insert(received->end(), chunk.begin(), chunk.end());
             }
-            stream->consume(stream->unread().size());
+            stream->consume(stream->unread().size_bytes());
         }
         const auto closed = co_await stream->close();
         outcome->store(closed ? 1 : -4);
@@ -1179,12 +1179,12 @@ namespace {
             }
             if (connection_ != nullptr) {
                 Connection& c = *connection_;
-                peak_unread_  = std::max(peak_unread_, c.unread().size());
+                peak_unread_  = std::max(peak_unread_, c.unread().size_bytes());
                 if (reading_) {
                     for (const std::span<const std::byte> chunk : c.unread()) {
                         received_.insert(received_.end(), chunk.begin(), chunk.end());
                     }
-                    c.consume(c.unread().size());
+                    c.consume(c.unread().size_bytes());
                     if (c.peer_closed() && c.state() == aloe::tcp::State::CloseWait) {
                         c.close();
                     }
@@ -1205,7 +1205,7 @@ namespace {
             return connection_;
         }
         [[nodiscard]] std::size_t unread() const noexcept {
-            return connection_ == nullptr ? 0 : connection_->unread().size();
+            return connection_ == nullptr ? 0 : connection_->unread().size_bytes();
         }
         /// The most the connection held unread at the end of a turn.
         [[nodiscard]] std::size_t peak_unread() const noexcept {
@@ -1690,7 +1690,7 @@ namespace {
                 for (const std::span<const std::byte> chunk : c.unread()) {
                     received_.insert(received_.end(), chunk.begin(), chunk.end());
                 }
-                c.consume(c.unread().size());
+                c.consume(c.unread().size_bytes());
                 while (committed_ < offered_.size()) {
                     const std::size_t accepted = c.try_send(std::span<const std::byte>{offered_}.subspan(committed_));
                     if (accepted == 0) {

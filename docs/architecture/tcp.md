@@ -77,8 +77,8 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `stream::Events` taken from it. The flags are edges; `poll_event` and `release` are the only things that
   clear them.
 - **`aloe::tcp::ReadView<Packet>`** -- `unread()`: a forward range of `std::span<const std::byte>`, one span
-  per held packet's unconsumed payload, over the packets themselves. `size()` counts bytes. Invalidated by
-  `consume` and by the next `process`.
+  per held packet's unconsumed payload, over the packets themselves. `size_bytes()` returns the total
+  unread byte count in constant time. `consume` and the next `process` invalidate the view.
 - **`aloe::tcp::TcpConfig`** -- slots per shard (`connections`), `listeners`, the per-connection packet cap
   `receive_segments`, in order and above a gap together, which also sizes the default byte window, the byte
   window `receive_window` when one is set, the in-order allowance `receive_reserved` per slot and the shard's

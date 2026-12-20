@@ -84,7 +84,7 @@ namespace {
                 return nullptr;
             }
             peer.see(ack[0]);
-            if (c->state() != State::TimeWait || c->unread().size() != unread) {
+            if (c->state() != State::TimeWait || c->unread().size_bytes() != unread) {
                 ADD_FAILURE() << "the close did not reach TimeWait with " << unread << " bytes unread";
                 return nullptr;
             }
@@ -222,7 +222,7 @@ TEST_P(TcpTimeWait, TheSecondCloserDoesNot) {
 TEST_P(TcpTimeWait, UnreadBytesStayReadableInTheWait) {
     auto* c = wait(peer_, 4);
     ASSERT_NE(c, nullptr);
-    EXPECT_EQ(c->unread().size(), 4U);
+    EXPECT_EQ(c->unread().size_bytes(), 4U);
     c->consume(4);
     EXPECT_TRUE(c->unread().empty());
     EXPECT_TRUE(collect().empty()) << "no window update in the wait";
@@ -296,7 +296,7 @@ TEST_P(TcpTimeWait, DataDrawsTheAckAndIsNotTaken) {
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U) << "one ACK";
     expect_wait_ack(frames[0], c->committed(), peer_.snd_nxt());
-    EXPECT_EQ(c->unread().size(), 4U) << "unchanged";
+    EXPECT_EQ(c->unread().size_bytes(), 4U) << "unchanged";
     EXPECT_EQ(counters().resets_sent, 0U);
     EXPECT_EQ(c->state(), State::TimeWait);
 }
@@ -671,7 +671,7 @@ TEST_P(TcpTimeWait, AnOwnedWaitBecomesClosedAndKeepsItsBytes) {
     expect_reopening_syn_ack(frames[0], snd_nxt, fresh.snd_nxt());
     EXPECT_EQ(c->state(), State::Closed) << "the wait ended";
     EXPECT_TRUE(c->owned());
-    EXPECT_EQ(c->unread().size(), 4U) << "the owner's until release";
+    EXPECT_EQ(c->unread().size_bytes(), 4U) << "the owner's until release";
     EXPECT_FALSE(poll().has_value()) << "no second event, and none for a connection not yet accepted";
     EXPECT_EQ(counters().time_wait_reopened, 1U);
     EXPECT_EQ(tcp_->slots_in_use(), 2U) << "the owner's slot and the new connection's";
@@ -689,7 +689,7 @@ TEST_P(TcpTimeWait, AnOwnedWaitBecomesClosedAndKeepsItsBytes) {
     EXPECT_EQ(tcp_->table_size(), 1U) << "and its flow in the table";
     EXPECT_EQ(tcp_->slots_in_use(), 1U);
     receive(fresh.data(aloe::frames::pattern(3)));
-    EXPECT_EQ(opened->unread().size(), 3U) << "the new connection takes its peer's data";
+    EXPECT_EQ(opened->unread().size_bytes(), 3U) << "the new connection takes its peer's data";
 }
 
 TEST_P(TcpTimeWait, AFullTableLeavesTheOwnedWaitInPlace) {
