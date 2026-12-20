@@ -62,7 +62,9 @@ With `tcp::IgnoreIcmpErrors`, ICMP errors raise no stream event and leave retran
 ICMP echo continues to work. See [policy selection](tcp.md#icmp-errors).
 
 An owned connection ends with one terminal event, `Closed`, `Reset`, `TimedOut`, `Unresolved` (ARP) or
-`Unreachable` (ICMP). With `tcp::FailFastIcmpErrors` a matching ICMP report ends the connection.
+`Unreachable` (ICMP). Use `events.terminal()` to detect any of these and `events.terminal_event()`
+to get the reason. `PeerClosed` alone leaves the local send direction open.
+With `tcp::FailFastIcmpErrors` a matching ICMP report ends the connection.
 The fourth argument of `tcp::Stack` and fifth of `runtime::TcpStack` default to `tcp::FixedMtu`, the
 only MTU policy in v1. A fragmentation-needed report follows the selected ICMP policy. Its MTU
 is diagnostic only. TCP keeps the negotiated MSS and does not split the segment for retransmission.

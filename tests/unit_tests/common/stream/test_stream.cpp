@@ -167,6 +167,32 @@ TEST(StreamEvents, DefaultEmptyNamedQueriesAndRaw) {
     EXPECT_TRUE(Events{Event::Accepted}.accepted());
 }
 
+TEST(StreamEvents, ProgressAndPeerHalfCloseAreNotTerminal) {
+    constexpr Events progress{
+        Event::Connected, Event::Accepted, Event::Readable, Event::Writable, Event::Acked, Event::PeerClosed};
+    static_assert(!Events{}.terminal() && !Events{}.terminal_event());
+    static_assert(!progress.terminal() && !progress.terminal_event());
+    const auto unknown = Events::from_raw(0xf800U);
+    EXPECT_FALSE(unknown.terminal());
+    EXPECT_FALSE(unknown.terminal_event());
+}
+
+TEST(StreamEvents, EachTerminalReasonSurvivesOtherFlags) {
+    for (const Event reason : {Event::Closed, Event::Reset, Event::TimedOut, Event::Unresolved, Event::Unreachable}) {
+        const Events events{Event::Readable, Event::PeerClosed, reason};
+        EXPECT_TRUE(events.terminal());
+        EXPECT_EQ(events.terminal_event(), reason);
+        EXPECT_TRUE(events.readable());
+        EXPECT_TRUE(events.peer_closed());
+    }
+}
+
+TEST(StreamEvents, ACombinedSnapshotPrefersFailureToClosed) {
+    constexpr Events events{Event::Closed, Event::Reset};
+    static_assert(events.terminal());
+    EXPECT_EQ(events.terminal_event(), Event::Reset);
+}
+
 TEST(StreamSend, SplitsAtWritable) {
     StubStream stub;
     const auto bytes = five();

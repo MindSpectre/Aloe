@@ -9,6 +9,7 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <utility>
 
 #include <stream_wait.hpp>
 
@@ -25,6 +26,28 @@ namespace aloe::runtime::detail {
 
     template <typename Op>
     using Stack_of = Op::StackType;
+
+    /// Both the wake pass and a wait started before that pass see the same terminal result.
+    [[nodiscard]] constexpr std::optional<stream::Error> terminal_error(const stream::Events events) noexcept {
+        const auto event = events.terminal_event();
+        if (!event) {
+            return std::nullopt;
+        }
+        switch (*event) {
+            case stream::Event::Closed:
+                return stream::Error::Closed;
+            case stream::Event::Reset:
+                return stream::Error::Reset;
+            case stream::Event::TimedOut:
+                return stream::Error::TimedOut;
+            case stream::Event::Unresolved:
+                return stream::Error::Unresolved;
+            case stream::Event::Unreachable:
+                return stream::Error::Unreachable;
+            default:
+                std::unreachable();  // terminal_event() excludes all progress events
+        }
+    }
 
     /**
      * The policies: what a sender checks when it starts, what it does when woken, and how it turns the
@@ -139,36 +162,16 @@ namespace aloe::runtime::detail {
             if (close_first) {
                 c.close();
             }
-            if (const auto error = op.owner->terminal(op.index)) {
-                if (*error == stream::Error::Closed) {
-                    return WaitOutcome{};
-                }
-                return WaitOutcome{.error = *error};
+            // A timer can end the connection in run_once before the wake pass drains its flags.
+            const auto terminal =
+                op.owner->terminal(op.index).or_else([&c] noexcept { return terminal_error(c.events()); });
+            if (!terminal) {
+                return std::nullopt;
             }
-            if (c.state() == tcp::State::Closed || c.state() == tcp::State::TimeWait) {
-                // Closed, or TimeWait, which a close this side began enters with `Closed` raised, with no terminal
-                // recorded: the terminal event is raised and not yet drained, as when a retransmit timer times out
-                // inside run_once, or the peer's FIN completes the close, and the chain that runs next starts this
-                // sender. Read it from the undrained flags, mapped as the wake pass maps it for a Closed wait.
-                const stream::Events pending = c.events();
-                if (pending.timed_out()) {
-                    return WaitOutcome{.error = stream::Error::TimedOut};
-                }
-                if (pending.unresolved()) {
-                    return WaitOutcome{.error = stream::Error::Unresolved};
-                }
-                if (pending.unreachable()) {
-                    return WaitOutcome{.error = stream::Error::Unreachable};
-                }
-                if (pending.reset()) {
-                    return WaitOutcome{.error = stream::Error::Reset};  // a handed-over stream is past Connected
-                }
-                if (pending.closed()) {
-                    return WaitOutcome{};
-                }
-                // Nothing pending: every path to Closed raises a terminal event, so the next wake delivers it.
+            if (*terminal == stream::Error::Closed) {
+                return WaitOutcome{};
             }
-            return std::nullopt;
+            return WaitOutcome{.error = *terminal};
         }
 
         template <typename Op>

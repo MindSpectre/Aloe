@@ -83,8 +83,7 @@ namespace aloe::benchmarks {
                     if (events.readable() && state_.config.round == Round::Tick) {
                         stamped = answer_tick(c);
                     }
-                    if (events.closed() || events.reset() || events.timed_out() || events.unresolved() ||
-                        events.unreachable()) {
+                    if (events.terminal()) {
                         state_.fail(std::format("level 0: the connection ended, events {:#x}", events.raw()));
                         return;
                     }

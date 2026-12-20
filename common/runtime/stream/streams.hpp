@@ -401,19 +401,7 @@ namespace aloe::runtime {
                     }
                 }
             }
-            std::optional<stream::Error> terminal;
-            if (events.reset()) {
-                terminal = stream::Error::Reset;
-            } else if (events.timed_out()) {
-                terminal = stream::Error::TimedOut;
-            } else if (events.unresolved()) {
-                terminal = stream::Error::Unresolved;
-            } else if (events.unreachable()) {
-                terminal = stream::Error::Unreachable;
-            } else if (events.closed()) {
-                terminal = stream::Error::Closed;
-            }
-            if (terminal) {
+            if (const auto terminal = detail::terminal_error(events)) {
                 slot.terminal = terminal;
                 if (slot.waits[kind_index(detail::WaitKind::Connected)] != nullptr) {
                     context_.timers().cancel(slot.deadline);  // selecting a connect result ends its deadline

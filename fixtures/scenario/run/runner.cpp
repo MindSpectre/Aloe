@@ -99,13 +99,6 @@ namespace aloe::scenario {
             std::unreachable();
         }
 
-        /// The events that end a connection; the stack raises one of them, once.
-        constexpr std::array terminal_events{stream::Event::Closed,
-                                             stream::Event::Reset,
-                                             stream::Event::TimedOut,
-                                             stream::Event::Unresolved,
-                                             stream::Event::Unreachable};
-
         /// Linux's icmp_err_convert, in destination unreachable code order.
         constexpr std::array<std::string_view, 16> unreachable_words{"ENETUNREACH",
                                                                      "EHOSTUNREACH",
@@ -135,15 +128,6 @@ namespace aloe::scenario {
                 default:
                     std::unreachable();  // only the three error types reach TCP
             }
-        }
-
-        [[nodiscard]] std::optional<stream::Event> terminal_of(const stream::Events events) noexcept {
-            for (const stream::Event event : terminal_events) {
-                if (events.has(event)) {
-                    return event;
-                }
-            }
-            return std::nullopt;
         }
 
     }  // namespace
@@ -420,7 +404,7 @@ namespace aloe::scenario {
     void BasicRunner<HarnessT>::on_event(const typename HarnessT::Event& polled) {
         typename HarnessT::Connection* connection   = polled.connection;
         const stream::Events events                 = polled.events;
-        const std::optional<stream::Event> terminal = terminal_of(events);
+        const std::optional<stream::Event> terminal = events.terminal_event();
         forget_closed(connection);  // a connection the stack holds raises nothing: one that does is a new one
         const auto bound = std::ranges::find_if(
             descriptors_, [connection](const auto& entry) { return entry.second.connection == connection; });
@@ -428,7 +412,7 @@ namespace aloe::scenario {
             Binding& binding    = bound->second;
             binding.established = binding.established || events.connected() || events.accepted();
             if (terminal) {
-                if (events.unreachable()) {
+                if (*terminal == stream::Event::Unreachable) {
                     binding.icmp_error = connection->icmp_error();
                     if (observer_ && binding.icmp_error) {
                         unreachable_.push_back(Unreachable{.descriptor = bound->first, .error = *binding.icmp_error});
