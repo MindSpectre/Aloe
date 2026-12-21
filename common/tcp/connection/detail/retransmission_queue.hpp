@@ -137,6 +137,25 @@ namespace aloe::tcp::detail {
         template <std::invocable<const Entry&> Each>
         [[nodiscard]] Freed
         acknowledge(Pool& pool, const wire::TcpSequence ack, const wire::TcpSequence una, Each&& each) noexcept {
+            // A complete ACK of one original data segment has no marks to settle or copy to reconcile.
+            if (chain_.count == 1) {
+                const Entry& front = pool.node(chain_.head);
+                if (front.first == una && front.first + front.length == ack && front.length == front.payload &&
+                    front.payload > 0 && front.transmits == 1 && !front.reported && !front.lost && !front.waiting &&
+                    front.copy.empty()) {
+                    each(front);
+                    const Freed single{.length            = front.length,
+                                       .resent            = false,
+                                       .sent              = front.sent,
+                                       .newest_sent       = front.sent,
+                                       .delivered_at_send = front.delivered_at_send,
+                                       .app_limited       = front.app_limited};
+                    delivered_    += front.payload;
+                    acknowledged_  = ack;
+                    pool.release_front(chain_);
+                    return single;
+                }
+            }
             Freed freed{};
             std::uint32_t control  = 0;  // the SYN and FIN sequence space of the entries freed
             std::uint32_t reported = 0;  // the payload `ack` covers of entries a block reported: delivered already

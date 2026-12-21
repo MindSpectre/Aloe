@@ -127,7 +127,19 @@ namespace aloe::tcp::detail {
                                      const std::uint16_t payload_length,
                                      const std::optional<std::uint32_t> echo,
                                      const std::span<const std::byte> sack) noexcept {
-            const Sequence ack                = header.acknowledgement;
+            const Sequence ack = header.acknowledgement;
+            if (sack.empty() && ordinary_ack(block, header)) {
+                if (payload_length > 0 && ack == block.send.una && block.send.scaled(header.window) == block.send.wnd) {
+                    // No credit changed. Still record WL1/WL2 so older segments cannot change the window.
+                    block.rack.on_ack(ack, block.send.nxt, false);
+                    block.send.update_window(header);
+                    block.probe.answered();
+                    return {};
+                }
+                if (ack == block.send.nxt && ack.after(block.send.una)) {
+                    return acknowledge_flight(block, header, echo);
+                }
+            }
             const std::size_t writable_before = transmitter_.writable_bytes(block);
             const Found found{.state    = block.recovery.state(),
                               .reported = block.queue.reported_bytes(),
@@ -229,6 +241,39 @@ namespace aloe::tcp::detail {
         }
 
     private:
+        /// Keep recovery, probes, pending RACK work, zero windows and deferred sends on the general path.
+        /// A bare ACK of SND.UNA still goes through duplicate classification even when this holds.
+        [[nodiscard]] static bool ordinary_ack(const ControlBlock& block, const wire::TcpHeader& header) noexcept {
+            return block.state == State::Established && header.window != 0 && block.send.wnd != 0 &&
+                   block.recovery.state() == RecoveryState::Open && !block.recovery.undo_open() &&
+                   !block.probe_state.verdict_open() && !block.probe_state.pending() && !block.rack.advanced() &&
+                   block.queue.reported_segments() == 0 && block.queue.lost_bytes() == 0 && !block.send.fin_queued &&
+                   !block.awaiting_send() && !block.probing();
+        }
+
+        /// The ACK drains the send queue. acknowledge_data stops its timer, and nothing remains to mark,
+        /// resend or probe. Keep RTT sampling, the policy's delivery sample and partial-head reordering.
+        [[nodiscard]] Outcome acknowledge_flight(ControlBlock& block,
+                                                 const wire::TcpHeader& header,
+                                                 const std::optional<std::uint32_t> echo) noexcept {
+            const std::size_t before = transmitter_.writable_bytes(block);
+            const Sequence ack       = header.acknowledgement;
+            const Acknowledged done  = acknowledge_data(block, ack, echo, block.queue.highest_reported());
+            assert(block.queue.empty() && "everything sent was acknowledged and no FIN waits");
+            block.rack.on_ack(ack, block.send.nxt, false);
+            if (done.reordering) {
+                block.rack.see_reordering();
+                ++context_.counters.reordering_seen;
+            }
+            block.send.update_window(header);
+            if (block.sack.in_use() && block.rack.advanced()) {
+                std::ignore = transmitter_.detect(block);  // consume the advance even with an empty queue
+            }
+            block.recovery.on_ack(done.info, ack);
+            block.probe.answered();
+            return {.advanced = true, .writable = transmitter_.writable_bytes(block) > before};
+        }
+
         /// The connection as an ACK found it, before its blocks and its cumulative part.
         struct Found {
             RecoveryState state    = RecoveryState::Open;

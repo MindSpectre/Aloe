@@ -351,6 +351,96 @@ TEST_P(TcpRackBrick, ThreeReportedSegmentsMarkAtOnce) {
     EXPECT_EQ(counters().reorder_timeouts, 0U) << "nothing was left waiting: no reordering timer";
 }
 
+TEST_P(TcpRackRecorded, AFullBareAckReportsTheFlightOnceAndStopsItsTimer) {
+    auto* c = open_and_send();
+    ASSERT_NE(c, nullptr);
+    const auto calls = c->congestion_state().calls;
+    advance(5ms);
+    receive(ack_of(at(500)));
+    ASSERT_EQ(c->queued_segments(), 0U);
+    EXPECT_EQ(c->congestion_state().calls, calls + 1);
+    EXPECT_EQ(c->congestion_state().last_acked, 500U);
+    EXPECT_EQ(c->congestion_state().last_flight, 500U);
+    EXPECT_EQ(c->congestion_state().last_rtt, 5ms);
+    EXPECT_EQ(c->congestion_state().last_delivered, 500U);
+    EXPECT_EQ(c->reordering_window(), 1250us);
+    advance(300ms);
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(counters().tail_probes, 0U);
+    EXPECT_EQ(counters().retransmits, 0U);
+}
+
+TEST_P(TcpRackRecorded, ADataAckReleasesTheOnlySendAndReturnsCreditOnce) {
+    peer_.set_window(100);
+    auto* c = open_passive(peer_, 10ms);
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(send(*c, 1, sent));
+    EXPECT_EQ(c->writable_bytes(), 0U);
+    const auto calls = c->congestion_state().calls;
+    peer_.see(sent.front());
+    advance(4ms);
+    receive(peer_.data(aloe::frames::pattern(8)));
+    const auto event = poll();
+    ASSERT_TRUE(event);
+    EXPECT_TRUE(event->events.acked());
+    EXPECT_TRUE(event->events.writable());
+    EXPECT_TRUE(event->events.readable());
+    EXPECT_EQ(c->writable_bytes(), 100U);
+    EXPECT_EQ(c->delivered(), 100U);
+    EXPECT_EQ(c->queued_segments(), 0U);
+    EXPECT_EQ(c->congestion_state().calls, calls + 1);
+    EXPECT_EQ(c->congestion_state().last_acked, 100U);
+    EXPECT_EQ(c->congestion_state().last_flight, 100U);
+    EXPECT_EQ(c->congestion_state().last_rtt, 4ms);
+    EXPECT_EQ(c->congestion_state().last_delivered, 100U);
+    EXPECT_EQ(c->congestion_state().last_delivered_at_send, 0U);
+    EXPECT_EQ(c->reordering_window(), 1ms);
+    receive(peer_.data(aloe::frames::pattern(8)));
+    const auto next = poll();
+    ASSERT_TRUE(next);
+    EXPECT_TRUE(next->events.readable());
+    EXPECT_FALSE(next->events.acked());
+    EXPECT_FALSE(next->events.writable());
+    EXPECT_EQ(c->congestion_state().calls, calls + 1);
+}
+
+TEST_P(TcpRackRecorded, DataWithoutAckProgressStillTracksTheNewestWindow) {
+    peer_.set_window(100);
+    auto* c = open_passive(peer_, 10ms);
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(send(*c, 1, sent));
+    const auto calls = c->congestion_state().calls;
+    const auto old   = peer_.snd_nxt();
+    receive(peer_.segment({aloe::wire::TcpFlag::Ack}, aloe::frames::pattern(8), old + 8, at(0)));
+    EXPECT_EQ(c->duplicate_acks(), 0U);
+    EXPECT_EQ(c->delivered(), 0U);
+    EXPECT_EQ(c->queued_segments(), 1U);
+    EXPECT_EQ(c->writable_bytes(), 0U);
+    // An older window advertisement cannot supersede the last data segment's unchanged offer.
+    peer_.set_window(300);
+    receive(peer_.data(aloe::frames::pattern(8)));
+    EXPECT_EQ(c->writable_bytes(), 0U);
+    receive(peer_.segment({aloe::wire::TcpFlag::Ack}, {}, old + 16, at(0)));
+    EXPECT_EQ(c->writable_bytes(), 200U);
+    EXPECT_EQ(c->congestion_state().calls, calls);
+}
+
+TEST_P(TcpRackBrick, ADataAckOfAPartialHeadRecordsReorderingOnlyWhenFreed) {
+    auto* c = open_and_send();
+    ASSERT_NE(c, nullptr);
+    receive(ack_of(at(50)));
+    EXPECT_EQ(counters().reordering_seen, 0U);
+    receive(ack_of(at(250)));
+    EXPECT_EQ(counters().reordering_seen, 1U);
+    EXPECT_EQ(c->queued_segments(), 3U);
+    EXPECT_EQ(c->delivered(), 250U);
+    peer_.see(sent.back());
+    receive(peer_.data(aloe::frames::pattern(8)));
+    EXPECT_EQ(counters().reordering_seen, 2U);
+    EXPECT_EQ(c->delivered(), 500U);
+    EXPECT_EQ(c->queued_segments(), 0U);
+}
+
 TEST_P(TcpRackBrick, ALateSegmentCancelsTheReorderingTimer) {
     auto* c = open_and_send();
     ASSERT_NE(c, nullptr);
