@@ -1126,6 +1126,42 @@ internal heap, a custom receive pbuf and copied output. All paths use software c
 neighbors, timestamps, SACK permission and window scaling. The machine was shared. The results do
 not measure physical NIC latency, simultaneous requests or throughput.
 
+### Runtime direct receive on 2026-12-21
+
+At `46fec15` the [receive sender](../architecture/runtime.md#direct-receive) can build a reply during
+TCP input. A parked `readable(64)` wakes the task on the ready queue before it builds that reply.
+The new handler can submit the same order at the earlier queue flush, then return the consumed count to
+the task during `run_once`. A new receive parks for the next tick.
+
+The [results](results/2026-12-21-46fec15-runtime.csv) come from one shard with one coroutine task per connection.
+All sessions are established before warm-up. The venue offers a single 64-byte tick at a time,
+rotating through the connections, and validates a 128-byte reply. Timing starts on CPU 2 when the
+device returns the tick. We record when TX accepts the order and when the shard step returns.
+The venue runs on CPU 3. These are medians of run percentiles in ns over ten blocks with
+131,072 measured ticks each. The harness omits the venue handoff and the application fold.
+
+| Flows | Readable TX p50 | Receive TX p50 | Readable TX p99 | Receive TX p99 | Readable step p50 | Receive step p50 |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 390 | 350 | 665 | 580 | 400 | 400 |
+| 16 | 380 | 345 | 670 | 590 | 390 | 400 |
+| 256 | 390 | 350 | 685 | 610 | 400 | 410 |
+| 4,096 | 405 | 370 | 905 | 770 | 420 | 435 |
+
+The [paired observations](results/2026-12-21-46fec15-runtime-paired.csv) show an earlier median reply in ten of ten
+blocks at 256 flows and eight of ten at 4,096. At 256 flows, five separate instruction runs measured
+5,754 to TX through `readable` and 5,039 through `receive`. Across the whole step they measured 5,831 and
+5,827. Completion and rearming still cost work even when the response has already left.
+The matrix includes both brick paths and the lwIP raw callback. The active list in lwIP favors repeated
+traffic on a single connection. The results also include 16 successive exchanges per flow.
+
+The [controls](results/2026-12-21-46fec15-runtime-controls.csv) compare the previous readable-only build at `28482ef`
+with the same application at `46fec15`. Their single-flow TX medians were 390
+and 390 ns. A lab-only variant left the read operation parked after every fully
+consumed span. At 256 flows the one-shot sender took 420 ns per complete step and this
+control took 370 ns. The control skips a coroutine completion per tick and cannot serve
+tasks that need that completion. It is excluded from the runtime API. These measurements on
+software DPDK rings do not measure simultaneous load, sustained throughput or physical NIC latency.
+
 ## Tracking regressions
 
 Every step of phase 2 reruns both baseline commands on the same machine and the same cores, and commits both
