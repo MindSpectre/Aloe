@@ -16,6 +16,12 @@
 
 namespace aloe::runtime {
 
+    /// A persistent handler consumes this prefix. Only a full span with again set keeps the reader armed.
+    struct ReceiveAction {
+        std::size_t consumed = 0;
+        bool again           = true;
+    };
+
     template <typename Stack>
     class Stream;
 
@@ -90,7 +96,7 @@ namespace aloe::runtime::detail {
 
     /// The handler lives in the operation, never in a connection. A direct offer consumes during TCP input.
     /// An already buffered chunk, including a reassembly result, is visited from start or from the run queue.
-    template <typename Handler>
+    template <typename Handler, bool Persistent = false>
     struct ReceivePolicy {
         using Result               = ReadablePolicy::Result;
         static constexpr auto kind = WaitKind::Readable;
@@ -99,25 +105,52 @@ namespace aloe::runtime::detail {
 
         template <typename Op>
         [[nodiscard]] static std::optional<WaitOutcome> begin(Op& op) noexcept {
-            if (const auto now = ReadablePolicy::begin(op)) {
-                return now->error ? *now : buffered(op);
+            if constexpr (!Persistent) {
+                if (const auto now = ReadablePolicy::begin(op)) {
+                    return now->error ? *now : buffered(op);
+                }
             }
             op.offer = &direct<Op>;
             return std::nullopt;
         }
 
+        /// Visit an existing backlog after installing both stop callbacks. A persistent operation can
+        /// outlive this visit. Give the shard a chance to run other tasks between buffered chunks.
+        template <typename Op>
+            requires Persistent
+        static void after_park(Op& op) noexcept {
+            if (op.phase == StreamWait::Phase::Parked) {
+                if (const auto now = ReadablePolicy::begin(op)) {
+                    op.owner->queue(op, *now);
+                }
+            }
+        }
+
         template <typename Op>
         [[nodiscard]] static bool resume(Op& op) noexcept {
-            if (op.offer && !op.outcome.stopped && !op.outcome.error) {
-                // A regular Readable event, not an offer. The bytes still belong to the connection.
-                if (const auto now = ReadablePolicy::begin(op)) {
-                    op.outcome = now->error ? *now : buffered(op);
-                } else {
-                    op.owner->park(op);
+            if (!op.offer || op.outcome.stopped || op.outcome.error) {
+                return true;
+            }
+            // A regular Readable event. Recheck the level before visiting a queued span.
+            if (const auto now = ReadablePolicy::begin(op)) {
+                op.outcome = now->error ? *now : buffered(op);
+                if constexpr (!Persistent) {
+                    return true;
+                }
+                if (!op.offer || op.outcome.stopped || op.outcome.error) {
+                    return true;
+                }
+                if (const auto next = ReadablePolicy::begin(op)) {
+                    if (next->error) {
+                        op.outcome = *next;
+                        return true;
+                    }
+                    op.owner->queue(op, *next);
                     return false;
                 }
             }
-            return true;
+            op.owner->park(op);
+            return false;
         }
 
         template <typename Op>
@@ -127,27 +160,53 @@ namespace aloe::runtime::detail {
 
     private:
         template <typename Op>
+        static ReceiveAction visit(Op& op, const std::span<const std::byte> bytes) noexcept {
+            auto& c = op.owner->tcp().connection(op.index);
+            ReceiveAction action;
+            if constexpr (Persistent) {
+                action = std::invoke(op.policy.handler, c, std::span{bytes});
+            } else {
+                action = {.consumed = std::invoke(op.policy.handler, c, std::span{bytes}), .again = false};
+            }
+            assert(action.consumed <= bytes.size() && "receive consumed more than offered");
+            if (action.consumed != bytes.size()) {
+                action.again = false;
+                if (action.consumed > bytes.size()) {
+                    action.consumed = 0;
+                }
+            }
+            return action;
+        }
+
+        template <typename Op>
         static std::size_t direct(StreamWait& wait, const std::span<const std::byte> bytes) noexcept {
-            auto& op               = static_cast<Op&>(wait);
-            auto& c                = op.owner->tcp().connection(op.index);
-            const std::size_t used = std::invoke(op.policy.handler, c, std::span{bytes});
-            assert(used <= bytes.size() && "receive consumed more than offered");
-            return used <= bytes.size() ? used : 0;
+            auto& op          = static_cast<Op&>(wait);
+            const auto action = visit(op, bytes);
+            // Stop or release inside the handler may already have detached the wait.
+            if (!action.again && op.phase == StreamWait::Phase::Parked) {
+                op.owner->queue(op, {.value = action.consumed});
+                op.offer = nullptr;
+            }
+            return action.consumed;
         }
 
         template <typename Op>
         static WaitOutcome buffered(Op& op) noexcept {
-            auto& c         = op.owner->tcp().connection(op.index);
-            const auto used = direct<Op>(op, c.unread().front());
-            if (!c.owned()) {
+            auto& c           = op.owner->tcp().connection(op.index);
+            const auto action = visit(op, c.unread().front());
+            // Release unlinks a queued wait. A new connect can already own the same slot when the
+            // handler returns. A plain stop leaves the wait linked and the prefix still counts.
+            if ((op.phase == StreamWait::Phase::Queued && !op.active) || !c.owned()) {
                 return {.stopped = true};
             }
-            // A stop requested during the handler changes completion, but cannot undo a reply or
-            // reoffer a processed prefix. A release, above, already disposed of the receive queue.
-            if (used != 0) {
-                c.consume(used);
+            // A stop cannot undo a committed reply or the handler's consumption.
+            if (action.consumed != 0) {
+                c.consume(action.consumed);
             }
-            return {.value = used, .stopped = op.outcome.stopped};
+            if (!action.again) {
+                op.offer = nullptr;
+            }
+            return {.value = action.consumed, .stopped = op.outcome.stopped};
         }
     };
 

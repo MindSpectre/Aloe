@@ -288,6 +288,15 @@ namespace {
         }
     }
 
+    aloe::runtime::task<void> persistent_echo(Stack::StreamsType* streams) {
+        auto stream = co_await streams->accept(aloe::testing::tcp_listen_port);
+        if (stream) {
+            std::ignore = co_await stream->receive_each([](auto& c, std::span<const std::byte> bytes) noexcept {
+                return aloe::runtime::ReceiveAction{.consumed = c.try_send(bytes)};
+            });
+        }
+    }
+
     aloe::runtime::task<void> direct_echo(Stack::StreamsType* streams, std::size_t* echoed) {
         auto stream = co_await streams->accept(aloe::testing::tcp_listen_port);
         if (!stream) {
@@ -304,6 +313,22 @@ namespace {
     }
 
 }  // namespace
+
+TEST_F(TcpRuntime, PersistentEchoHandlesABurstWithoutResumingItsTask) {
+    spawn(persistent_echo(&shard_.stack().streams()));
+    handshake(peer_);
+    const auto before = shard_.context().counters().work_run;
+    inject(peer_.data(aloe::frames::pattern(10)));
+    inject(peer_.data(aloe::frames::pattern(12)));
+    EXPECT_TRUE(step());
+    const auto frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 2U);
+    EXPECT_EQ(aloe::frames::tcp_payload(frames.front()).size(), 10U);
+    EXPECT_EQ(aloe::frames::tcp_payload(frames.back()).size(), 12U);
+    EXPECT_EQ(frames.back().tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_EQ(shard_.context().counters().work_run, before);
+    EXPECT_EQ(shard_.stack().tcp().counters().pure_acks_sent, 0U);
+}
 
 TEST_F(TcpRuntime, DirectEchoRepliesDuringReceiveAndRearmsOnTheShard) {
     std::size_t echoed = 0;

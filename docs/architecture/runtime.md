@@ -103,7 +103,7 @@ per packet.
 - **`aloe::runtime::Stream<Stack>`** -- a move-only owner of one connection. The synchronous members
   (`unread`, `consume`, `peer_closed`, `writable_bytes()`, `prepare`, `commit`, `committed`, `acknowledged`,
   `unacknowledged`, `events`, `state`, `local`, `remote`, `payload_mss`, `shutdown_write`) forward to the brick's connection. The
-  senders are `readable(n)`, [`receive(handler)`](#direct-receive), `writable(n)`, `acked(sequence)`, `closed()`,
+  senders are `readable(n)`, [`receive(handler)`](#direct-receive), [`receive_each(handler)`](#persistent-receive), `writable(n)`, `acked(sequence)`, `closed()`,
   `send(bytes)` and `close()`.
   `cancel()`, `deadline(when)` and `release()` go through the owner, and the destructor releases, so a task
   that returns for any reason lets its connection go. The release is the brick's (see the [TCP page](tcp.md)): a task
@@ -306,7 +306,7 @@ connection's slot holds one parked operation per kind (readable, writable, acked
 builds assert it), a list of its active waits, a stop source, the terminal error once one is seen, and the
 deadline timer. A listener holds one parked accept. `send(bytes)` parks on the writable kind, so a
 `send(bytes)` and a `writable(n)` do not wait on one connection at once, and `close()` and `closed()` share
-the closed kind the same way. `receive(handler)` and `readable(n)` share the readable slot.
+the closed kind the same way. `receive(handler)`, `receive_each(handler)` and `readable(n)` share the readable slot.
 Use one reader at a time, including while a completion is queued.
 
 A sender checks the level when it starts: data already unread, credit already open or a terminal state
@@ -403,6 +403,48 @@ remain effective. As with other waits, use the stream handle for cancellation an
 A custom composition should pass its TCP input to `streams.process(segments, now)` for direct offers,
 then process errors and wake as usual. Using the original two-argument TCP process alone still
 supports the sender through the queued path.
+
+### Persistent receive
+
+`co_await stream.receive_each(handler)` keeps one reader armed across fully consumed spans. Use
+it when the handler can process several inputs without resuming its task. The handler has the
+same borrowing and threading rules as [direct receive](#direct-receive). It returns a
+`runtime::ReceiveAction` with the consumed byte count and an optional `again` flag.
+
+```cpp
+aloe::runtime::task<void> echo_connection(auto stream, aloe::runtime::Scheduler scheduler) {
+    for (;;) {
+        auto last = co_await stream.receive_each(
+            [](auto& connection, std::span<const std::byte> bytes) noexcept {
+                return aloe::runtime::ReceiveAction{.consumed = connection.try_send(bytes)};
+            });
+        if (!last) {
+            if (last.error() == aloe::stream::Error::PeerClosed) {
+                std::ignore = co_await stream.close();
+            }
+            co_return;
+        }
+        // The writer accepted only a prefix. Give buffers a chance to return before retrying.
+        if (!(co_await stream.writable(1))) {
+            co_return;
+        }
+        co_await scheduler.schedule();
+    }
+}
+```
+
+- With full consumption and `again` true (the default), a direct offer leaves the operation
+  parked. More offers can arrive in this burst. No completion or new operation is needed.
+- Set `again = false` to finish after consuming the entire span. Any short return, including
+  zero, also finishes and leaves the suffix unread. The successful result counts bytes consumed
+  from the **last** span. Keep any running total in the handler.
+- The shard delivers buffered data one chunk per ready pass, including data present at start,
+  reassembled packets and data with FIN. It checks for more buffered data before parking again.
+  EOF after draining yields `PeerClosed`. A reset or other terminal error propagates through
+  the same result type as `receive`.
+- Stop and release use the ordinary stream wait rules. A handler may already have committed a
+  reply when cancellation wins. Never keep the borrowed span or start another reader while
+  this one is active.
 
 ## Design notes
 
