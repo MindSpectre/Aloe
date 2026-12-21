@@ -1026,6 +1026,62 @@ The full matrix flagged differences on individual runs. Three median p99 changes
 The larger differences did not recur in the focused runs. These tests measure the ordinary path over rings.
 Phase 2 still needs a separate throughput and latency comparison against Linux under netem.
 
+### Ordinary ACKs on 2026-12-21
+
+On polaris we tried [#44](https://github.com/MindSpectre/Aloe/issues/44) separately. Advancing RACK
+once per plain cumulative ACK reduced the instruction count more for eight orders than for one.
+The stock 64-byte tick was 10 to 20 ns slower at p50 in each of six paired runs, so we dropped
+the extra queue counter and the batched RACK advance. The retained experiment shortens ordinary
+ACKs and the retirement of a single original segment. It keeps the existing per-entry RACK callback.
+
+The [focused runs](results/2026-12-21-ack-polaris.csv) use the release preset, CPUs 2 and 3, hugepages,
+10,000 warm-ups and 100,000 measured rounds. Order within each pair alternated. These are the
+medians of the run percentiles in ns for the 64-byte cross-core tick at level 0, with four additional
+pairs for the TCP leg from `--breakdown`.
+
+| Build | Tick p50 | Tick p99 | TCP p50 | TCP p99 |
+|---|---:|---:|---:|---:|
+| d94e35e, six pairs | 485 | 760 | 140 | 250 |
+| #44 alone | 500 | 750 | 160 | 260 |
+| d94e35e, ten pairs | 490 | 735 | 150 | 245 |
+| 6377719, ten pairs | 470 | 680 | 130 | 200 |
+
+In the ten pairs the median within-pair p50 saving was 20 ns, with a lower p50 in
+10 pairs. The p99 saving ranged from -30 to 150 ns.
+The complete stock runs for [d94e35e](results/2026-12-21-d94e35e-polaris.json) and
+[6377719](results/2026-12-21-6377719-polaris.json) have `-run2` and `-run3` siblings
+and a `-breakdown` file per run.
+
+[Instruction counts](results/2026-12-21-ack-polaris-instructions.csv) are from a separate single-flow
+diagnostic with the application fold omitted. It reads one pinned user-mode perf event with RDPMC
+around either ACK processing or the whole response from RX return through TX submission.
+The following medians include counter overhead. The peer sends a 64-byte tick for each 128-byte
+order and advances the ACK every one, two, four or eight orders.
+
+| ACK interval | d94e35e | #44 alone | 6377719 |
+|---|---:|---:|---:|
+| 1 order covered | 1204 | 1185 | 941 |
+| 2 orders covered | 1496 | 1429 | 1296 |
+| 4 orders covered | 2080 | 1917 | 1880 |
+| 8 orders covered | 3248 | 2893 | 3048 |
+| Data with unchanged ACK and window, every fourth tick advances | 495 | 490 | 180 |
+| Standalone ACK of one order, same core | 1209 | — | 941 |
+
+The whole response with one order acknowledged per tick went from 5250 to
+4987 instructions. The ring measurements include software checksums. Host scheduling
+affects the tails, and the benchmark covers clean exchanges only.
+
+The 64-byte tick also improved from 490 to 470 ns at p50 across the three full runs. Both
+versions measured 700 ns at p99 in that series. The focused p99 improvement did not repeat.
+On the same workload without the handoff or the application fold, an independent eight-run
+comparison measured 350 ns at p50 for the base, 340 ns for the experiment and 240 ns for lwIP
+2.2.1 with raw callbacks. The two stacks differ in timer behavior and buffer handling.
+
+Two batched diagnostic attempts failed the strict sequence check and passed on repeat.
+In a separate control, a 2 ms pause before tick 102 with ACKs every four orders caused both
+versions to send a tail probe repeating order 101 in all five pairs. The original two attempts
+had no probe trace, so their exact cause is unknown. The timing tables cover clean runs only.
+
 ## Tracking regressions
 
 Every step of phase 2 reruns both baseline commands on the same machine and the same cores, and commits both

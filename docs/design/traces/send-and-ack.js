@@ -320,7 +320,7 @@ Aloe.trace({
       "from": "peer",
       "call": "AckProcessor::on_ack",
       "at": "common/tcp/stack/detail/ack_processor.hpp",
-      "text": "The second and third ACKs free entries #1 and #2 the same way. With the last, nothing is in flight and the RTO stops; the queue is empty and every send node but the FIN's is back.",
+      "text": "The second ACK frees entry #1. The third covers the whole remaining flight. AckProcessor::acknowledge_flight retires entry #2, the only original segment left. The RTO stops and the queue returns every send node but the one reserved for the FIN.",
       "wire": {
         "dir": "in",
         "segment": ". 1:1(0) ack 2501 win 65535 <nop,nop,TS val 100 ecr 0>"

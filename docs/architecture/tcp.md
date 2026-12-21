@@ -700,6 +700,19 @@ release / abort     every entry is dropped; a lent packet is freed when the devi
                     after shutdown_write() with nothing unread keeps them, and the stack resends them (below)
 ```
 
+On an established connection, `AckProcessor::on_ack` takes two shortcuts after the receiver's sequence
+and ACK checks. Data repeating SND.UNA with the same window cannot change send credit. It still updates
+the window ordering stamps so that an older advertisement cannot supersede it. A bare ACK at SND.UNA
+still goes through duplicate classification. An ACK advancing to SND.NXT drains the flight. It supplies
+the usual delivery and RTT samples, records reordering, updates RACK and congestion control and reports
+credit changes. With an empty queue and no FIN pending, no resend or timer rearm is due.
+
+Both shortcuts require an open recovery state, no pending undo, loss, SACK report or RACK advance,
+no outstanding probe decision or local send wait, and nonzero windows. An ACK carrying SACK blocks
+uses the general path. The queue can also retire a single fully covered original data segment directly
+when it has no copy or outstanding marks. This still runs the delivery callback and returns the packet
+through the normal pool.
+
 A cumulative ACK frees every entry it covers from the head and stops at the first it does not, as Linux's
 `tcp_clean_rtx_queue` does; an entry covered in part is trimmed when it is resent, as `__tcp_retransmit_skb`
 trims, so the common case, a partial ACK followed by the full one, never touches the packet. An entry a SACK block
