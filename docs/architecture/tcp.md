@@ -47,7 +47,7 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `IcmpPolicy` for ICMP errors and `MtuPolicy` for segment sizing. Connection and event types use the same defaults.
 - **`aloe::tcp::Connection<Ip, CongestionControl, IcmpErrors, Mtu>`** -- one connection, a slot of its stack with a stable `index()` and
   address until `release`. It models `stream::IsStream`: `unread()` and `consume(n)` on the receive side; `writable_bytes()`,
-  `prepare(n)`, `commit(n)` and the copying convenience `try_send(bytes)` on the transmit side; `shutdown_write()`, `abort()` and
+  `prepare(n)`, `commit(n)`, [`try_send(n, writer)`](#sending-one-segment-in-place) and the copying helper `try_send(bytes)` on the transmit side; `shutdown_write()`, `abort()` and
   `release()`. `shutdown_write()` queues a FIN in `Established` and `CloseWait` and does nothing elsewhere. `abort()` closes the
   connection at once, with a RST in every state but `SynSent`, and does nothing in `Closed` and `TimeWait`. `release()`
   is the owner's last call, after which the handle is invalid and no event for the connection is raised again: in
@@ -209,6 +209,36 @@ wheel. Every queue shares one address, so over learning bricks the ARP reply to 
 another queue: each loop sets `net::LearnedNeighboursConfig::report_unsolicited_replies` and hands what `ip.resolved()`
 reports to the other loops' `ip.apply_resolution`, as the [net page](net.md) describes. Static bricks have nothing to
 forward: each knows its neighbours from its own table.
+
+### Sending one segment in place
+
+When the encoded length is known, `try_send(count, writer)` checks credit once and lets a
+synchronous writer fill one packet. The same call is available on a runtime stream and on the
+connection passed to a receive handler. For example, this sends one eight-byte record.
+
+```cpp
+bool send_record(auto& connection, std::uint64_t id) noexcept {
+    return connection.try_send(8, [id](std::span<std::byte> out) noexcept {
+        for (unsigned i = 0; i < 8; ++i) {
+            out[i] = static_cast<std::byte>((id >> (8 * i)) & 0xffU);
+        }
+    });
+}
+```
+
+- A size of zero or above `payload_mss()`, insufficient credit, an open preparation or failure to
+  allocate a packet returns false without calling the writer. An existing preparation stays open.
+- The writer must be nonthrowing and return void. Fill all `count` bytes. Do not keep the span,
+  suspend, drive the stack or change connection state inside the writer. Its only job is encoding.
+- True means TCP accepted all the bytes. False leaves the sequence available for a retry. A device
+  refusal or an exhausted send queue can occur **after** encoding. Advance application state only
+  on success. Wait for credit or the retry hint when appropriate. A record larger than the MSS
+  needs segmentation by the application or the copying helper. The peer may also advertise less
+  than the record size indefinitely. Allow smaller writes if progress requires it.
+
+The existing `prepare` and `commit` pair still supports a shorter final encoding and a delay between
+the two calls. The commit checks the current windows again. Both paths share the same retransmission
+entry, idle restart, loss recovery, window accounting and refusal handling.
 
 ### Direct application delivery
 

@@ -205,6 +205,33 @@ TEST_P(TcpDirect, TheReplyAcknowledgesBorrowedBytesWithoutTakingAReceiveNode) {
     EXPECT_EQ(tcp_->counters().pure_acks_sent, 0U);
 }
 
+TEST_P(TcpDirect, OneInPlaceReplyAcknowledgesTheBorrowedTick) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto sequence = c->committed();
+    inject(peer_.data(text("tick")));
+    unsigned fills = 0;
+    deliver([&](auto& connection, std::span<const std::byte> bytes) noexcept {
+        EXPECT_TRUE(connection.try_send(bytes.size() + 1, [&](std::span<std::byte> out) noexcept {
+            ++fills;
+            ASSERT_EQ(out.size(), 5U);
+            std::ranges::copy(bytes, out.begin());
+            out.back() = std::byte{'!'};
+        }));
+        return bytes.size();
+    });
+    EXPECT_EQ(fills, 1U);
+    EXPECT_EQ(c->committed(), sequence + 5U);
+    EXPECT_EQ(c->queued_segments(), 1U);
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames.front().tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_TRUE(std::ranges::equal(aloe::frames::tcp_payload(frames.front()), text("tick!")));
+    receive(peer_.ack(frames.front()));
+    EXPECT_EQ(c->queued_segments(), 0U);
+    EXPECT_EQ(c->delivered(), 5U);
+}
+
 TEST_P(TcpDirect, AShortReadQueuesOnlyTheSuffixAndPreservesOrderAcrossTheBurst) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
@@ -1255,6 +1282,70 @@ TEST_P(TcpSend, AckProgressRaisesWritableFromZeroAndAcrossAPositiveValue) {
     receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt(), start + 200U));
     EXPECT_EQ(tcp_->counters().dropped_unexpected, 1U) << "acknowledges what was never sent";
     EXPECT_EQ(collect_queued().size(), 1U) << "and is answered with an ACK";
+}
+
+TEST_P(TcpSend, InPlaceRequiresFullCreditAndLeavesAnOpenPreparationAlone) {
+    peer_.spec().window = 4;
+    auto* c             = open_active(peer_);
+    ASSERT_NE(c, nullptr);
+    unsigned fills  = 0;
+    const auto fill = [&](std::span<std::byte> out) noexcept {
+        ++fills;
+        std::ranges::fill(out, std::byte{1});
+    };
+    EXPECT_FALSE(c->try_send(0, fill));
+    EXPECT_FALSE(c->try_send(5, fill));
+    auto open = c->prepare(1);
+    ASSERT_TRUE(open);
+    EXPECT_FALSE(c->try_send(1, fill));
+    open->front() = std::byte{'a'};
+    ASSERT_TRUE(c->commit(1));
+    EXPECT_FALSE(c->try_send(4, fill));
+    EXPECT_EQ(fills, 0U);
+    EXPECT_TRUE(c->try_send(3, fill));
+    EXPECT_FALSE(c->try_send(1, fill));
+    EXPECT_EQ(fills, 1U);
+    EXPECT_EQ(c->unacknowledged(), 4U);
+    EXPECT_EQ(c->queued_segments(), 2U);
+}
+
+TEST_P(TcpSendRefusing, InPlaceRefusalsNeverSpendASequenceNumber) {
+    auto* c = open_active(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto sequence = c->committed();
+    const auto nodes    = tcp_->send_nodes_available();
+    unsigned fills      = 0;
+    const auto fill     = [&](std::span<std::byte> out) noexcept {
+        ++fills;
+        std::ranges::fill(out, std::byte{1});
+    };
+    device.fail_allocations = 1;
+    EXPECT_FALSE(c->try_send(c->payload_mss() + 1U, fill));
+    EXPECT_FALSE(c->try_send(4, fill));
+    EXPECT_EQ(fills, 0U);
+    EXPECT_EQ(tcp_->counters().allocation_failures, 1U);
+    advance(0ms);
+    const auto allocation_hint = poll();
+    ASSERT_TRUE(allocation_hint);
+    EXPECT_TRUE(allocation_hint->events.writable());
+    EXPECT_FALSE(poll());
+    refuse();
+    EXPECT_FALSE(c->try_send(4, fill));
+    EXPECT_EQ(fills, 1U);
+    EXPECT_EQ(c->committed(), sequence);
+    EXPECT_EQ(c->queued_segments(), 0U);
+    EXPECT_EQ(tcp_->send_nodes_available(), nodes);
+    EXPECT_EQ(tcp_->counters().send_refused, 1U);
+    allow();
+    advance(0ms);
+    const auto hint = poll();
+    ASSERT_TRUE(hint);
+    EXPECT_TRUE(hint->events.writable());
+    EXPECT_FALSE(poll());
+    ASSERT_TRUE(c->try_send(4, fill));
+    const auto frames = collect_queued();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames.front().tcp->sequence, sequence);
 }
 
 TEST_P(TcpSendRefusing, RefusalPreservesNumbersAndRaisesOneHint) {

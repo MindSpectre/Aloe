@@ -60,7 +60,7 @@ namespace aloe::tcp::detail {
      * writer, the retransmission queue's entries on the shard's send pool, the resend of any entry with the busy rule
      * and the copy fallback and the pass over those marked lost, what is in flight and the window it is held to, the
      * pure ACKs, zero-window probes and resets, the timers' arming and what an expiry marks and resends, the tail loss
-     * probe among them, the delayed ACK's timer, and the application's `writable_bytes`, `prepare` and `commit`. It
+     * probe among them, the delayed ACK's timer, and the application's write operations. It
      * owns the ACK, retry and deferred lists; the Receiver and the Lifecycle call down into it, and it calls neither.
      */
     template <typename StackT>
@@ -793,18 +793,10 @@ namespace aloe::tcp::detail {
             if (room == 0) {
                 return std::nullopt;  // nothing allocates when nothing is writable
             }
-            const std::size_t size       = std::min(count, room);
-            std::optional<Packet> packet = context_.ip.allocate();
-            if (!packet) {
-                ++context_.counters.allocation_failures;
-                mark_retry(block);  // the pool may have packets by the next process
-                return std::nullopt;
-            }
-            const std::optional<std::span<std::byte>> span = packet->append(size);
-            assert(span && "size is at most the MSS and a packet holds a whole frame");
+            const std::size_t size = std::min(count, room);
+            auto packet            = context_.ip.allocate();
+            const auto span        = append_payload(block, packet, size);
             if (!span) {
-                ++context_.counters.allocation_failures;  // unreachable by construction; counted in a release build
-                mark_retry(block);
                 return std::nullopt;
             }
             // The span points into the block, which does not move.
@@ -848,18 +840,85 @@ namespace aloe::tcp::detail {
                 return false;
             }
             const std::uint32_t in_flight = in_flight_bytes(block);
-            std::uint32_t window          = block.recovery.window();
+            const auto window             = block.recovery.window();
             // The preparation is released, so this is the credit the peer offers now.
-            if (count > writable_bytes(block, in_flight, window)) {
+            const auto allowed            = room(block, in_flight, window);
+            if (!takes_data(block) || count > block.payload_mss() || count > allowed) {
                 // RFC 1122: a sender copes with a shrunk window by not sending into it.
                 ++context_.counters.commits_refused;
                 mark_retry(block);
                 return false;
             }
             packet.trim_back(prepared - count);
+            return send_payload(block, std::move(packet), count, in_flight, window, allowed);
+        }
+
+        /// The writer runs synchronously and may only fill the payload. The credit stays valid until submission.
+        template <typename Writer>
+        [[nodiscard]] bool try_send(ControlBlock& block, const std::size_t count, Writer& write) noexcept {
+            if (count == 0 || count > block.payload_mss() || !takes_data(block)) {
+                return false;
+            }
+            const auto in_flight = in_flight_bytes(block);
+            const auto window    = block.recovery.window();
+            const auto allowed   = room(block, in_flight, window);
+            if (count > allowed) {
+                record_held_back(block, count, in_flight, window);
+                return false;
+            }
+            auto packet = context_.ip.allocate();
+            auto span   = append_payload(block, packet, count);
+            if (!span) {
+                return false;
+            }
+            write(*span);
+            return send_payload(block, std::move(*packet), count, in_flight, window, allowed);
+        }
+
+        /// Every ACK states zero when in-order packets occupy every slot. A packet above a gap can still give
+        /// way to one below it. Shared pool pressure alone leaves the edge intact since another flow may free a node.
+        [[nodiscard]] ReceiveWindow::Offer offer_of(const ControlBlock& block, const Edge edge) const noexcept {
+            const Sequence next  = block.receive.next();
+            const bool slot_free = context_.slot_free(block);
+            if (!slot_free && block.reassembly.segments() == 0) {
+                return ReceiveWindow::Offer{.edge = next};
+            }
+            if (edge == Edge::Restate) {
+                return block.window.restate(next);
+            }
+            return block.window.offer(next, block.receive.unread(), slot_free);
+        }
+
+    private:
+        [[nodiscard, gnu::always_inline]] std::optional<std::span<std::byte>>
+        append_payload(ControlBlock& block, std::optional<Packet>& packet, const std::size_t size) noexcept {
+            if (!packet) {
+                ++context_.counters.allocation_failures;
+                mark_retry(block);  // the pool may have packets by the next process
+                return std::nullopt;
+            }
+            const std::optional<std::span<std::byte>> span = packet->append(size);
+            assert(span && "size is at most the MSS and a packet holds a whole frame");
+            if (!span) {
+                ++context_.counters.allocation_failures;  // unreachable by construction; counted in a release build
+                mark_retry(block);
+                return std::nullopt;
+            }
+            return span;
+        }
+
+        /// Both write paths arrive with credit checked. Keep the full window allowance for the delivery sample,
+        /// including room beyond one MSS. An idle restart can lower it before the entry is recorded.
+        [[nodiscard, gnu::always_inline]] bool send_payload(ControlBlock& block,
+                                                            Packet&& packet,
+                                                            const std::size_t count,
+                                                            const std::uint32_t in_flight,
+                                                            std::uint32_t window,
+                                                            std::uint64_t allowed) noexcept {
             if (block.queue.idle(context_.now, block.rtt.rto())) {
                 block.recovery.on_idle(block.payload_mss());  // RFC 5681's restart after an idle RTO
-                window = block.recovery.window();             // lowered; nothing is in flight
+                window  = block.recovery.window();
+                allowed = room(block, in_flight, window);  // lowered; nothing is in flight
             }
             const auto payload                       = static_cast<std::uint16_t>(count);
             const std::uint32_t previous_tail        = block.queue.tail();
@@ -869,7 +928,7 @@ namespace aloe::tcp::detail {
                                                                wire::TcpFlags{wire::TcpFlag::Ack, wire::TcpFlag::Psh},
                                                                block.send.committed,
                                                                payload,
-                                                               room(block, in_flight, window));
+                                                               allowed);
             if (!entry) {
                 ++context_.counters.allocation_failures;  // no queue node free: the packet goes back to the pool
                 mark_retry(block);
@@ -896,21 +955,6 @@ namespace aloe::tcp::detail {
             return true;
         }
 
-        /// Every ACK states zero when in-order packets occupy every slot. A packet above a gap can still give
-        /// way to one below it. Shared pool pressure alone leaves the edge intact since another flow may free a node.
-        [[nodiscard]] ReceiveWindow::Offer offer_of(const ControlBlock& block, const Edge edge) const noexcept {
-            const Sequence next  = block.receive.next();
-            const bool slot_free = context_.slot_free(block);
-            if (!slot_free && block.reassembly.segments() == 0) {
-                return ReceiveWindow::Offer{.edge = next};
-            }
-            if (edge == Edge::Restate) {
-                return block.window.restate(next);
-            }
-            return block.window.offer(next, block.receive.unread(), slot_free);
-        }
-
-    private:
         /// A Writable hint at the next process, at most one per marked connection.
         void mark_retry(ControlBlock& block) noexcept {
             if (!retries_.contains(block)) {

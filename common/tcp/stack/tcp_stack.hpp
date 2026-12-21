@@ -369,6 +369,10 @@ namespace aloe::tcp {
                                                                   const std::size_t count) noexcept {
             return transmitter_.prepare(block, count);
         }
+        template <typename Writer>
+        [[nodiscard]] bool try_send(ControlBlock& block, const std::size_t count, Writer& write) noexcept {
+            return transmitter_.try_send(block, count, write);
+        }
         [[nodiscard]] bool commit(ControlBlock& block, const std::size_t count) noexcept {
             return transmitter_.commit(block, count);
         }

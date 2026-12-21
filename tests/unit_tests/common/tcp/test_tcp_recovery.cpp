@@ -1,11 +1,14 @@
+#include <algorithm>
 #include <aloe/fabric>
 #include <aloe/frames>
 #include <aloe/tcp>
 #include <aloe/wire>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <tuple>
 
 #include <gtest/gtest.h>
@@ -834,6 +837,17 @@ TEST_P(TcpUnbounded, NoPolicyTargetMeansNoRateReduction) {
     receive(peer_.ack(sent[2]));
     EXPECT_EQ(c->recovery_state(), RecoveryState::Open);
     EXPECT_EQ(c->congestion_window(), unbounded);
+}
+
+TEST_P(TcpRecorded, InPlaceFullSegmentStillReportsSpareWindow) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(
+        c->try_send(c->payload_mss(), [](std::span<std::byte> out) noexcept { std::ranges::fill(out, std::byte{1}); }));
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    receive(peer_.ack(frames.front()));
+    EXPECT_TRUE(c->congestion_state().last_app_limited);
 }
 
 TEST_P(TcpRecorded, TheHooksFireInOrderWithTheirValues) {

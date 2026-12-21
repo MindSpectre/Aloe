@@ -101,7 +101,7 @@ per packet.
   backlog connection is released, which resets it, the record is free for another port, and a handshake still
   in flight is released when it completes. `tcp()` and `context()` reach what it was built over.
 - **`aloe::runtime::Stream<Stack>`** -- a move-only owner of one connection. The synchronous members
-  (`unread`, `consume`, `peer_closed`, `writable_bytes()`, `prepare`, `commit`, `committed`, `acknowledged`,
+  (`unread`, `consume`, `peer_closed`, `writable_bytes()`, `prepare`, `commit`, `try_send(n, writer)`, `committed`, `acknowledged`,
   `unacknowledged`, `events`, `state`, `local`, `remote`, `payload_mss`, `shutdown_write`) forward to the brick's connection. The
   senders are `readable(n)`, [`receive(handler)`](#direct-receive), `writable(n)`, `acked(sequence)`, `closed()`,
   `send(bytes)` and `close()`.
@@ -383,7 +383,9 @@ handler. The unconsumed suffix remains available to the next read. TCP segments 
 with message boundaries. The callback can use the connection's immediate send operations. Never
 retain the span or suspend the handler, call `consume` on these bytes, release the underlying brick
 directly, reenter the loop or drive timers. The example copies the echoed bytes on transmit.
-A handler building a response in place can use `prepare` and `commit` instead.
+For a fixed-size reply, use [`connection.try_send(n, writer)`](tcp.md#sending-one-segment-in-place)
+inside the handler. The stream also exposes this synchronous overload. Use `prepare` and `commit`
+when the final length is known only after encoding.
 
 - If bytes are already queued, the handler sees the first chunk and the operation completes inline
   from start. Returning zero keeps that chunk intact. Arrange progress before retrying.

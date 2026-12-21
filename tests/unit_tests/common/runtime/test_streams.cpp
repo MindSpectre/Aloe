@@ -521,6 +521,18 @@ TEST_F(StreamsTest, EverySenderValueAndError) {
     EXPECT_TRUE(parked.value.has_value() && parked.value->has_value()) << "a normal close is not an error";
 }
 
+TEST_F(StreamsTest, InPlaceSendCommitsOneSegmentSynchronously) {
+    Stream stream = accept_one(peer_);
+    ASSERT_TRUE(stream.valid());
+    const auto bytes = aloe::frames::pattern(37);
+    ASSERT_TRUE(stream.try_send(bytes.size(),
+                                [&](std::span<std::byte> out) noexcept { std::ranges::copy(bytes, out.begin()); }));
+    EXPECT_EQ(stream.unacknowledged(), 37U);
+    const auto frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_TRUE(std::ranges::equal(aloe::frames::tcp_payload(frames.front()), bytes));
+}
+
 TEST_F(StreamsTest, UnreachableEndsPendingAndLaterWaits) {
     Stream stream = accept_one(peer_);
     ASSERT_TRUE(stream.valid());

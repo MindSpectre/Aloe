@@ -104,6 +104,11 @@ namespace aloe::runtime {
         [[nodiscard]] bool commit(const std::size_t count) noexcept {
             return connection().commit(count);
         }
+        /// Write one complete segment in place on this shard. The span expires on return from the writer.
+        template <tcp::IsPayloadWriter Writer>
+        [[nodiscard]] bool try_send(const std::size_t count, Writer&& write) noexcept {
+            return connection().try_send(count, std::forward<Writer>(write));
+        }
         [[nodiscard]] Sequence committed() const noexcept {
             return connection().committed();
         }

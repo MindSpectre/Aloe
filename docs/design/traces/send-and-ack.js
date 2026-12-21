@@ -90,7 +90,7 @@ Aloe.trace({
       "from": "app",
       "call": "Transmitter::commit",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "commit(988) checks the windows again, then moves the packet into a new entry at the tail of the retransmission queue: first sequence 1, PSH and ACK, a node from the shard's send pool. The entry owns the packet from here until an ACK covers it.",
+      "text": "commit(988) checks the windows again. It calls send_payload, the same helper used by the single-segment writer. The helper moves the packet to the tail of the retransmission queue with first sequence 1, PSH and ACK, a node from the shard's send pool. The entry owns the packet from here until an ACK covers it.",
       "set": {
         "packets": {
           "P1": "988 bytes · queue entry #0"
@@ -172,7 +172,7 @@ Aloe.trace({
       "from": "app",
       "call": "Transmitter::commit",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "The try_send loop runs twice more, committing 988 bytes from 989 and the last 524 from 1977. The RTO is already armed for the queue's head.",
+      "text": "The copying try_send(bytes) loop runs twice more, committing 988 bytes from 989 and the last 524 from 1977. The RTO is already armed for the queue's head.",
       "set": {
         "packets": {
           "P2": "988 bytes · queue entry #1 · lent",

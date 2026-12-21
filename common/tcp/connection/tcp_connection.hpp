@@ -4,6 +4,7 @@
 #include <aloe/net>
 #include <aloe/stream>
 #include <aloe/wire>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -15,6 +16,12 @@
 #include <tcp_fwd.hpp>
 
 namespace aloe::tcp {
+
+    /// Fills the entire offered payload synchronously.
+    template <typename Writer>
+    concept IsPayloadWriter = requires(Writer& write, std::span<std::byte> out) {
+        { write(out) } noexcept -> std::same_as<void>;
+    };
 
     /**
      * @brief One TCP connection as a zero-copy stream: the public handle over a slot of its stack, stable until
@@ -147,6 +154,12 @@ namespace aloe::tcp {
         /// Copies and commits as much as possible now. Keep the suffix beyond the returned byte count.
         [[nodiscard]] std::size_t try_send(const std::span<const std::byte> bytes) noexcept {
             return stream::try_send(*this, bytes);
+        }
+        /// One segment of exactly count bytes. The writer fills the span once, without reentering the stack or
+        /// retaining the span. False accepts no bytes, even if the writer ran before a device or pool refusal.
+        template <IsPayloadWriter Writer>
+        [[nodiscard]] bool try_send(const std::size_t count, Writer&& write) noexcept {
+            return block_.stack.try_send(block_, count, write);
         }
         /// The sequence after the last committed byte, including sequence space assigned to the SYN or FIN.
         [[nodiscard]] Sequence committed() const noexcept {
