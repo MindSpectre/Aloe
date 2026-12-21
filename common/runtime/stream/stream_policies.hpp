@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <span>
 #include <utility>
@@ -84,6 +85,69 @@ namespace aloe::runtime::detail {
                 return std::unexpected{*op.outcome.error};
             }
             return op.outcome.value;
+        }
+    };
+
+    /// The handler lives in the operation, never in a connection. A direct offer consumes during TCP input.
+    /// An already buffered chunk, including a reassembly result, is visited from start or from the run queue.
+    template <typename Handler>
+    struct ReceivePolicy {
+        using Result               = ReadablePolicy::Result;
+        static constexpr auto kind = WaitKind::Readable;
+
+        Handler handler;
+
+        template <typename Op>
+        [[nodiscard]] static std::optional<WaitOutcome> begin(Op& op) noexcept {
+            if (const auto now = ReadablePolicy::begin(op)) {
+                return now->error ? *now : buffered(op);
+            }
+            op.offer = &direct<Op>;
+            return std::nullopt;
+        }
+
+        template <typename Op>
+        [[nodiscard]] static bool resume(Op& op) noexcept {
+            if (op.offer && !op.outcome.stopped && !op.outcome.error) {
+                // A regular Readable event, not an offer. The bytes still belong to the connection.
+                if (const auto now = ReadablePolicy::begin(op)) {
+                    op.outcome = now->error ? *now : buffered(op);
+                } else {
+                    op.owner->park(op);
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        template <typename Op>
+        [[nodiscard]] static Result result(const Op& op) noexcept {
+            return ReadablePolicy::result(op);
+        }
+
+    private:
+        template <typename Op>
+        static std::size_t direct(StreamWait& wait, const std::span<const std::byte> bytes) noexcept {
+            auto& op               = static_cast<Op&>(wait);
+            auto& c                = op.owner->tcp().connection(op.index);
+            const std::size_t used = std::invoke(op.policy.handler, c, std::span{bytes});
+            assert(used <= bytes.size() && "receive consumed more than offered");
+            return used <= bytes.size() ? used : 0;
+        }
+
+        template <typename Op>
+        static WaitOutcome buffered(Op& op) noexcept {
+            auto& c         = op.owner->tcp().connection(op.index);
+            const auto used = direct<Op>(op, c.unread().front());
+            if (!c.owned()) {
+                return {.stopped = true};
+            }
+            // A stop requested during the handler changes completion, but cannot undo a reply or
+            // reoffer a processed prefix. A release, above, already disposed of the receive queue.
+            if (used != 0) {
+                c.consume(used);
+            }
+            return {.value = used, .stopped = op.outcome.stopped};
         }
     };
 

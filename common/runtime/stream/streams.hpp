@@ -3,6 +3,7 @@
 #include <aloe/core>
 #include <aloe/execution>
 #include <aloe/loop>
+#include <aloe/net>
 #include <aloe/stream>
 #include <aloe/tcp>
 #include <array>
@@ -12,6 +13,7 @@
 #include <deque>
 #include <expected>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <shard_context.hpp>
@@ -75,6 +77,29 @@ namespace aloe::runtime {
             }
         }
 
+        /// Process a receive batch on the owner shard. Only a parked receive can take a direct offer.
+        /// The callback consumes on this stack frame, while completion still runs from the ready queue.
+        void process(const std::span<net::Ipv4Datagram<typename Stack::Packet>> packets,
+                     const core::TimePoint now) noexcept {
+            if (direct_readers_ == 0) {
+                tcp_.process(packets, now);
+                return;
+            }
+            tcp_.process(packets, now, [this](ConnectionType& c, const std::span<const std::byte> bytes) noexcept {
+                auto* wait = slots_[c.index()].waits[kind_index(detail::WaitKind::Readable)];
+                if (wait == nullptr || wait->offer == nullptr) {
+                    return std::size_t{0};
+                }
+                const auto used = wait->offer(*wait, bytes);
+                // A stop callback or release inside the handler may already have detached the wait.
+                if (wait->phase == detail::StreamWait::Phase::Parked) {
+                    queue(*wait, {.value = used});
+                    wait->offer = nullptr;
+                }
+                return used;
+            });
+        }
+
         /// Drains the brick's events; every completion goes onto the run queue, none runs here.
         void wake(core::TimePoint /*now*/) noexcept {
             while (const auto event = tcp_.poll_event()) {
@@ -106,8 +131,8 @@ namespace aloe::runtime {
                 wait->drop_callbacks(*wait);
                 wait->outcome = detail::WaitOutcome{.stopped = true};
                 if (wait->phase == detail::StreamWait::Phase::Parked) {
-                    slot.waits[kind_index(wait->kind)] = nullptr;
-                    wait->phase                        = detail::StreamWait::Phase::Queued;
+                    detach(slot, *wait);
+                    wait->phase = detail::StreamWait::Phase::Queued;
                     context_.ready().push(*wait);
                 }
             }
@@ -168,6 +193,9 @@ namespace aloe::runtime {
             Slot& slot                  = slots_[wait.index];
             detail::StreamWait*& parked = slot.waits[kind_index(wait.kind)];
             assert(parked == nullptr && "one parked operation per kind per connection");
+            if (wait.offer) {
+                ++direct_readers_;
+            }
             parked     = &wait;
             wait.phase = detail::StreamWait::Phase::Parked;
             if (!wait.active) {
@@ -184,7 +212,7 @@ namespace aloe::runtime {
                     }
                 }
             } else if (wait.phase == detail::StreamWait::Phase::Parked) {
-                slots_[wait.index].waits[kind_index(wait.kind)] = nullptr;
+                detach(slots_[wait.index], wait);
             }
             wait.outcome = outcome;
             wait.phase   = detail::StreamWait::Phase::Queued;
@@ -284,6 +312,14 @@ namespace aloe::runtime {
 
         [[nodiscard]] static constexpr std::size_t kind_index(const detail::WaitKind kind) noexcept {
             return static_cast<std::size_t>(kind);
+        }
+
+        void detach(Slot& slot, const detail::StreamWait& wait) noexcept {
+            if (wait.offer) {
+                assert(direct_readers_ != 0);
+                --direct_readers_;
+            }
+            slot.waits[kind_index(wait.kind)] = nullptr;
         }
 
         static void on_deadline(loop::Timer& timer) noexcept {
@@ -419,6 +455,7 @@ namespace aloe::runtime {
         ShardContext& context_;
         std::deque<Slot> slots_{};           ///< A slot holds a timer: immovable, so a deque.
         std::vector<Listener> listeners_{};  ///< Sized at construction; the first `listener_count_` are in use.
+        std::size_t direct_readers_ = 0;
         std::size_t listener_count_ = 0;
     };
 

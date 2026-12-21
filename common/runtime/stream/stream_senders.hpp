@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 #include <scheduler.hpp>
@@ -64,16 +65,17 @@ namespace aloe::runtime::detail {
 
         Streams<Stack>* owner = nullptr;
         Receiver receiver;
-        Policy policy{};
+        Policy policy;
         std::optional<ReceiverCallback> receiver_callback{};
         std::optional<SlotCallback> slot_callback{};
 
-        WaitOperation(
-            Streams<Stack>* o, Receiver r, const Policy& p, const std::uint32_t i, const std::size_t n) noexcept
+        template <typename P>
+        WaitOperation(Streams<Stack>* o, Receiver r, P&& p, const std::uint32_t i, const std::size_t n) noexcept(
+            std::is_nothrow_constructible_v<Policy, P&&>)
             : StreamWait{&WaitOperation::complete, &WaitOperation::drop},
               owner{o},
               receiver{std::move(r)},
-              policy{p} {
+              policy{std::forward<P>(p)} {
             kind      = Policy::kind;
             index     = i;
             threshold = n;
@@ -210,11 +212,20 @@ namespace aloe::runtime::detail {
         Streams<Stack>* owner = nullptr;
         std::uint32_t index   = 0;
         std::size_t threshold = 0;
-        Policy policy{};
+        Policy policy;
 
         template <execution::ex::receiver Receiver>
-        [[nodiscard]] auto connect(Receiver receiver) const noexcept -> WaitOperation<Stack, Receiver, Policy> {
+        [[nodiscard]] auto connect(Receiver receiver) const& noexcept(std::is_nothrow_copy_constructible_v<Policy>)
+            -> WaitOperation<Stack, Receiver, Policy>
+            requires std::copy_constructible<Policy>
+        {
             return WaitOperation<Stack, Receiver, Policy>{owner, std::move(receiver), policy, index, threshold};
+        }
+
+        template <execution::ex::receiver Receiver>
+        [[nodiscard]] auto connect(Receiver receiver) && noexcept -> WaitOperation<Stack, Receiver, Policy> {
+            return WaitOperation<Stack, Receiver, Policy>{
+                owner, std::move(receiver), std::move(policy), index, threshold};
         }
 
         [[nodiscard]] StreamSenderAttributes get_env() const noexcept {

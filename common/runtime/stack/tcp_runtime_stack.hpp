@@ -101,7 +101,7 @@ namespace aloe::runtime {
         void on_receive(const std::span<Packet> burst) noexcept {
             const core::TimePoint now = context_.now();
             ip_.process(burst, now);
-            tcp_.process(ip_.received(wire::Ipv4Protocol::Tcp), now);
+            streams_.process(ip_.received(wire::Ipv4Protocol::Tcp), now);
             if constexpr (handles_icmp_errors) {
                 for (const net::Ipv4Error& error : ip_.errors()) {
                     const auto destination = tcp_.error_queue(error);

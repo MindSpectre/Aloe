@@ -3,10 +3,12 @@
 #include <aloe/core>
 #include <aloe/stream>
 #include <aloe/tcp>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 #include <stream_policies.hpp>
@@ -136,6 +138,21 @@ namespace aloe::runtime {
         [[nodiscard]] detail::StreamSender<Stack, detail::ReadablePolicy> readable(const std::size_t count) noexcept {
             return {owner_, index_, count, {}};
         }
+        /// Run handler(connection, bytes) once on the next contiguous span. It may reply synchronously
+        /// and returns the consumed prefix length. Only the count crosses the suspension point.
+        /// Shares the read slot with readable(). The span expires when the handler returns.
+        template <typename Handler>
+            requires std::is_nothrow_invocable_v<std::decay_t<Handler>&, ConnectionType&, std::span<const std::byte>> &&
+                     std::same_as<
+                         std::invoke_result_t<std::decay_t<Handler>&, ConnectionType&, std::span<const std::byte>>,
+                         std::size_t> &&
+                     std::is_nothrow_move_constructible_v<std::decay_t<Handler>>
+        [[nodiscard]] auto
+        receive(Handler&& handler) noexcept(std::is_nothrow_constructible_v<std::decay_t<Handler>, Handler&&>) {
+            using Policy = detail::ReceivePolicy<std::decay_t<Handler>>;
+            return detail::StreamSender<Stack, Policy>{owner_, index_, 1, Policy{std::forward<Handler>(handler)}};
+        }
+
         /// Wait for at least `count` bytes of credit. The threshold must fit in `payload_mss()`.
         [[nodiscard]] detail::StreamSender<Stack, detail::WritablePolicy> writable(const std::size_t count) noexcept {
             return {owner_, index_, count, {}};

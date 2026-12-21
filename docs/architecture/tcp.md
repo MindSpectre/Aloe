@@ -236,7 +236,8 @@ previously consumed data, and the stack may call the handler several times in on
 - The offer requires an owned, established connection whose opening event has been drained, no
   unread or reassembly backlog, no FIN on this segment and capacity to keep a possible suffix.
   The other cases follow the ordinary receive rules. Keep polling events, including close and error
-  notifications. The runtime continues using queued delivery.
+  notifications. The runtime uses queued delivery for `readable(n)` and supports one direct offer
+  through [`stream.receive(handler)`](runtime.md#direct-receive).
 
 The callback runs synchronously on the shard and must be nonthrowing. It can send a reply on the
 connection. The reply acknowledges the accepted segment, with the offered bytes charged to the receive

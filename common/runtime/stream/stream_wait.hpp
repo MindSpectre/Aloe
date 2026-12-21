@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace aloe::runtime::detail {
 
@@ -33,6 +34,8 @@ namespace aloe::runtime::detail {
         enum class Phase : std::uint8_t { Idle, Parked, Queued, Completed };
         using Drop = void (*)(StreamWait&) noexcept;
 
+        using Offer = std::size_t (*)(StreamWait&, std::span<const std::byte>) noexcept;
+
         StreamWait(const loop::Work::Function complete, const Drop drop) noexcept
             : loop::Work{complete},
               drop_callbacks{drop} {
@@ -44,6 +47,7 @@ namespace aloe::runtime::detail {
         std::size_t threshold = 0;  ///< Bytes for Readable and Writable, the sequence value for Acked.
         WaitOutcome outcome{};
         Drop drop_callbacks     = nullptr;
+        Offer offer             = nullptr;  ///< Only a receive operation can consume a borrowed span.
         StreamWait* next_active = nullptr;
         StreamWait* prev_active = nullptr;
         bool active             = false;  ///< On a slot's active list.
