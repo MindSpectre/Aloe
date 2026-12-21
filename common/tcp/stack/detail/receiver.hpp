@@ -8,9 +8,11 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 #include <detail/ack_policy.hpp>
@@ -58,7 +60,8 @@ namespace aloe::tcp::detail {
         }
 
         /// One datagram IP sorted out, at the context's stamp; the packet is moved out when it is held.
-        void on_datagram(Datagram& datagram) noexcept {
+        template <typename Handler>
+        void on_datagram(Datagram& datagram, Handler* handler) noexcept {
             ++context_.counters.segments_received;
             // Check the whole segment before l4() forms its span. Every trim below only narrows this range.
             const std::uint32_t l4_offset = std::uint32_t{datagram.l3_offset} + datagram.l3_length;
@@ -144,13 +147,18 @@ namespace aloe::tcp::detail {
                 receive_time_wait(block, datagram, segment);
                 return;
             }
-            receive_synchronized(block, datagram, segment);
+            receive_synchronized(block, datagram, segment, handler);
         }
 
         /// Advances the held payload's front by `count` bytes, freeing packets as they empty; a window that at least
         /// doubles queues an update (`ReceiveWindow::update_due`).
         void consume(ControlBlock& block, const std::size_t count) noexcept {
             block.receive.consume(context_.pool, count);
+            update_window(block);
+        }
+
+    private:
+        void update_window(ControlBlock& block) noexcept {
             const bool receiving =
                 block.state == State::Established || block.state == State::FinWait1 || block.state == State::FinWait2;
             if (!receiving) {
@@ -161,7 +169,6 @@ namespace aloe::tcp::detail {
             }
         }
 
-    private:
         /// What the sequence check made of a segment.
         enum class Sequenced : std::uint8_t {
             Refused,   ///< It goes no further: dropped, counted and answered (`answer_refused`), a RST in silence,
@@ -353,7 +360,11 @@ namespace aloe::tcp::detail {
         }
 
         /// A segment on a synchronized connection, in RFC 9293's order; each step may end it.
-        void receive_synchronized(ControlBlock& block, Datagram& datagram, Segment segment) noexcept {
+        template <typename Handler = std::nullptr_t>
+        void receive_synchronized(ControlBlock& block,
+                                  Datagram& datagram,
+                                  Segment segment,
+                                  Handler* handler = nullptr) noexcept {
             const bool rst         = segment.header.flags.has(wire::TcpFlag::Rst);
             // The SYN as it arrived: the sequence check's trim clears the flag of one that overlaps RCV.NXT. A segment
             // that carries both is a RST, as Linux's tcp_validate_incoming takes its RST bit first at every step.
@@ -495,7 +506,7 @@ namespace aloe::tcp::detail {
                 answer_refused(block, segment);
                 return;
             }
-            if (segment.payload_length > 0 && !receive_payload(block, datagram, segment)) {
+            if (segment.payload_length > 0 && !receive_payload(block, datagram, segment, handler)) {
                 return;
             }
 
@@ -763,7 +774,9 @@ namespace aloe::tcp::detail {
          * consumed. A connection that holds something above a gap takes `receive_below_held` instead. False when
          * refused.
          */
-        [[nodiscard]] bool receive_payload(ControlBlock& block, Datagram& datagram, const Segment& segment) noexcept {
+        template <typename Handler>
+        [[nodiscard]] bool
+        receive_payload(ControlBlock& block, Datagram& datagram, const Segment& segment, Handler* handler) noexcept {
             if (block.receive.closed()) {  // the peer's sequence space ended at its FIN, whatever state we are in
                 ++context_.counters.dropped_unexpected;
                 ack_now(block, Edge::Restate);
@@ -777,21 +790,56 @@ namespace aloe::tcp::detail {
                 ack_now(block, Edge::Restate);
                 return false;
             }
+            if constexpr (!std::is_same_v<Handler, std::nullptr_t>) {
+                // Deliver only after the opening event has been drained. A FIN must stay ordered with its data.
+                if (block.state == State::Established && block.owned && !block.events.accepted() &&
+                    !block.events.connected() && !segment.header.flags.has(wire::TcpFlag::Fin) &&
+                    block.receive.can_offer(context_.pool)) {
+                    offer_payload(block, datagram, segment, *handler);
+                    return true;
+                }
+            }
             if (!block.receive.hold(context_.pool, datagram.packet, segment.frame_offset, segment.payload_length)) {
                 ++context_.counters.dropped_no_node;
                 ack_now(block, Edge::Restate);
                 return false;
             }
-            // In-order data held moves keepalive's stamp whatever its ACK, as Linux's `tcp_event_data_recv` writes
-            // `lrcvtime`: an old ACK did not move it at the ACK step.
-            block.keepalive.heard(context_.now);
             lifecycle_.raise(block, stream::Event::Readable);
+            accepted_payload(block, segment);
+            return true;
+        }
+
+        /// Before a handler can send, RCV.NXT and ACK policy must already cover the whole segment. Count the
+        /// borrowed bytes against the advertised window until the handler returns its consumed prefix.
+        template <typename Handler>
+        void offer_payload(ControlBlock& block, Datagram& datagram, const Segment& segment, Handler& handler) noexcept {
+            const auto bytes = std::span<const std::byte>{datagram.packet.data()}.subspan(segment.frame_offset,
+                                                                                          segment.payload_length);
+            block.receive.begin_offer(segment.payload_length);
+            accepted_payload(block, segment);
+            const std::size_t used = std::invoke(handler, block.stack.connection(block.index), std::span{bytes});
+            if (!block.taken || !block.owned) {
+                return;  // The handler released its handle.
+            }
+            assert(used <= bytes.size() && "handler consumed more than offered");
+            const auto consumed = used <= bytes.size() ? used : std::size_t{0};
+            block.receive.finish_offer(
+                context_.pool, datagram.packet, segment.frame_offset, static_cast<std::uint16_t>(consumed));
+            if (consumed < bytes.size()) {
+                lifecycle_.raise(block, stream::Event::Readable);
+            }
+            if (consumed != 0) {
+                update_window(block);
+            }
+        }
+
+        void accepted_payload(ControlBlock& block, const Segment& segment) noexcept {
+            block.keepalive.heard(context_.now);
             // A full-sized segment is the connection's `payload_mss()`: the peer's MSS or ours, less the timestamp
             // option.
             const AckPolicy::Ack ack = block.ack_policy.on_data(
                 segment.payload_length, block.payload_mss(), block.receive.next(), false, context_.delay_acks);
             acknowledge(block, segment.cut_at_edge ? AckPolicy::Ack::Now : ack);  // the peer resends the tail sooner
-            return true;
         }
 
         /**
