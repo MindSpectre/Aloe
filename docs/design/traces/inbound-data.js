@@ -86,7 +86,7 @@ Aloe.trace({
       "from": "ipv4",
       "call": "Stack::process",
       "at": "common/tcp/stack/tcp_stack.hpp",
-      "text": "The TCP brick takes the list and records the stamp."
+      "text": "This trace uses queued delivery. The TCP brick takes the list and records the stamp. The optional third argument to process offers eligible in-order bytes directly to a callback."
     },
     {
       "lane": "receiver",
@@ -100,7 +100,7 @@ Aloe.trace({
       "lane": "receiver",
       "call": "ReceiveQueue::hold",
       "at": "common/tcp/connection/detail/receive_queue.hpp",
-      "text": "receive_payload checks that the peer has not closed, that nothing waits above a gap and that the connection holds fewer than receive_segments packets. The first packet uses the connection's reserved node. hold() records its payload length and offset of 66 bytes, leaving the shared pool untouched. RCV.NXT and the unread count move by 1000. Nothing was copied.",
+      "text": "receive_payload checks that the peer has not closed, that nothing waits above a gap and that the connection holds fewer than receive_segments packets. With queued delivery, hold() moves the packet handle into the connection's reserved node and records the payload length and offset of 66 bytes. A direct handler consuming all the bytes would leave the reserve untouched. RCV.NXT and the unread count move by 1000. Nothing was copied.",
       "set": {
         "packets": {
           "P1": "1000 bytes · receive queue, held at offset 66"

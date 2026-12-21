@@ -210,6 +210,41 @@ another queue: each loop sets `net::LearnedNeighboursConfig::report_unsolicited_
 reports to the other loops' `ip.apply_resolution`, as the [net page](net.md) describes. Static bricks have nothing to
 forward: each knows its neighbours from its own table.
 
+### Direct application delivery
+
+The two-argument `process` keeps the queue and event interface. An application that owns the loop can
+pass a third argument to handle new in-order bytes immediately. In the loop above, replace the TCP
+receive call with this one and keep the event drain, including `echo(c)` on `Readable` or `Writable`.
+
+```cpp
+tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now,
+            [](Tcp::ConnectionType& c, std::span<const std::byte> bytes) noexcept -> std::size_t {
+                return c.try_send(bytes);
+            });
+```
+
+This handler echoes the prefix it can send. The return value counts bytes the application consumed.
+The span refers to the received packet and expires when the handler returns. A TCP segment may contain
+a partial message or several messages. Parse the stream accordingly. Each offered span starts after all
+previously consumed data, and the stack may call the handler several times in one burst.
+
+- Return `bytes.size()` to consume everything. TCP returns the packet without taking a receive node
+  or raising a new `Readable` event. An ACK of earlier data can still raise `Acked` or `Writable`.
+- Return a smaller count, including zero, to leave a suffix. TCP moves the packet handle into the
+  receive queue, stores the remaining offset and length and raises `Readable`. The next payload joins
+  the queue until the application drains it. The handler does not see the same bytes a second time.
+- The offer requires an owned, established connection whose opening event has been drained, no
+  unread or reassembly backlog, no FIN on this segment and capacity to keep a possible suffix.
+  The other cases follow the ordinary receive rules. Keep polling events, including close and error
+  notifications. The runtime continues using queued delivery.
+
+The callback runs synchronously on the shard and must be nonthrowing. It can send a reply on the
+connection. The reply acknowledges the accepted segment, with the offered bytes charged to the receive
+window until the callback returns. The normal window update rule then applies to the consumed prefix.
+The borrowed span is separate from `c.unread()`. Do not pass its length to `c.consume()`. Do not
+reenter the loop, call stack operations recursively, advance timers or retain the span. A release
+invalidates the connection handle as usual.
+
 ### As tasks
 
 The [runtime](runtime.md) writes this loop for you. `runtime::TcpStack` composes the IP brick,

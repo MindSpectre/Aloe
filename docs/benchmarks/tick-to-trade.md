@@ -1082,6 +1082,50 @@ In a separate control, a 2 ms pause before tick 102 with ACKs every four orders 
 versions to send a tail probe repeating order 101 in all five pairs. The original two attempts
 had no probe trace, so their exact cause is unknown. The timing tables cover clean runs only.
 
+### Direct receive delivery on 2026-12-21
+
+A separate ring experiment on polaris at `fa4b1a7` compared the [direct callback](../architecture/tcp.md#direct-application-delivery)
+with the two-argument receive loop in the same executable and with lwIP 2.2.1 using its raw callbacks.
+The interval begins after the device returns a frame on CPU 2 and ends when TX accepts the response.
+CPU 3 drives the venue. Each tick carries a round number and acknowledges the preceding order on its flow.
+The application reads the number and writes a 128-byte order. This experiment omits the stock benchmark's
+venue handoff and application fold. Its absolute latency belongs to this workload only.
+
+The [matrix](results/2026-12-21-fa4b1a7-delivery.csv) below shows the median of 12 run medians
+in ns, 131,072 measured ticks per run after at least 16,384 warm-ups. The input is 64 bytes.
+There is one request in progress globally. The first four rows rotate after every response.
+Two [controls](results/2026-12-21-fa4b1a7-controls.csv) with eight runs each separate connection
+count from how often traffic changes connections.
+
+| Established flows and access order | Queued | Direct | lwIP |
+|---|---:|---:|---:|
+| 1 | 340 | 320 | 270 |
+| 16, cyclic | 320 | 300 | 280 |
+| 256, cyclic | 320 | 295 | 710 |
+| 4,096, cyclic | 330 | 310 | 9340 |
+| 4,096, one active | 310 | 300 | 240 |
+| 4,096, uniform random | 320 | 310 | 10855 |
+
+Across six runs counting instructions separately, one flow retired 4,826 instructions per response
+through the queue and 4,674 through the handler. The 24-byte receive node includes the 8-byte packet
+handle. No payload copy is involved in queueing. Probes around insertion and consumption counted 97
+and 170 instructions respectively, including packet release in the second interval. Direct delivery still
+returns the packet, measured at 52 instructions. Each interval includes about seven instructions of
+probe cost. The net 152-instruction saving comes from the two endpoints of the whole response.
+
+The ordinary loop compiled alone against `4f2eec6` and `fa4b1a7` measured 4813
+and 4826 instructions respectively, with p50 of 330 and
+330 ns. In the matrix the callback improved the 64-byte single-flow median in all
+12 pairs. Both paths measured 550 ns at p99. For a 1,448-byte input, p50 moved from 480 to 460 ns
+and p99 from 785 to 815 ns. The [paired results](results/2026-12-21-fa4b1a7-pairs.csv)
+also include 16 consecutive ticks per flow.
+
+lwIP looks up an active connection in a list and moves each match to the front. Strict rotation through
+thousands of connections is an especially costly order for that search. The comparison uses lwIP's
+internal heap, a custom receive pbuf and copied output. All paths use software checksums, static
+neighbors, timestamps, SACK permission and window scaling. The machine was shared. The results do
+not measure physical NIC latency, simultaneous requests or throughput.
+
 ## Tracking regressions
 
 Every step of phase 2 reruns both baseline commands on the same machine and the same cores, and commits both
