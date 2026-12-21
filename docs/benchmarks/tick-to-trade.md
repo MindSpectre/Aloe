@@ -1126,6 +1126,51 @@ internal heap, a custom receive pbuf and copied output. All paths use software c
 neighbors, timestamps, SACK permission and window scaling. The machine was shared. The results do
 not measure physical NIC latency, simultaneous requests or throughput.
 
+### Single-operation send on 2026-12-21
+
+At `a8749e6` the [in-place writer](../architecture/tcp.md#sending-one-segment-in-place)
+encodes a 128-byte order in a single call. The adopted application at `e551c49` used
+`prepare(128)`, filled the packet and called `commit(128)`. Both receive the 64-byte tick
+directly. The runtime completes one receive and rearms it after each tick.
+
+The [series](results/2026-12-21-a8749e6-send.csv) and [paired differences](results/2026-12-21-a8749e6-send-pairs.csv)
+use one established tick at a time in round-robin order on DPDK software rings, on CPUs 2 and 3
+of the Ryzen 5 7600X. The table reads baseline → candidate. Timing starts at RX return.
+TX ends at device acceptance and step includes the remaining application and loop work.
+Each timing entry is the median of ten run percentiles over 131,072 exchanges each. Instruction
+counts are medians of five run medians over 65,536 exchanges each. Every run discards 16,384
+warm-ups. Positive paired savings favor the candidate. A difference near 10 ns is about one
+clock step. This workload excludes wire latency and measures one outstanding request globally.
+
+| Application | Flows | TX p50 ns | TX p99 ns | Step p50 ns | Step p99 ns | Step instructions |
+|---|---:|---:|---:|---:|---:|---:|
+| Brick | 1 | 320 → 320 | 510 → 505 | 340 → 340 | 525 → 525 | 4,725 → 4,507 |
+| Brick | 16 | 290 → 310 | 520 → 495 | 310 → 320 | 540 → 505 | 4,726 → 4,508 |
+| Brick | 256 | 290 → 310 | 540 → 505 | 310 → 320 | 550 → 515 | 4,736 → 4,518 |
+| Brick | 4,096 | 300 → 310 | 585 → 650 | 310 → 330 | 605 → 665 | 4,736 → 4,518 |
+| Runtime | 1 | 360 → 350 | 580 → 560 | 400 → 400 | 680 → 660 | 5,750 → 5,532 |
+| Runtime | 16 | 350 → 345 | 590 → 570 | 400 → 400 | 690 → 670 | 5,805 → 5,587 |
+| Runtime | 256 | 360 → 350 | 590 → 580 | 410 → 410 | 690 → 680 | 5,827 → 5,609 |
+| Runtime | 4,096 | 395 → 365 | 830 → 750 | 465 → 425 | 965 → 855 | 5,827 → 5,609 |
+
+At 256 connections the writer removed 218 instructions in the brick
+and 218 in the runtime over the entire step. The original two calls
+on the changed implementation saved 14 instructions in the runtime.
+This control matters because extracting the common helpers in an earlier trial added 57
+instructions to the old path. The recorded implementation keeps the packet local and inlines the
+shared helpers. The `base`, `split` and `send` rows denote the adopted implementation,
+the old calls on the candidate, and the new writer respectively. The `lwip` rows use the
+2.2.1 raw callback. Strict round-robin traffic is unfavorable to its active list.
+
+The instruction count fell in every cell. Latency depended on the build. With separate
+executables the brick step median rose from 310 to 320 ns at 256 flows and from 310 to
+330 ns at 4,096. A [same-binary control](results/2026-12-21-a8749e6-send-layout.csv) chose between the two
+calls in a single executable on this branch. It saved 195 instructions in both applications
+and reduced the brick median from 320 to 300 ns and from 310 to 300 ns respectively, winning
+eight of eight pairs at each size. Its runtime step median was unchanged at 256. This reversal
+precludes a general brick latency claim. The control used eight timing and four counter pairs
+per condition with the same sample sizes.
+
 ### Runtime direct receive on 2026-12-21
 
 At `46fec15` the [receive sender](../architecture/runtime.md#direct-receive) can build a reply during
