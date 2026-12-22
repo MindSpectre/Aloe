@@ -128,7 +128,7 @@ namespace aloe::tcp::detail {
                                      const std::optional<std::uint32_t> echo,
                                      const std::span<const std::byte> sack) noexcept {
             const Sequence ack = header.acknowledgement;
-            if (sack.empty() && ordinary_ack(block, header)) {
+            if (sack.empty() && ordinary_ack(block, header)) [[likely]] {
                 if (payload_length > 0 && ack == block.send.una && block.send.scaled(header.window) == block.send.wnd) {
                     // No credit changed. Still record WL1/WL2 so older segments cannot change the window.
                     block.rack.on_ack(ack, block.send.nxt, false);
@@ -136,10 +136,45 @@ namespace aloe::tcp::detail {
                     block.probe.answered();
                     return {};
                 }
-                if (ack == block.send.nxt && ack.after(block.send.una)) {
+                if (ack == block.send.nxt && ack.after(block.send.una)) [[likely]] {
                     return acknowledge_flight(block, header, echo);
                 }
             }
+            return general_ack(block, header, payload_length, echo, sack);
+        }
+
+        /**
+         * The end of an acceptable ACK, after its window update: the peer answered, so the probes' count and stamp
+         * clear (`ZeroWindowProbe::answered`). A window that opened ends probing; a zero window with nothing in flight
+         * starts it: in Established or CloseWait whether or not the application has data, and in any state while a
+         * FIN the window did not cover waits in the queue (`shutdown_write`). A FIN that never left must wait for the
+         * window again if it closed during a local wait.
+         */
+        void update_probing(ControlBlock& block) noexcept {
+            block.probe.answered();
+            if (block.probing()) {
+                if (block.send.wnd > 0) {
+                    transmitter_.disarm(block);
+                }
+                return;
+            }
+            if (block.send.wnd == 0 && !transmitter_.in_flight(block) &&
+                (!block.queue.empty() || block.state == State::Established || block.state == State::CloseWait)) {
+                if (block.awaiting_send()) {
+                    transmitter_.disarm(block);
+                }
+                transmitter_.start_probing(block);
+            }
+        }
+
+    private:
+        /// ACKs with outstanding data, selective reports, recovery or probe work take the full path.
+        [[nodiscard]] Outcome general_ack(ControlBlock& block,
+                                          const wire::TcpHeader& header,
+                                          const std::uint16_t payload_length,
+                                          const std::optional<std::uint32_t> echo,
+                                          const std::span<const std::byte> sack) noexcept {
+            const Sequence ack                = header.acknowledgement;
             const std::size_t writable_before = transmitter_.writable_bytes(block);
             const Found found{.state    = block.recovery.state(),
                               .reported = block.queue.reported_bytes(),
@@ -216,31 +251,6 @@ namespace aloe::tcp::detail {
             return outcome;
         }
 
-        /**
-         * The end of an acceptable ACK, after its window update: the peer answered, so the probes' count and stamp
-         * clear (`ZeroWindowProbe::answered`). A window that opened ends probing; a zero window with nothing in flight
-         * starts it: in Established or CloseWait whether or not the application has data, and in any state while a
-         * FIN the window did not cover waits in the queue (`shutdown_write`). A FIN that never left must wait for the
-         * window again if it closed during a local wait.
-         */
-        void update_probing(ControlBlock& block) noexcept {
-            block.probe.answered();
-            if (block.probing()) {
-                if (block.send.wnd > 0) {
-                    transmitter_.disarm(block);
-                }
-                return;
-            }
-            if (block.send.wnd == 0 && !transmitter_.in_flight(block) &&
-                (!block.queue.empty() || block.state == State::Established || block.state == State::CloseWait)) {
-                if (block.awaiting_send()) {
-                    transmitter_.disarm(block);
-                }
-                transmitter_.start_probing(block);
-            }
-        }
-
-    private:
         /// Keep recovery, probes, pending RACK work, zero windows and deferred sends on the general path.
         /// A bare ACK of SND.UNA still goes through duplicate classification even when this holds.
         [[nodiscard]] static bool ordinary_ack(const ControlBlock& block, const wire::TcpHeader& header) noexcept {
@@ -261,7 +271,7 @@ namespace aloe::tcp::detail {
             const Acknowledged done  = acknowledge_data(block, ack, echo, block.queue.highest_reported());
             assert(block.queue.empty() && "everything sent was acknowledged and no FIN waits");
             block.rack.on_ack(ack, block.send.nxt, false);
-            if (done.reordering) {
+            if (done.reordering) [[unlikely]] {
                 block.rack.see_reordering();
                 ++context_.counters.reordering_seen;
             }
@@ -555,14 +565,14 @@ namespace aloe::tcp::detail {
          * (`echo_before`). One such entry never resent that lies below `highest`, the highest sequence reported
          * before this ACK, filled a hole: reordering, as Linux's `tcp_check_sack_reordering` sees it there.
          */
-        [[nodiscard]] Cumulative acknowledge(ControlBlock& block,
-                                             const Sequence ack,
-                                             const std::optional<std::uint32_t> echo,
-                                             const std::optional<Sequence> highest) noexcept {
-            Cumulative cumulative{};
-            const bool sack  = block.sack.in_use();
-            cumulative.freed = transmitter_.acknowledge(
-                block, ack, [this, &block, &cumulative, sack, echo, highest](const SentNode& entry) noexcept {
+        [[nodiscard, gnu::always_inline]] Cumulative acknowledge(ControlBlock& block,
+                                                                 const Sequence ack,
+                                                                 const std::optional<std::uint32_t> echo,
+                                                                 const std::optional<Sequence> highest) noexcept {
+            bool reordering   = false;
+            const bool sack   = block.sack.in_use();
+            const Freed freed = transmitter_.acknowledge(
+                block, ack, [this, &block, &reordering, sack, echo, highest](const SentNode& entry) noexcept {
                     if (!sack) {
                         return;
                     }
@@ -572,13 +582,11 @@ namespace aloe::tcp::detail {
                                        resent,
                                        resent && echo_before(block, echo, entry.sent),
                                        context_.now);
-                    cumulative.reordering =
-                        cumulative.reordering || (!resent && highest && entry.first.before(*highest));
+                    reordering = reordering || (!resent && highest && entry.first.before(*highest));
                 });
             block.send.count_acked(static_cast<std::uint32_t>(ack - block.send.una));  // Linux's bytes_acked
             block.send.una = ack;
-            cumulative.rtt = on_acknowledged(block, cumulative.freed, echo);
-            return cumulative;
+            return {.freed = freed, .reordering = reordering, .rtt = on_acknowledged(block, freed, echo)};
         }
 
         /// The ACK's echo names a transmission older than the one at `sent`: the ACK cannot be for that transmission.
@@ -635,10 +643,11 @@ namespace aloe::tcp::detail {
         /// (`acknowledge`). Returns what the policy reads of it, should it hear of this ACK (`update_recovery`), with
         /// the window's use as the sends recorded it (`WindowUse`), before anything this ACK lets out; and whether it
         /// showed reordering.
-        [[nodiscard]] Acknowledged acknowledge_data(ControlBlock& block,
-                                                    const Sequence ack,
-                                                    const std::optional<std::uint32_t> echo,
-                                                    const std::optional<Sequence> highest) noexcept {
+        [[nodiscard, gnu::always_inline]] Acknowledged
+        acknowledge_data(ControlBlock& block,
+                         const Sequence ack,
+                         const std::optional<std::uint32_t> echo,
+                         const std::optional<Sequence> highest) noexcept {
             const std::uint32_t flight_before = block.send.flight();
             const auto acked                  = static_cast<std::uint32_t>(ack - block.send.una);
             const Cumulative cumulative       = acknowledge(block, ack, echo, highest);

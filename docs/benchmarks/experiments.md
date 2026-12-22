@@ -14,14 +14,22 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `e551c49` | Persistent receive, `4fd9862` | Adopted from `experiment/persistent-receive` | [Reader](../architecture/runtime.md#persistent-receive) · [Measurements](tick-to-trade.md#persistent-receive-on-2026-12-21) |
 | `8f0f7bb` | Empty packet cleanup, `31f4ceb` | Adopted from `experiment/empty-packet` | [Measurements](tick-to-trade.md#empty-packet-cleanup-on-2026-12-22) |
 | `8f0f7bb` | In-place retransmission nodes, `d685869` | Adopted from `experiment/retransmission-node` | [Measurements](tick-to-trade.md#retransmission-node-reuse-on-2026-12-22) |
+| `39a1f81` | Skip surplus credit checks, `7e039c4` | Adopted from `experiment/ack-credit` | [Credit](tick-to-trade.md#ack-credit-after-a-full-drain-on-2026-12-22) |
+| `39a1f81` | Separate ordinary ACK handling, `0d07209` | Adopted from `experiment/ack-boundaries` | [Dispatch](tick-to-trade.md#ack-dispatch-retirement-and-delivery-samples-on-2026-12-22) |
+
+## ACK credit and dispatch adopted on 2026-12-22
+
+The current baseline combines `fcb0d77` and `4915695`. The one-flow direct brick used
+3,943 instructions to TX, down from 4,153. The two changes overlap by seven instructions.
+Median TX latency in the software ring moved from 290 to 270 ns for the brick and held at
+300 ns for the persistent runtime. Use the combined implementation as the next control.
 
 ## Packet and node baseline adopted on 2026-12-22
 
-The current baseline combines `aed5b9c` and `aa5ed2e`. Both started at `8f0f7bb`.
+The merge at `39a1f81` combined `aed5b9c` and `aa5ed2e`. Both started at `8f0f7bb`.
 In the previous combined trial, the direct brick used 4,153 instructions to TX for one active
 connection, down from 4,455. The persistent runtime used 4,345, down from 4,753. The savings
 overlap because an in-place queue entry also removes work on empty packet handles.
-Use the combined implementation as the parent and control for new experiments.
 
 ## In-place send and persistent receive adopted on 2026-12-22
 

@@ -382,7 +382,8 @@ namespace aloe::tcp::detail {
          * frees ends without leaving (`settle_pending_probe`). Called before SND.UNA moves.
          */
         template <std::invocable<const SentNode&> Each>
-        [[nodiscard]] Freed acknowledge(ControlBlock& block, const Sequence ack, Each&& each) noexcept {
+        [[nodiscard, gnu::always_inline]] Freed
+        acknowledge(ControlBlock& block, const Sequence ack, Each&& each) noexcept {
             const Freed freed = block.queue.acknowledge(send_pool_, ack, block.send.una, std::forward<Each>(each));
             if (block.awaiting_send() && freed.length != 0) {
                 disarm(block);  // the pending head was acknowledged, even if another entry follows it

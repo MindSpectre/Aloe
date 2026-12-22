@@ -142,14 +142,14 @@ namespace aloe::tcp::detail {
          * or when the device returns them. Called before SND.UNA moves.
          */
         template <std::invocable<const Entry&> Each>
-        [[nodiscard]] Freed
+        [[nodiscard, gnu::always_inline]] Freed
         acknowledge(Pool& pool, const wire::TcpSequence ack, const wire::TcpSequence una, Each&& each) noexcept {
             // A complete ACK of one original data segment has no marks to settle or copy to reconcile.
-            if (chain_.count == 1) {
+            if (chain_.count == 1) [[likely]] {
                 const Entry& front = pool.node(chain_.head);
                 if (front.first == una && front.first + front.length == ack && front.length == front.payload &&
                     front.payload > 0 && front.transmits == 1 && !front.reported && !front.lost && !front.waiting &&
-                    front.copy.empty()) {
+                    front.copy.empty()) [[likely]] {
                     each(front);
                     const Freed single{.length            = front.length,
                                        .resent            = false,
@@ -163,56 +163,7 @@ namespace aloe::tcp::detail {
                     return single;
                 }
             }
-            Freed freed{};
-            std::uint32_t control  = 0;  // the SYN and FIN sequence space of the entries freed
-            std::uint32_t reported = 0;  // the payload `ack` covers of entries a block reported: delivered already
-            while (!chain_.empty()) {
-                reconcile(pool, chain_.head);
-                Entry& entry                = pool.node(chain_.head);
-                const wire::TcpSequence end = entry.first + entry.length;
-                if (end.after(ack)) {
-                    if ((entry.reported || entry.lost) && ack.after(entry.first)) {  // marked data, covered in part
-                        const auto covered = static_cast<std::uint32_t>(ack - later(entry.first, una));
-                        if (entry.reported) {
-                            reported        += covered;
-                            reported_bytes_ -= covered;
-                        }
-                        if (entry.lost) {
-                            lost_bytes_ -= covered;
-                        }
-                    }
-                    break;
-                }
-                const std::uint32_t remaining = outstanding(entry, una);
-                if (entry.reported) {
-                    reported        += remaining - (entry.length - entry.payload);
-                    reported_bytes_ -= remaining;
-                    --reported_segments_;
-                } else {
-                    each(std::as_const(entry));
-                }
-                if (entry.lost) {
-                    lost_bytes_ -= remaining;
-                }
-                if (entry.waiting) {
-                    --waiting_segments_;  // its resend is moot
-                }
-                if (freed.length == 0) {
-                    freed.sent = entry.sent;  // the oldest entry freed
-                }
-                freed.length            += entry.length;
-                freed.resent             = freed.resent || entry.transmits != 1;
-                freed.newest_sent        = entry.sent;
-                freed.delivered_at_send  = entry.delivered_at_send;
-                freed.app_limited        = entry.app_limited;
-                control                 += entry.length - entry.payload;
-                pool.release_front(chain_);
-            }
-            if (const auto covered = static_cast<std::uint32_t>(ack - una); covered > control + reported) {
-                delivered_ += covered - control - reported;
-            }
-            acknowledged_ = ack;
-            return freed;
+            return acknowledge_range(pool, ack, una, each);
         }
 
         /// A transmission of `entry` left: stamped, and on the queue too when it carries payload. A resend, the second
@@ -519,6 +470,62 @@ namespace aloe::tcp::detail {
         }
 
     private:
+        /// Marked, partially acknowledged or multiple entries need reconciliation and accounting.
+        template <typename Each>
+        [[nodiscard]] Freed
+        acknowledge_range(Pool& pool, const wire::TcpSequence ack, const wire::TcpSequence una, Each& each) noexcept {
+            Freed freed{};
+            std::uint32_t control  = 0;  // the SYN and FIN sequence space of the entries freed
+            std::uint32_t reported = 0;  // the payload `ack` covers of entries a block reported: delivered already
+            while (!chain_.empty()) {
+                reconcile(pool, chain_.head);
+                Entry& entry                = pool.node(chain_.head);
+                const wire::TcpSequence end = entry.first + entry.length;
+                if (end.after(ack)) {
+                    if ((entry.reported || entry.lost) && ack.after(entry.first)) {  // marked data, covered in part
+                        const auto covered = static_cast<std::uint32_t>(ack - later(entry.first, una));
+                        if (entry.reported) {
+                            reported        += covered;
+                            reported_bytes_ -= covered;
+                        }
+                        if (entry.lost) {
+                            lost_bytes_ -= covered;
+                        }
+                    }
+                    break;
+                }
+                const std::uint32_t remaining = outstanding(entry, una);
+                if (entry.reported) {
+                    reported        += remaining - (entry.length - entry.payload);
+                    reported_bytes_ -= remaining;
+                    --reported_segments_;
+                } else {
+                    each(std::as_const(entry));
+                }
+                if (entry.lost) {
+                    lost_bytes_ -= remaining;
+                }
+                if (entry.waiting) {
+                    --waiting_segments_;  // its resend is moot
+                }
+                if (freed.length == 0) {
+                    freed.sent = entry.sent;  // the oldest entry freed
+                }
+                freed.length            += entry.length;
+                freed.resent             = freed.resent || entry.transmits != 1;
+                freed.newest_sent        = entry.sent;
+                freed.delivered_at_send  = entry.delivered_at_send;
+                freed.app_limited        = entry.app_limited;
+                control                 += entry.length - entry.payload;
+                pool.release_front(chain_);
+            }
+            if (const auto covered = static_cast<std::uint32_t>(ack - una); covered > control + reported) {
+                delivered_ += covered - control - reported;
+            }
+            acknowledged_ = ack;
+            return freed;
+        }
+
         /// The later of two sequence numbers, in serial arithmetic.
         [[nodiscard]] static wire::TcpSequence later(const wire::TcpSequence one,
                                                      const wire::TcpSequence other) noexcept {
