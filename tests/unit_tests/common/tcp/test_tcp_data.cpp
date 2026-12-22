@@ -1255,6 +1255,47 @@ TEST_P(TcpSend, ReleaseWithAPreparationOpenLeaksNothing) {
     EXPECT_EQ(free_packets(port), initial);
 }
 
+TEST_P(TcpSend, DrainingTheFlightComparesPartialCreditWithTheAcceptedWindow) {
+    peer_.spec().window = 100;
+    auto* c             = open_active(peer_);
+    ASSERT_NE(c, nullptr);
+    for (const auto advertised : std::array<std::uint16_t, 3>{40, 41, 39}) {
+        ASSERT_EQ(c->writable_bytes(), 100U);
+        ASSERT_EQ(c->try_send(aloe::frames::pattern(60)), 60U);
+        const auto frames = collect_queued();
+        ASSERT_EQ(frames.size(), 1U);
+        ASSERT_EQ(c->writable_bytes(), 40U);
+        peer_.spec().window = advertised;
+        receive(peer_.ack(frames.front()));
+        const auto event = poll();
+        ASSERT_TRUE(event);
+        EXPECT_TRUE(event->events.acked());
+        EXPECT_EQ(c->writable_bytes(), advertised);
+        EXPECT_EQ(event->events.writable(), advertised > 40U);
+        peer_.spec().window = 100;
+        receive(peer_.ack());
+        const auto update = poll();
+        ASSERT_TRUE(update);
+        EXPECT_TRUE(update->events.writable());
+    }
+}
+
+TEST_P(TcpSend, DrainingTheFlightCannotRaiseCreditDuringAnOpenPreparation) {
+    auto* c = open_active(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(60)), 60U);
+    const auto frames = collect_queued();
+    ASSERT_EQ(frames.size(), 1U);
+    ASSERT_TRUE(c->prepare(10));
+    receive(peer_.ack(frames.front()));
+    const auto event = poll();
+    ASSERT_TRUE(event);
+    EXPECT_TRUE(event->events.acked());
+    EXPECT_FALSE(event->events.writable());
+    EXPECT_EQ(c->writable_bytes(), 0U);
+    EXPECT_TRUE(c->commit(0));
+}
+
 TEST_P(TcpSend, AckProgressRaisesWritableFromZeroAndAcrossAPositiveValue) {
     peer_.spec().window = 100;
     auto* c             = open_active(peer_);

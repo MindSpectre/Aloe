@@ -128,6 +128,22 @@ TEST_P(TcpSendQueue, APartialAckKeepsTheEntryWhole) {
     EXPECT_EQ(tcp_->sent_segment(*c, 0).length, 1000U);
 }
 
+TEST_P(TcpSendQueue, FullDrainReopensTheSingleSendSlot) {
+    configure_tcp({.send_segments = 1});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(8)), 8U);
+    ASSERT_EQ(c->writable_bytes(), 0U);
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    receive(peer_.ack(frames.front()));
+    const auto event = poll();
+    ASSERT_TRUE(event);
+    EXPECT_TRUE(event->events.acked());
+    EXPECT_TRUE(event->events.writable());
+    EXPECT_EQ(c->writable_bytes(), c->payload_mss());
+}
+
 TEST_P(TcpSendQueue, TheSendCapRefusesPrepareAndTheFreeingAckRaisesWritable) {
     configure_tcp({.send_segments = 2});
     auto* c = open_passive(peer_);

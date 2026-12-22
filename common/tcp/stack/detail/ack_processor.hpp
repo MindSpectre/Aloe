@@ -271,7 +271,9 @@ namespace aloe::tcp::detail {
             }
             block.recovery.on_ack(done.info, ack);
             block.probe.answered();
-            return {.advanced = true, .writable = transmitter_.writable_bytes(block) > before};
+            // Credit is capped at one payload MSS. A full offer cannot grow when the flight drains.
+            return {.advanced = true,
+                    .writable = before < done.info.mss && transmitter_.writable_bytes(block) > before};
         }
 
         /// The connection as an ACK found it, before its blocks and its cumulative part.

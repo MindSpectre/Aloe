@@ -1596,6 +1596,12 @@ Linux clears it on entry to `tcp_data_queue`. A Linux sender uses the report to 
 made spurious, as Aloe's own sender does (see the undo above), which keeps a venue's stream fast on a path that
 reorders.
 
+**An ACK raises Writable only when credit grows.** For an ordinary ACK that drains the flight,
+the stack compares the previous credit with the payload MSS already recorded in the delivery
+sample. With a full segment available before the ACK, credit was at its ceiling. Otherwise the
+stack checks the new credit after updating both windows. A partial offer can grow even if it
+was already positive. The ACK still updates recovery, timers and delivery statistics in either case.
+
 **The peer's window comes from current acknowledgements.** `writable_bytes()` is the MSS, within what the two windows allow
 beyond what is out: the peer's window less `unacknowledged()`, and the congestion window less `in_flight()`; it is zero
 at the send cap and while an entry is marked lost and not yet resent. The peer's window is updated by RFC 793's rule, a

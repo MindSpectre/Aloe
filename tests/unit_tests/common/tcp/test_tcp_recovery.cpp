@@ -337,6 +337,26 @@ TEST_P(TcpRecovery, AnOfferTheCongestionWindowCutShortCountsAsTheWindowInUse) {
     EXPECT_EQ(c->congestion_window(), 2920U) << "a window of acknowledged bytes is not reached yet";
 }
 
+TEST_P(TcpRecovery, AFullDrainAfterLimitedTransmitCreditDoesNotRaiseWritableAgain) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_FALSE(c->sack());
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 14600U);
+    const auto sent = collect();
+    ASSERT_EQ(sent.size(), 10U);
+    receive(peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()));
+    const auto limited = poll();
+    ASSERT_TRUE(limited);
+    EXPECT_TRUE(limited->events.writable());
+    ASSERT_EQ(c->writable_bytes(), c->payload_mss());
+    receive(peer_.ack(sent.back()));
+    const auto event = poll();
+    ASSERT_TRUE(event);
+    EXPECT_TRUE(event->events.acked());
+    EXPECT_FALSE(event->events.writable());
+    EXPECT_EQ(c->writable_bytes(), c->payload_mss());
+}
+
 TEST_P(TcpRecovery, LimitedTransmitAllowsTwoSegmentsBeyondTheWindowThenTheThirdDuplicateResendsTheHead) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
