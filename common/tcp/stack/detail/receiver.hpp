@@ -86,25 +86,17 @@ namespace aloe::tcp::detail {
                             .sack_permitted = false,
                             .sack           = {}};
             if (header->data_offset > wire::TcpHeader::size) {
-                const auto options = wire::TcpOptions::parse(std::span<const std::byte>{l4}.subspan(
-                    wire::TcpHeader::size, header->data_offset - wire::TcpHeader::size));
-                if (!options) {
+                const auto bytes = std::span<const std::byte>{l4}.subspan(wire::TcpHeader::size,
+                                                                          header->data_offset - wire::TcpHeader::size);
+                // The complete option list is NOP, NOP, timestamp, length 10. Any other layout,
+                // including a timestamp followed by SACK, still goes through the option walker.
+                if (bytes.size() == wire::TcpOptions::timestamps_size &&
+                    wire::load_be32(bytes.first<4>()) == 0x0101080AU) {
+                    segment.ts_value = wire::load_be32(bytes.subspan<4, 4>());
+                    segment.ts_echo  = wire::load_be32(bytes.subspan<8, 4>());
+                } else if (!parse_options(segment, bytes)) {
                     ++context_.counters.dropped_bad_header;
                     return;
-                }
-                if (header->flags.has(wire::TcpFlag::Syn)) {
-                    // RFC 9293 and RFC 7323: these options mean something only on a SYN.
-                    segment.mss            = options->mss;
-                    segment.window_scale   = options->window_scale;
-                    segment.sack_permitted = options->sack_permitted;
-                }
-                segment.ts_value = options->timestamp_value;
-                segment.ts_echo  = options->timestamp_echo;
-                if (options->sack_at) {
-                    segment.sack =
-                        std::span<const std::byte>{l4}
-                            .subspan(wire::TcpHeader::size)
-                            .subspan(*options->sack_at + 2, options->sack_count * wire::TcpOptions::sack_block_size);
                 }
             }
             if (!checksum_ok(datagram)) {
@@ -203,6 +195,25 @@ namespace aloe::tcp::detail {
                        (header.flags.has(wire::TcpFlag::Fin) ? 1U : 0U);
             }
         };
+
+        [[nodiscard]] static bool parse_options(Segment& segment, const std::span<const std::byte> bytes) noexcept {
+            const auto options = wire::TcpOptions::parse(bytes);
+            if (!options) {
+                return false;
+            }
+            if (segment.header.flags.has(wire::TcpFlag::Syn)) {
+                segment.mss            = options->mss;
+                segment.window_scale   = options->window_scale;
+                segment.sack_permitted = options->sack_permitted;
+            }
+            segment.ts_value = options->timestamp_value;
+            segment.ts_echo  = options->timestamp_echo;
+            if (options->sack_at) {
+                segment.sack =
+                    bytes.subspan(*options->sack_at + 2, options->sack_count * wire::TcpOptions::sack_block_size);
+            }
+            return true;
+        }
 
         /// Opens the receive side once the handshake settled the peer's MSS and the options: RCV.NXT, then the window
         /// with the budget counted in `payload_mss()`. `scaling` is whether both ends offered window scaling: the
@@ -359,11 +370,22 @@ namespace aloe::tcp::detail {
             block.send.peer_shift = peer_shift.value_or(std::uint8_t{0});
         }
 
+        // With no SYN or FIN the payload is the entire sequence space. At RCV.NXT and inside
+        // the offered window it needs neither trimming nor gap processing. PAWS and ACK checks
+        // stay in their usual order on both paths.
+        [[nodiscard]] static bool predictable(const ControlBlock& block, const Segment& segment) noexcept {
+            constexpr wire::TcpFlags ack{wire::TcpFlag::Ack};
+            constexpr wire::TcpFlags data{wire::TcpFlag::Ack, wire::TcpFlag::Psh};
+            const auto next = block.receive.next();
+            return block.state == State::Established && (segment.header.flags == ack || segment.header.flags == data) &&
+                   segment.header.sequence == next && segment.payload_length <= block.window.window(next);
+        }
+
         /// A segment on a synchronized connection, in RFC 9293's order; each step may end it.
         template <typename Handler = std::nullptr_t>
         void receive_synchronized(ControlBlock& block,
                                   Datagram& datagram,
-                                  Segment segment,
+                                  Segment& segment,
                                   Handler* handler = nullptr) noexcept {
             const bool rst         = segment.header.flags.has(wire::TcpFlag::Rst);
             // The SYN as it arrived: the sequence check's trim clears the flag of one that overlaps RCV.NXT. A segment
@@ -412,7 +434,8 @@ namespace aloe::tcp::detail {
 
             // 2. The sequence check against RCV.NXT and the offered edge: refused, in order, above a gap, or at RCV.NXT
             // with no room for its payload, which goes on to the RST, SYN and ACK steps and is refused at step 6.
-            const Sequenced sequenced = accept_sequence(block, segment);
+            const Sequenced sequenced =
+                predictable(block, segment) ? Sequenced::InOrder : accept_sequence(block, segment);
             if (sequenced == Sequenced::Refused) {
                 return;
             }

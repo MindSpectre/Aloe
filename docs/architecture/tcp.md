@@ -987,6 +987,14 @@ connection's SND.NXT + 65535 + 2 (see the note on TIME_WAIT), while its timestam
 timestamps go on from the old connection's. The key is per stack, so per shard: a flow lands on one shard while the
 card's steering stays as it is.
 
+**Predicting an in-order segment.** The receiver decodes an exact twelve-byte list of NOP, NOP
+and one length-ten timestamp option directly. Any other nonempty list takes the full parser.
+On an established connection an ACK, with or without PSH and no other flags, that starts at
+RCV.NXT and fits the offered window goes straight to the in-order case. The checksum, PAWS,
+ACK validation, reassembly and receive budget checks still apply. A gap, overlap, control flag
+or segment beyond the edge takes the full sequence check. The receiver passes its local segment
+by reference so the sequence check can trim that same object.
+
 **The first checks of a segment, in Linux's order.** A segment on a synchronized connection meets its checks in the
 order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 5961's, and each may end it.
 

@@ -160,6 +160,42 @@ TEST_P(TcpTimestamps, PawsDropsAnOlderTimestampAndAcknowledges) {
     EXPECT_EQ(tcp_->counters().dropped_paws, 1U);
 }
 
+TEST_P(TcpTimestamps, AlignedDataStillChecksTheAckAndTrimsAtTheOfferedEdge) {
+    configure_tcp({.receive_segments = 2, .receive_window = 8, .receive_reserved = 0});
+    peer_.set_timestamps(100);
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto next = peer_.snd_nxt();
+    const auto data = aloe::frames::pattern(10);
+    peer_.set_timestamps(300);
+    receive(peer_.segment({aloe::wire::TcpFlag::Ack}, data, next, peer_.rcv_nxt() + 1U));
+    EXPECT_TRUE(c->unread().empty());
+    std::ignore = collect();
+
+    peer_.set_timestamps(200);
+    receive(peer_.data(data));
+    EXPECT_EQ(tcp_->counters().dropped_paws, 0U) << "the refused ACK could not advance TS.Recent";
+    EXPECT_EQ(c->unread().size_bytes(), 8U);
+    const auto reply = collect();
+    ASSERT_EQ(reply.size(), 1U);
+    EXPECT_EQ(reply.front().tcp->acknowledgement, next + 8U);
+    EXPECT_EQ(options_of(reply.front())->timestamp_echo, 200U);
+}
+
+TEST_P(TcpTimestamps, ALookalikeTwelveByteOptionStillUsesTheGeneralParser) {
+    peer_.set_timestamps(100);
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    peer_.set_timestamps(std::nullopt);
+    auto options         = aloe::frames::timestamps_option(200, 0);
+    options[3]           = std::byte{9};
+    peer_.spec().options = options;
+    receive(peer_.data(aloe::frames::pattern(4)));
+    EXPECT_EQ(tcp_->counters().dropped_bad_header, 1U);
+    EXPECT_TRUE(c->unread().empty());
+    EXPECT_TRUE(collect().empty());
+}
+
 TEST_P(TcpTimestamps, ASegmentWithoutTheOptionIsAccepted) {
     peer_.set_timestamps(100);
     auto* c = open_passive(peer_);
