@@ -1126,6 +1126,48 @@ internal heap, a custom receive pbuf and copied output. All paths use software c
 neighbors, timestamps, SACK permission and window scaling. The machine was shared. The results do
 not measure physical NIC latency, simultaneous requests or throughput.
 
+### ACK credit after a full drain on 2026-12-22
+
+The [results](results/2026-12-22-7e039c4-ack-credit.csv) compare `39a1f81` → `7e039c4`. A tick carries 64 bytes and
+acknowledges the previous 128-byte order on its connection. The venue rotates among established
+connections, with one request outstanding globally. The application uses direct delivery and an
+in-place writer. The runtime reader remains parked after each fully consumed tick.
+
+| Application | Flows | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|
+| Brick | 1 | 4,153 → 4,104 | 290 → 280 | 480 → 475 |
+| Brick | 8 | 4,154 → 4,105 | 280 → 280 | 480 → 480 |
+| Brick | 16 | 4,154 → 4,105 | 280 → 280 | 470 → 475 |
+| Brick | 256 | 4,164 → 4,115 | 290 → 290 | 500 → 470 |
+| Runtime | 1 | 4,345 → 4,296 | 300 → 300 | 510 → 505 |
+| Runtime | 8 | 4,358 → 4,309 | 300 → 290 | 520 → 520 |
+| Runtime | 16 | 4,358 → 4,309 | 290 → 290 | 520 → 510 |
+| Runtime | 256 | 4,374 → 4,325 | 300 → 300 | 525 → 535 |
+
+An independent control on the brick holds the acknowledgement number between full advances.
+These rows measure just the tick carrying the advancing ACK. The file also includes the
+intervening ticks and the full loop return.
+
+| Orders acknowledged | Instructions | p50 ns | p99 ns |
+|---:|---:|---:|---:|
+| 1 | 4,160 → 4,111 | 290 → 280 | 470 → 465 |
+| 2 | 4,388 → 4,339 | 300 → 300 | 510 → 505 |
+| 4 | 4,772 → 4,723 | 350 → 350 | 570 → 585 |
+| 8 | 5,540 → 5,491 | 430 → 420 | 670 → 675 |
+
+The `cap` variant skips the second writable-credit calculation when the first already offered
+one payload MSS. A smaller offer still needs both readings. The control is `base`.
+
+The Ryzen 5 7600X runs the stack on CPU 2 and the venue on CPU 3 over DPDK software rings.
+Intervals start at RX return and stop at device TX acceptance. Timing entries are medians of
+eight run percentiles in the ordinary series and six in the control, 131,072 ticks per run.
+Instruction counts are medians of four and three run medians, 65,536 ticks per run. Every run
+discards 16,384 warm-ups. The timing resolution is about 10 ns. Measurements exclude physical
+NIC latency and simultaneous load. Eight attempts across the cadence builds failed the strict
+peer sequence check and were repeated. The tables cover completed runs. In a separate diagnostic
+both the parent and the combined build reproduced the symptom when a tail probe repeated the
+previous order. Those eight attempts did not record probes, so their precise cause is unknown.
+
 ### Empty packet cleanup on 2026-12-22
 
 The [measurements](results/2026-12-22-31f4ceb-packet.csv) compare `8f0f7bb` → `31f4ceb`. This branch contains
