@@ -103,18 +103,8 @@ namespace aloe::tcp::detail {
                 ++context_.counters.dropped_bad_checksum;
                 return;
             }
-            const FlowKey key{
-                .remote = datagram.source, .remote_port = header->source_port, .local_port = header->destination_port};
-            segment.base_hash =
-                lifecycle_.table().base_hash(context_.ip.queue().steering(),
-                                             device::FlowTuple{.source           = datagram.source,
-                                                               .destination      = datagram.destination,
-                                                               .source_port      = header->source_port,
-                                                               .destination_port = header->destination_port,
-                                                               .protocol         = wire::Ipv4Protocol::Tcp},
-                                             datagram.packet.rx().rss_hash);
-            const std::optional<std::uint32_t> found = lifecycle_.table().find(key, segment.base_hash);
-            if (!found) {
+            ControlBlock* const found = lookup(datagram, segment);
+            if (found == nullptr) {
                 const bool opening = header->flags.has(wire::TcpFlag::Syn) && !header->flags.has(wire::TcpFlag::Ack) &&
                                      !header->flags.has(wire::TcpFlag::Rst);
                 if (opening && lifecycle_.table().listening(header->destination_port)) {
@@ -127,7 +117,7 @@ namespace aloe::tcp::detail {
                 }
                 return;
             }
-            ControlBlock& block = context_.blocks[*found];
+            ControlBlock& block = *found;
             // A connection leaves the flow table when it becomes Closed (`Lifecycle::set_closed`), so a segment for a
             // Closed one took the no-connection path above; TimeWait takes its place in the dispatch.
             assert(block.state != State::Closed && "a Closed connection is not in the flow table");
@@ -238,6 +228,32 @@ namespace aloe::tcp::detail {
                 return std::nullopt;
             }
             return std::min(*segment.window_scale, wire::TcpOptions::max_window_scale);
+        }
+
+        [[nodiscard, gnu::always_inline]] ControlBlock* lookup(Datagram& datagram, Segment& segment) noexcept {
+            const FlowKey key{.remote      = datagram.source,
+                              .remote_port = segment.header.source_port,
+                              .local_port  = segment.header.destination_port};
+            // Slots are stable for the stack's lifetime. Recheck membership and the full key
+            // on every hit, including after close, slot reuse and replacement of a TimeWait.
+            if (last_ != nullptr && last_->indexed && last_->key == key) {
+                segment.base_hash = last_->base_hash;
+                return last_;
+            }
+            segment.base_hash =
+                lifecycle_.table().base_hash(context_.ip.queue().steering(),
+                                             device::FlowTuple{.source           = datagram.source,
+                                                               .destination      = datagram.destination,
+                                                               .source_port      = segment.header.source_port,
+                                                               .destination_port = segment.header.destination_port,
+                                                               .protocol         = wire::Ipv4Protocol::Tcp},
+                                             datagram.packet.rx().rss_hash);
+            const std::optional<std::uint32_t> found = lifecycle_.table().find(key, segment.base_hash);
+            if (!found) {
+                return nullptr;
+            }
+            last_ = &context_.blocks[*found];
+            return last_;
         }
 
         [[nodiscard]] static bool checksum_ok(Datagram& datagram) noexcept {
@@ -1205,6 +1221,7 @@ namespace aloe::tcp::detail {
         Lifecycle& lifecycle_;
         AckProcessor& acks_;
         Transmitter& transmitter_;
+        ControlBlock* last_ = nullptr;
     };
 
 }  // namespace aloe::tcp::detail

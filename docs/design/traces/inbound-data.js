@@ -93,7 +93,7 @@ Aloe.trace({
       "from": "stack",
       "call": "Receiver::receive_synchronized",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "The flow table finds the connection, Established. PAWS passes (TS 100 is not older than TS.Recent), and the sequence check finds the payload at RCV.NXT and inside the edge: in order. Its ACK of 1 is acceptable and moves nothing on the send side, where nothing is in flight.",
+      "text": "The receiver finds the established connection. It can reuse its last slot when that slot is indexed and the remote address and both ports match. PAWS passes (TS 100 is not older than TS.Recent), and the sequence check finds the payload at RCV.NXT and inside the edge: in order. Its ACK of 1 is acceptable and moves nothing on the send side, where nothing is in flight.",
       "see": "docs/architecture/tcp.md#design-notes"
     },
     {

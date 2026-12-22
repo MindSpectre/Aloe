@@ -1719,6 +1719,13 @@ with no `shutdown_write()`, resets the connection, which is the truth: something
 2.17; Linux's `__tcp_close`). Whichever row applies, the handle is invalid after `release()`, and no event for the
 connection is raised or delivered again.
 
+**One cached lookup per receiver.** The receiver remembers a pointer to the last slot it found.
+Storage stays fixed for the shard's lifetime. The slot must still be indexed and its current
+remote address and both ports must match. On a hit the receiver uses the slot's stored base
+hash, including when a SYN replaces a connection in TIME-WAIT. A miss takes the normal hash
+and table lookup. Only a successful lookup replaces the pointer. Closing a connection clears
+membership even when its owner keeps the handle.
+
 **The table hashes on its own; placement chooses ports.** The flow table mixes a base hash into its own
 bucket hash. When the card hashes IPv4 TCP tuples and its steering is predictable the base hash is the
 card's RSS hash. Otherwise the table hashes the key in software. A connection must live on the shard whose

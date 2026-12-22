@@ -1026,6 +1026,39 @@ The full matrix flagged differences on individual runs. Three median p99 changes
 The larger differences did not recur in the focused runs. These tests measure the ordinary path over rings.
 Phase 2 still needs a separate throughput and latency comparison against Linux under netem.
 
+### Reusing the last indexed flow on 2026-12-22
+
+The [results](results/2026-12-22-b93f77f-last-flow.csv) compare `d9ad138` → `b93f77f` with the direct brick
+and the persistent runtime. Each 64-byte tick acknowledges the preceding 128-byte order on that
+connection. The peer rotates after the stated number of ticks. There is one request outstanding globally.
+
+| Application | Flows | Ticks per flow | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 3,943 → 3,833 | 270 → 265 | 415 → 400 |
+| Brick | 2 | 1 | 3,943 → 3,957 | 270 → 270 | 410 → 415 |
+| Brick | 8 | 1 | 3,944 → 3,958 | 265 → 260 | 425 → 420 |
+| Brick | 16 | 1 | 3,944 → 3,958 | 270 → 260 | 405 → 415 |
+| Brick | 16 | 16 | 3,944 → 3,833 | 270 → 260 | 405 → 395 |
+| Brick | 256 | 1 | 3,954 → 3,968 | 270 → 270 | 410 → 420 |
+| Runtime | 1 | 1 | 4,135 → 4,025 | 290 → 280 | 440 → 430 |
+| Runtime | 2 | 1 | 4,135 → 4,149 | 290 → 280 | 445 → 455 |
+| Runtime | 8 | 1 | 4,148 → 4,162 | 290 → 280 | 445 → 450 |
+| Runtime | 16 | 1 | 4,148 → 4,162 | 290 → 280 | 450 → 440 |
+| Runtime | 16 | 16 | 4,148 → 4,037 | 290 → 280 | 450 → 430 |
+| Runtime | 256 | 1 | 4,164 → 4,178 | 290 → 290 | 455 → 460 |
+
+The receiver checks current membership and the full key before reusing the last slot. A single hot
+connection saved 110 instructions to TX. Alternating two connections added 14 instructions. The original
+out-of-line control saved 93 on a hit and added 27 on a miss. Inlining this lookup reduced both costs.
+At 16 ticks per flow the first tick switches connections and the following 15 hit. The result file includes
+the two groups separately. The instruction break-even estimate of 14 / (110 + 14) depends on this build.
+
+The file labels the adopted control `base` and this candidate `fi`. Both use software DPDK rings,
+static neighbours, software checksums, timestamps, SACK permission and window scaling. RX return
+to TX acceptance is the main interval. Each cell is the median of three runs of 65,536 replies
+for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
+Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
+
 ### Ordinary ACKs on 2026-12-21
 
 On polaris we tried [#44](https://github.com/MindSpectre/Aloe/issues/44) separately. Advancing RACK

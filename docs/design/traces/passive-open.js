@@ -83,7 +83,7 @@ Aloe.trace({
       "from": "stack",
       "call": "Receiver::on_datagram",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "The header and its options are parsed; the MSS, SACK-permitted and the window scale mean something only on a SYN. The checksum is checked, then the flow key (remote address and port, local port) is looked up in the flow table under the hash the card's RSS gave. No flow, a SYN without ACK, and port 8080 listens: a passive open."
+      "text": "The receiver parses the header and options, checks the checksum and looks for the flow. There is no previous slot to reuse. The table has no entry for the remote address and port and local port. The SYN has no ACK and port 8080 listens, so the receiver starts a passive open."
     },
     {
       "lane": "receiver",
@@ -293,7 +293,7 @@ Aloe.trace({
       "from": "queue",
       "call": "Receiver::receive_synchronized",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "Through Input::receive and Stack::process as the SYN went, the ACK finds its flow this time, a SynReceived block. Its ACK must be of the SYN-ACK exactly, or it is reset. PAWS passes, the sequence check finds it at RCV.NXT, it carries no RST or SYN, accept_ack finds nothing past SND.NXT, and TS.Recent moves. Then receive_ack.",
+      "text": "The table finds the SynReceived block for the ACK. The receiver remembers that slot for the next lookup. Its ACK must be of the SYN-ACK exactly, or it is reset. PAWS passes, the sequence check finds it at RCV.NXT, it carries no RST or SYN, accept_ack finds nothing past SND.NXT, and TS.Recent moves. Then receive_ack.",
       "set": {
         "packets": {
           "P3": "the ACK · Receiver"

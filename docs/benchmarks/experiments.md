@@ -14,15 +14,39 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `e551c49` | Persistent receive, `4fd9862` | Adopted from `experiment/persistent-receive` | [Reader](../architecture/runtime.md#persistent-receive) · [Measurements](tick-to-trade.md#persistent-receive-on-2026-12-21) |
 | `8f0f7bb` | Empty packet cleanup, `31f4ceb` | Adopted from `experiment/empty-packet` | [Measurements](tick-to-trade.md#empty-packet-cleanup-on-2026-12-22) |
 | `8f0f7bb` | In-place retransmission nodes, `d685869` | Adopted from `experiment/retransmission-node` | [Measurements](tick-to-trade.md#retransmission-node-reuse-on-2026-12-22) |
-| `39a1f81` | Skip surplus credit checks, `7e039c4` | Adopted from `experiment/ack-credit` | [Credit](tick-to-trade.md#ack-credit-after-a-full-drain-on-2026-12-22) |
+| `39a1f81` | Skip surplus credit checks, `7e039c4` | Adopted with a caveat from `experiment/ack-credit` | [Credit](tick-to-trade.md#ack-credit-after-a-full-drain-on-2026-12-22) |
 | `39a1f81` | Separate ordinary ACK handling, `0d07209` | Adopted from `experiment/ack-boundaries` | [Dispatch](tick-to-trade.md#ack-dispatch-retirement-and-delivery-samples-on-2026-12-22) |
+| `d9ad138` | Established header prediction, `ce8ba3c` | Adopted from `experiment/header-prediction` | [Prediction](tick-to-trade.md#predicting-established-segments-on-2026-12-22) |
+| `d9ad138` | Last-flow cache, `b93f77f` | Adopted with a caveat from `experiment/last-flow` | [Locality](tick-to-trade.md#reusing-the-last-indexed-flow-on-2026-12-22) |
+| `d9ad138` | Control block field order, `b2393cb` | Abandoned | Measurements on `experiment/hot-cold` at `86ea0d5` |
+
+## Header prediction and last-flow cache adopted on 2026-12-22
+
+The new baseline combines `90bdc8f` and `696ea4d`. Keep both enabled for subsequent experiments.
+The [combined results](results/2026-12-22-d9ad138-prediction-cache.csv) compare `d9ad138` (`base`),
+prediction alone (`p`) and prediction with the inline cache (`pfi`). On one active connection the
+direct brick went from 3,943 to 3,664 instructions to TX and the persistent runtime from 4,135 to
+3,856. Median RX to TX time on the software ring moved from 270 to 260 ns and 290 to 280 ns respectively.
+
+**Cache caveat.** A hit saved 110 instructions. Alternating two flows added 14 instructions per reply.
+Compared with prediction alone, the cache left the one-flow brick median unchanged, cost a paired
+median of 10 ns with two alternating flows and saved 10 ns at 16 flows with bursts of 2, 4, 8 or 16
+ticks per flow. Keep both alternating and burst traffic in comparisons. Consider a compile-time
+opt-in later. The cache is enabled unconditionally in this baseline.
+
+The field reorder reduced the traced footprint from 16 to 14 cache lines without a consistent
+latency or L1 miss improvement. Keep the original control block layout.
 
 ## ACK credit and dispatch adopted on 2026-12-22
 
-The current baseline combines `fcb0d77` and `4915695`. The one-flow direct brick used
+The merge at `d9ad138` combined `fcb0d77` and `4915695`. The one-flow direct brick used
 3,943 instructions to TX, down from 4,153. The two changes overlap by seven instructions.
 Median TX latency in the software ring moved from 290 to 270 ns for the brick and held at
-300 ns for the persistent runtime. Use the combined implementation as the next control.
+300 ns for the persistent runtime.
+
+**Credit caveat.** The shortcut assumes a full payload MSS is the most credit the application
+can receive across this ACK. Recheck the bound if a future MTU policy can change the payload MSS
+during ACK processing. Smaller offers still require both credit calculations.
 
 ## Packet and node baseline adopted on 2026-12-22
 
