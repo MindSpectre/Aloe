@@ -156,9 +156,10 @@ namespace aloe::tcp::detail {
         /// The FIN's entry, on the node Established set aside for it; the stack's own, so the send cap does not hold
         /// it.
         [[nodiscard]] std::optional<std::uint32_t> enqueue_fin(ControlBlock& block, const Sequence fin) noexcept {
-            return block.queue.push_fin(
-                send_pool_,
-                entry(block, Packet{}, 0, wire::TcpFlags{wire::TcpFlag::Fin, wire::TcpFlag::Ack}, fin, 1, room(block)));
+            return block.queue.emplace_fin(send_pool_, [&](SentNode& node) noexcept {
+                initialize_entry(
+                    node, block, 0, wire::TcpFlags{wire::TcpFlag::Fin, wire::TcpFlag::Ack}, fin, 1, room(block));
+            });
         }
 
         /**
@@ -1231,27 +1232,26 @@ namespace aloe::tcp::detail {
 
         /// A queue entry for a segment about to leave, with what a rate sample reads: the delivered count, and whether
         /// the windows allowed more than it carries, `allowed` being what they allow before it (`room`).
-        [[nodiscard]] static SentNode entry(const ControlBlock& block,
-                                            Packet&& packet,
-                                            const std::uint16_t payload,
-                                            const wire::TcpFlags flags,
-                                            const Sequence first,
-                                            const std::uint32_t length,
-                                            const std::uint64_t allowed) noexcept {
-            return SentNode{.packet            = std::move(packet),
-                            .first             = first,
-                            .length            = length,
-                            .payload           = payload,
-                            .flags             = flags,
-                            .delivered_at_send = block.queue.delivered(),
-                            .app_limited       = allowed > payload};
+        static void initialize_entry(SentNode& node,
+                                     const ControlBlock& block,
+                                     const std::uint16_t payload,
+                                     const wire::TcpFlags flags,
+                                     const Sequence first,
+                                     const std::uint32_t length,
+                                     const std::uint64_t allowed) noexcept {
+            node.first             = first;
+            node.length            = length;
+            node.payload           = payload;
+            node.flags             = flags;
+            node.delivered_at_send = block.queue.delivered();
+            node.app_limited       = allowed > payload;
         }
 
         /**
          * An entry for a segment about to leave, linked at the tail of the queue, `allowed` what the windows allow
-         * before it (`entry`). `packet` may be empty for a SYN or SYN-ACK, which `transmit_entry` gives one. Nothing,
-         * the packet back to its pool, when no node is free or a data segment would pass the send cap. The FIN's entry
-         * is `enqueue_fin`.
+         * before it (`initialize_entry`). `packet` may be empty for a SYN or SYN-ACK, which `transmit_entry` gives one.
+         * Nothing, leaving the packet with the caller, when no node is free or a data segment would pass the send cap.
+         * The FIN's entry is `enqueue_fin`.
          */
         [[nodiscard]] std::optional<std::uint32_t> enqueue(ControlBlock& block,
                                                            Packet&& packet,
@@ -1263,8 +1263,10 @@ namespace aloe::tcp::detail {
             if (payload > 0 && block.queue.size() >= context_.config.send_segments) {
                 return std::nullopt;
             }
-            return block.queue.push(send_pool_,
-                                    entry(block, std::move(packet), payload, flags, first, length, allowed));
+            return block.queue.emplace(send_pool_, [&](SentNode& node) noexcept {
+                node.packet = std::move(packet);
+                initialize_entry(node, block, payload, flags, first, length, allowed);
+            });
         }
 
         /// A transmission of the entry left, from its packet or as a copy: stamped, on the queue too when it carries

@@ -90,7 +90,7 @@ Aloe.trace({
       "from": "app",
       "call": "Transmitter::commit",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "commit(988) checks the windows again. It calls send_payload, the same helper used by the single-segment writer. The helper moves the packet to the tail of the retransmission queue with first sequence 1, PSH and ACK, a node from the shard's send pool. The entry owns the packet from here until an ACK covers it.",
+      "text": "commit(988) checks the windows again. It calls send_payload, the same helper used by the single-segment writer. The queue acquires a blank node from the shard's send pool. The transmitter moves the packet into that node and sets the first sequence to 1 with PSH and ACK. The queue links it at the tail. The entry owns the packet from here until an ACK covers it.",
       "set": {
         "packets": {
           "P1": "988 bytes · queue entry #0"

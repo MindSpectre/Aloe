@@ -742,6 +742,12 @@ headers into its headroom, keeps the packet in the connection's retransmission q
 resend sends the same packet again. The data path holds no stream buffer and no copy the application did not write
 itself; the one copy the brick makes is the busy rule's fallback, below, and it is counted.
 
+**The queue fills each send node in place.** The pool gives the queue a blank slot before the
+transmitter moves the packet. If the shared pool is full, the caller still has the packet. The FIN
+uses its reserved slot. Releasing a node destroys both packet handles and constructs a blank node in
+the same storage before returning it to the free list. A device loan can outlive the node. No copy
+range, scoreboard mark, delivery sample or ICMP submission record survives reuse.
+
 **Every segment that occupies sequence space is kept.** SYN, SYN-ACK, data and FIN each take an entry in the
 connection's retransmission queue, a FIFO on nodes of the shard's `send_pool`: the packet with the whole frame
 as it last left, the first sequence number and the length, the flags, the stamps of the first and the last
