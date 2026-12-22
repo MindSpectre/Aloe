@@ -1126,6 +1126,37 @@ internal heap, a custom receive pbuf and copied output. All paths use software c
 neighbors, timestamps, SACK permission and window scaling. The machine was shared. The results do
 not measure physical NIC latency, simultaneous requests or throughput.
 
+### Empty packet cleanup on 2026-12-22
+
+The [measurements](results/2026-12-22-31f4ceb-packet.csv) compare `8f0f7bb` → `31f4ceb`. This branch contains
+only its own change. The direct brick and persistent runtime both encode in place. A venue on
+CPU 3 sends one 64-byte tick at a time, rotating through established flows on CPU 2. TX ends
+when the software ring accepts the 128-byte response. Step ends on loop return. Both start
+after RX returns. The host is a Ryzen 5 7600X.
+
+| Path | Flows | Instructions to TX | TX p50 ns | TX p99 ns | Step p50 ns | Faster / tied / slower at TX p50 |
+|---|---:|---:|---:|---:|---:|---:|
+| Brick | 1 | 4,455 → 4,221 | 320 → 300 | 510 → 500 | 330 → 320 | 7 / 0 / 1 |
+| Brick | 16 | 4,456 → 4,222 | 300 → 300 | 515 → 490 | 310 → 310 | 4 / 3 / 1 |
+| Brick | 256 | 4,466 → 4,232 | 290 → 300 | 530 → 500 | 310 → 310 | 0 / 3 / 5 |
+| Brick | 4,096 | 4,466 → 4,232 | 290 → 290 | 595 → 575 | 300 → 300 | 1 / 7 / 0 |
+| Runtime | 1 | 4,753 → 4,413 | 330 → 310 | 550 → 510 | 360 → 340 | 8 / 0 / 0 |
+| Runtime | 16 | 4,766 → 4,426 | 330 → 310 | 550 → 500 | 350 → 330 | 8 / 0 / 0 |
+| Runtime | 256 | 4,782 → 4,442 | 340 → 310 | 585 → 520 | 360 → 340 | 8 / 0 / 0 |
+| Runtime | 4,096 | 4,782 → 4,442 | 350 → 330 | 835 → 750 | 375 → 350 | 8 / 0 / 0 |
+
+The packet change leaves the null check at the call site and puts DPDK release behind a
+non-inlined helper. A trace of one warmed brick exchange found 11 calls on empty handles in
+the parent, plus one nonempty call. The candidate called the new helper only twice, for
+nonempty handles. The compiler also changed inlining elsewhere, including the release of the
+incoming buffer.
+
+Each timing entry is the median of eight run percentiles with 131,072 measured ticks each.
+Instruction medians use four separate runs of 65,536 ticks each. All runs discard 16,384
+warm-up ticks. The timing step is about 10 ns. A reduction in instructions alone does not
+establish lower latency. The ring pair cannot establish sustained concurrent throughput
+or physical NIC latency.
+
 ### Single-operation send on 2026-12-21
 
 At `a8749e6` the [in-place writer](../architecture/tcp.md#sending-one-segment-in-place)
