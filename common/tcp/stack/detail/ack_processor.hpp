@@ -127,6 +127,7 @@ namespace aloe::tcp::detail {
                                                          const std::uint16_t payload_length,
                                                          const std::optional<std::uint32_t> echo,
                                                          const std::span<const std::byte> sack) noexcept {
+#if !defined(ALOE_TEST_GENERAL_ACKS)
             const Sequence ack = header.acknowledgement;
             if (sack.empty() && ordinary_ack(block, header)) [[likely]] {
                 if (payload_length > 0 && ack == block.send.una && block.send.scaled(header.window) == block.send.wnd) {
@@ -140,6 +141,7 @@ namespace aloe::tcp::detail {
                     return acknowledge_flight(block, header, echo);
                 }
             }
+#endif
             return general_ack(block, header, payload_length, echo, sack);
         }
 
@@ -205,8 +207,7 @@ namespace aloe::tcp::detail {
             }
             block.rack.on_ack(block.send.una, block.send.nxt, blocks.duplicate.has_value() && !probe_report);
             if (reordering) {
-                block.rack.see_reordering();
-                ++context_.counters.reordering_seen;
+                record_reordering(block);
             }
             if (block.probe_state.verdict_open()) {
                 on_probe_ack(block, ack, probe_report, repeated && sack.empty());
@@ -251,14 +252,29 @@ namespace aloe::tcp::detail {
             return outcome;
         }
 
+        /// Each ACK that shows reordering contributes once, including an undo that first reveals it.
+        void record_reordering(ControlBlock& block) noexcept {
+            block.rack.see_reordering();
+            ++context_.counters.reordering_seen;
+        }
+
         /// Keep recovery, probes, pending RACK work, zero windows and deferred sends on the general path.
         /// A bare ACK of SND.UNA still goes through duplicate classification even when this holds.
         [[nodiscard]] static bool ordinary_ack(const ControlBlock& block, const wire::TcpHeader& header) noexcept {
-            return block.state == State::Established && header.window != 0 && block.send.wnd != 0 &&
-                   block.recovery.state() == RecoveryState::Open && !block.recovery.undo_open() &&
-                   !block.probe_state.verdict_open() && !block.probe_state.pending() && !block.rack.advanced() &&
-                   block.queue.reported_segments() == 0 && block.queue.lost_bytes() == 0 && !block.send.fin_queued &&
-                   !block.awaiting_send() && !block.probing();
+            // Handshake, close and zero-window transitions need the full procedure.
+            if (block.state != State::Established || header.window == 0 || block.send.wnd == 0) {
+                return false;
+            }
+            // Even an open connection can still owe a congestion undo or a tail-probe verdict.
+            if (block.recovery.state() != RecoveryState::Open || block.recovery.undo_open() ||
+                block.probe_state.verdict_open() || block.probe_state.pending()) {
+                return false;
+            }
+            // A pending detection or scoreboard marks can change what needs retransmission.
+            if (block.rack.advanced() || block.queue.reported_segments() != 0 || block.queue.lost_bytes() != 0) {
+                return false;
+            }
+            return !block.send.fin_queued && !block.awaiting_send() && !block.probing();
         }
 
         /// The ACK drains the send queue. acknowledge_data stops its timer, and nothing remains to mark,
@@ -275,8 +291,7 @@ namespace aloe::tcp::detail {
             assert(block.queue.empty() && "everything sent was acknowledged and no FIN waits");
             block.rack.on_flight_acked();
             if (done.reordering) [[unlikely]] {
-                block.rack.see_reordering();
-                ++context_.counters.reordering_seen;
+                record_reordering(block);
             }
             block.send.update_window(header);
             block.recovery.template on_ack<FlightStatus::Drained>(done.info, ack);
@@ -506,9 +521,8 @@ namespace aloe::tcp::detail {
                 return {};
             }
             if (!block.recovery.recovered(ack)) {
-                block.rack.see_reordering();
                 if (!reordering) {
-                    ++context_.counters.reordering_seen;
+                    record_reordering(block);
                 }
                 if (transmitter_.resends_out(block) > 0) {
                     return {.held = true};

@@ -82,6 +82,8 @@ TEST(Capture, AWriteIsAnEntryUntilItsAck) {
     const CapturedConnection& written = only_connection(lines, 9);
     EXPECT_EQ(written.snd_nxt, 1001U);
     EXPECT_EQ(written.unacknowledged, 1000U);
+    EXPECT_EQ(lines[8].pending_timers, 1U);
+    EXPECT_EQ(lines[8].rtt_samples, 1U);
     ASSERT_EQ(written.queue.size(), 1U);
     EXPECT_EQ(written.queue[0].first, 1U);
     EXPECT_EQ(written.queue[0].end, 1001U);
@@ -90,6 +92,10 @@ TEST(Capture, AWriteIsAnEntryUntilItsAck) {
 
     const CapturedConnection& acknowledged = only_connection(lines, 11);
     EXPECT_EQ(acknowledged.snd_una, 1001U);
+    EXPECT_EQ(acknowledged.writable_bytes, 1460U);
+    EXPECT_EQ(lines[10].pending_timers, 0U);
+    EXPECT_EQ(lines[10].rtt_samples, 2U);
+    EXPECT_EQ(lines[10].reordering_seen, 0U);
     EXPECT_TRUE(acknowledged.queue.empty());
 }
 
