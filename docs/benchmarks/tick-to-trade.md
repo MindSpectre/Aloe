@@ -1059,6 +1059,43 @@ to TX acceptance is the main interval. Each cell is the median of three runs of 
 for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
 Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
 
+### Timer polling and first sends on 2026-12-22
+
+The [results](results/2026-12-22-34e8da6-timer.csv) compare `dd93d0a` (`base`) with `34e8da6` (`timer`).
+The peer rotates through active connections after the stated burst of ticks. One tick elicits
+one 128-byte order, with one request outstanding globally.
+
+| Application | Flows | Burst | Tick bytes | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 64 | 3,542 → 3,480 | 240 → 250 | 385 → 380 |
+| Brick | 2 | 1 | 64 | 3,666 → 3,604 | 250 → 260 | 395 → 405 |
+| Brick | 8 | 1 | 64 | 3,667 → 3,605 | 250 → 260 | 400 → 395 |
+| Brick | 16 | 1 | 64 | 3,667 → 3,605 | 250 → 260 | 390 → 400 |
+| Brick | 16 | 16 | 64 | 3,542 → 3,480 | 240 → 250 | 385 → 380 |
+| Brick | 256 | 1 | 64 | 3,677 → 3,615 | 250 → 260 | 415 → 400 |
+| Runtime | 1 | 1 | 64 | 3,734 → 3,709 | 280 → 280 | 425 → 425 |
+| Runtime | 2 | 1 | 64 | 3,858 → 3,833 | 290 → 280 | 440 → 435 |
+| Runtime | 8 | 1 | 64 | 3,871 → 3,846 | 285 → 280 | 450 → 440 |
+| Runtime | 16 | 1 | 64 | 3,871 → 3,846 | 285 → 270 | 455 → 445 |
+| Runtime | 16 | 16 | 64 | 3,746 → 3,721 | 280 → 270 | 445 → 420 |
+| Runtime | 256 | 1 | 64 | 3,887 → 3,862 | 290 → 280 | 460 → 450 |
+
+The wheel skips a poll inside the current tick when the due list is empty. Cancellation
+unlinks a node immediately. TCP uses the first successful send to establish that a segment is
+in flight. The timer still stops on a drained flight. Rearming still appends to the tail of the
+selected slot. The runtime advances its wheel after TX, so the full step in the
+file includes savings outside the TX interval.
+
+The one-flow timer-only brick was 10 ns slower at p50 in this build. Across eight shuffled
+link layouts with four blocks per layout, the paired median p50 change was zero for both
+applications. Timer savings in instructions did not reliably predict median latency.
+
+Each cell is the median of three run medians for instructions and eight separate run percentiles
+for time. Runs measure 65,536 or 131,072 exchanges respectively after 16,384 warm-ups. RX return
+to local TX acceptance on a software DPDK ring includes the application and software checksums.
+The Ryzen 5 7600X ran the stack on CPU 2 and the peer on CPU 3. Timestamps, SACK permission,
+scaling and static neighbours were enabled. Timing granularity is roughly 10 ns.
+
 ### Ordinary ACKs on 2026-12-21
 
 On polaris we tried [#44](https://github.com/MindSpectre/Aloe/issues/44) separately. Advancing RACK
