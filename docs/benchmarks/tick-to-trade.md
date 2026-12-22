@@ -1238,6 +1238,49 @@ control took 370 ns. The control skips a coroutine completion per tick and canno
 tasks that need that completion. It is excluded from the runtime API. These measurements on
 software DPDK rings do not measure simultaneous load, sustained throughput or physical NIC latency.
 
+### ACK dispatch, retirement and delivery samples on 2026-12-22
+
+The [results](results/2026-12-22-0d07209-ack-boundary.csv) compare `39a1f81` → `0d07209`. A tick carries 64 bytes and
+acknowledges the previous 128-byte order on its connection. The venue rotates among established
+connections, with one request outstanding globally. The application uses direct delivery and an
+in-place writer. The runtime reader remains parked after each fully consumed tick.
+
+| Application | Flows | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|
+| Brick | 1 | 4,153 → 3,985 | 290 → 280 | 480 → 455 |
+| Brick | 8 | 4,154 → 3,986 | 280 → 270 | 480 → 460 |
+| Brick | 16 | 4,154 → 3,986 | 280 → 270 | 470 → 460 |
+| Brick | 256 | 4,164 → 3,996 | 290 → 280 | 500 → 475 |
+| Runtime | 1 | 4,345 → 4,177 | 300 → 290 | 510 → 475 |
+| Runtime | 8 | 4,358 → 4,190 | 300 → 290 | 520 → 495 |
+| Runtime | 16 | 4,358 → 4,190 | 290 → 280 | 520 → 495 |
+| Runtime | 256 | 4,374 → 4,206 | 300 → 295 | 525 → 530 |
+
+An independent control on the brick holds the acknowledgement number between full advances.
+These rows measure just the tick carrying the advancing ACK. The file also includes the
+intervening ticks and the full loop return.
+
+| Orders acknowledged | Instructions | p50 ns | p99 ns |
+|---:|---:|---:|---:|
+| 1 | 4,160 → 3,992 | 290 → 280 | 470 → 450 |
+| 2 | 4,388 → 4,292 | 300 → 300 | 510 → 510 |
+| 4 | 4,772 → 4,674 | 350 → 350 | 570 → 570 |
+| 8 | 5,540 → 5,438 | 430 → 420 | 670 → 670 |
+
+The `path` variant separates the general ACK path and range retirement and inlines the
+ordinary retirement and sample construction. `bare` uses the same helper boundaries without
+branch hints. `hint` adds just the hints to `base`. The credit change is a separate experiment.
+
+The Ryzen 5 7600X runs the stack on CPU 2 and the venue on CPU 3 over DPDK software rings.
+Intervals start at RX return and stop at device TX acceptance. Timing entries are medians of
+eight run percentiles in the ordinary series and six in the control, 131,072 ticks per run.
+Instruction counts are medians of four and three run medians, 65,536 ticks per run. Every run
+discards 16,384 warm-ups. The timing resolution is about 10 ns. Measurements exclude physical
+NIC latency and simultaneous load. Eight attempts across the cadence builds failed the strict
+peer sequence check and were repeated. The tables cover completed runs. In a separate diagnostic
+both the parent and the combined build reproduced the symptom when a tail probe repeated the
+previous order. Those eight attempts did not record probes, so their precise cause is unknown.
+
 ### Retransmission node reuse on 2026-12-22
 
 The [measurements](results/2026-12-22-d685869-node.csv) compare `8f0f7bb` → `d685869`. This branch contains
