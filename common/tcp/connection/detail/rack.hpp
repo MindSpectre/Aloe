@@ -156,6 +156,14 @@ namespace aloe::tcp::detail {
             return std::min(*least / 4 * multiplier_, *srtt);
         }
 
+        /// An ordinary ACK reached SND.NXT with no SACK blocks and no queued entries.
+        /// It covers the end of any reordering round. Nothing remains for detection to mark.
+        /// Keep the latest segment, round trips and window adaptation for the next flight.
+        void on_flight_acked() noexcept {
+            round_.reset();
+            advanced_ = false;
+        }
+
         /// RACK's state moved since the last detection.
         [[nodiscard]] bool advanced() const noexcept {
             return advanced_;

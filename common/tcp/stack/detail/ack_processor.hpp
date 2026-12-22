@@ -122,11 +122,11 @@ namespace aloe::tcp::detail {
          *
          * `payload_length` is the segment's, since an ACK that carries data is no duplicate.
          */
-        [[nodiscard]] Outcome on_ack(ControlBlock& block,
-                                     const wire::TcpHeader& header,
-                                     const std::uint16_t payload_length,
-                                     const std::optional<std::uint32_t> echo,
-                                     const std::span<const std::byte> sack) noexcept {
+        [[nodiscard, gnu::always_inline]] Outcome on_ack(ControlBlock& block,
+                                                         const wire::TcpHeader& header,
+                                                         const std::uint16_t payload_length,
+                                                         const std::optional<std::uint32_t> echo,
+                                                         const std::span<const std::byte> sack) noexcept {
             const Sequence ack = header.acknowledgement;
             if (sack.empty() && ordinary_ack(block, header)) [[likely]] {
                 if (payload_length > 0 && ack == block.send.una && block.send.scaled(header.window) == block.send.wnd) {
@@ -263,23 +263,23 @@ namespace aloe::tcp::detail {
 
         /// The ACK drains the send queue. acknowledge_data stops its timer, and nothing remains to mark,
         /// resend or probe. Keep RTT sampling, the policy's delivery sample and partial-head reordering.
-        [[nodiscard]] Outcome acknowledge_flight(ControlBlock& block,
-                                                 const wire::TcpHeader& header,
-                                                 const std::optional<std::uint32_t> echo) noexcept {
+        [[nodiscard, gnu::always_inline]] Outcome acknowledge_flight(ControlBlock& block,
+                                                                     const wire::TcpHeader& header,
+                                                                     const std::optional<std::uint32_t> echo) noexcept {
             const std::size_t before = transmitter_.writable_bytes(block);
             const Sequence ack       = header.acknowledgement;
-            const Acknowledged done  = acknowledge_data(block, ack, echo, block.queue.highest_reported());
+            // With no reported entries the previous cumulative ACK is the reordering edge.
+            // A partially acknowledged head can still start below it.
+            assert(block.queue.highest_reported() == block.send.una);
+            const Acknowledged done = acknowledge_data(block, ack, echo, block.send.una);
             assert(block.queue.empty() && "everything sent was acknowledged and no FIN waits");
-            block.rack.on_ack(ack, block.send.nxt, false);
+            block.rack.on_flight_acked();
             if (done.reordering) [[unlikely]] {
                 block.rack.see_reordering();
                 ++context_.counters.reordering_seen;
             }
             block.send.update_window(header);
-            if (block.sack.in_use() && block.rack.advanced()) {
-                std::ignore = transmitter_.detect(block);  // consume the advance even with an empty queue
-            }
-            block.recovery.on_ack(done.info, ack);
+            block.recovery.template on_ack<FlightStatus::Drained>(done.info, ack);
             block.probe.answered();
             // Credit is capped at one payload MSS. A full offer cannot grow when the flight drains.
             return {.advanced = true,
@@ -617,9 +617,8 @@ namespace aloe::tcp::detail {
          * `tcp_clean_rtx_queue` sets no `FLAG_DATA_ACKED` for it and `tcp_ack_update_rtt` takes none, so an RTO after
          * such an ACK can fall a tick away from Linux's.
          */
-        std::optional<core::Duration> on_acknowledged(ControlBlock& block,
-                                                      const Transmitter::Freed& freed,
-                                                      const std::optional<std::uint32_t> echo) noexcept {
+        [[gnu::always_inline]] std::optional<core::Duration> on_acknowledged(
+            ControlBlock& block, const Transmitter::Freed& freed, const std::optional<std::uint32_t> echo) noexcept {
             block.retransmit_count = 0;
             const std::optional<core::Duration> sample =
                 freed.length > 0 && !freed.resent

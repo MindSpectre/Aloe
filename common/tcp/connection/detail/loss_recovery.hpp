@@ -15,6 +15,12 @@
 
 namespace aloe::tcp::detail {
 
+    /// What the ACK processor knows about the flight before calling LossRecovery::on_ack.
+    enum class FlightStatus : std::uint8_t {
+        General,  ///< The recovery state and guard decide whether the recovery point moves.
+        Drained,  ///< An ordinary ACK in Open covered the entire flight with no undo pending.
+    };
+
     /// What resends of earlier episodes leave in the retransmission queue as an episode begins: where the undo's record
     /// starts (`LossRecovery::begin_recovery`, `LossRecovery::on_timeout`). The queue's, through the caller.
     struct EarlierResends {
@@ -296,13 +302,23 @@ namespace aloe::tcp::detail {
          * every recovery after 2 GiB; hence the slide. In the loss state `recover` stays: the episode is measured
          * against it.
          */
+        template <FlightStatus Status = FlightStatus::General>
         void on_ack(const AckInfo& info, const wire::TcpSequence ack) noexcept {
             assert(state_ != RecoveryState::Recovery && "the window in recovery is not the policy's to grow");
+            if constexpr (Status == FlightStatus::Drained) {
+                assert(state_ == RecoveryState::Open && !undo_open_);
+                assert(info.acked != 0 && info.acked == info.flight && "a drained ACK must cover the whole flight");
+                assert(!holds_guard(ack, info.flight));
+            }
             dupacks_ = 0;
             CongestionControl::on_ack(congestion_, info);
-            if (state_ == RecoveryState::Open && !holds_guard(ack, info.flight)) {
-                slide(ack);
+            // An ordinary ACK of SND.NXT covers every previous recovery point.
+            if constexpr (Status != FlightStatus::Drained) {
+                if (state_ != RecoveryState::Open || holds_guard(ack, info.flight)) {
+                    return;
+                }
             }
+            slide(ack);
         }
 
         // The undo's record.

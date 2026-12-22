@@ -789,7 +789,19 @@ and ACK checks. Data repeating SND.UNA with the same window cannot change send c
 the window ordering stamps so that an older advertisement cannot supersede it. A bare ACK at SND.UNA
 still goes through duplicate classification. An ACK advancing to SND.NXT drains the flight. It supplies
 the usual delivery and RTT samples, records reordering, updates RACK and congestion control and reports
-credit changes. With an empty queue and no FIN pending, no resend or timer rearm is due.
+credit changes. With no reported entries, the previous SND.UNA is the highest sequence acknowledged
+so far. An entry that a previous ACK covered only in part can still start below that boundary.
+After retirement, `Rack::on_flight_acked` ends any reordering round because its end was an earlier
+or equal SND.NXT. The queue is empty, so it clears the pending detection flag directly. The latest
+segment, RTT history and reordering window persist into the next flight.
+
+Only this ordinary full-flight path selects `LossRecovery::on_ack<FlightStatus::Drained>`.
+The sender is in Open with no undo pending. SND.NXT covers every outstanding recovery point,
+so the guard can slide to ACK minus two immediately. Debug assertions check these assumptions.
+All other calls default to `FlightStatus::General`, which checks the state and preserves the
+guard when an early undo left it ahead of the ACK. Both paths clear the duplicate count and
+deliver the same congestion-control sample exactly once. The RTT helper is inlined and still
+applies the usual sampling and timer rules.
 
 Both shortcuts require an open recovery state, no pending undo, loss, SACK report or RACK advance,
 no outstanding probe decision or local send wait, and nonzero windows. An ACK carrying SACK blocks
@@ -1358,12 +1370,13 @@ sends an order at a time keeps ten segments until its first loss and two, or aft
 after it, and a burst larger than that then takes more than one round trip. A deployment that cannot accept that runs
 `NoCongestionControl` on a private path it owns, or writes a policy of its own.
 
-**What an in-order ACK and a send cost.** For a connection that uses SACK, with nothing lost or reordered, an ACK of an
-order frees its entry, writes RACK's fields for it and feeds its round-trip sample to RACK's minimum and to the probe; a
-pending probe, the probe's verdict, reneging and the undo's record are a branch each; detection runs, its walk stops at
-the head, and it computes no reordering window and writes no counter; the policy's growth returns at once when the
-window was not in use; the resend pass returns without a walk; and the timer is cancelled when nothing is left in
-flight, else armed once, for the probe, at a deadline the RTO's moment bounds. The send of an order makes two
+**What an in-order ACK and a send cost.** On a connection with SACK, an ACK of an order
+frees its entry, advances RACK and feeds the round-trip sample to RACK's minimum and to the
+probe. An ordinary ACK that covers the whole flight cancels the timer and skips the loss
+detection and resend passes. If data remains in flight, detection on an ordered flight of
+original segments stops at the head without computing the reordering window. The sender
+sets the next timer once, with the RTO bounding the probe deadline. In both cases, the
+policy receives the delivery sample. The send of an order makes two
 subtractions more in `writable_bytes()`, reads what is in flight and the congestion window once for its check, its entry and
 the window's use, records that use, computes the probe's deadline and arms the wheel for it in place of the RTO, with
 the RTO's moment kept beside it. No entry is walked, no block read, no state entered, nothing copied. It is not free,

@@ -320,7 +320,7 @@ Aloe.trace({
       "from": "peer",
       "call": "AckProcessor::on_ack",
       "at": "common/tcp/stack/detail/ack_processor.hpp",
-      "text": "The second ACK frees entry #1. The third covers the whole remaining flight. AckProcessor::acknowledge_flight retires entry #2, the only original segment left. Credit was already at one full payload MSS, so the final ACK cannot increase it. The RTO stops and the queue returns every send node but the one reserved for the FIN.",
+      "text": "The second ACK frees entry #1. The third covers the whole remaining flight. AckProcessor::acknowledge_flight retires entry #2, the only original segment left. The previous SND.UNA gives the reordering boundary. Rack::on_flight_acked ends the round and clears the detection flag because there is nothing left to mark. LossRecovery::on_ack uses FlightStatus::Drained to deliver the policy sample and slide the recovery point. Credit was already at one full payload MSS, so the final ACK cannot increase it. The RTO stops and the queue returns every send node but the one reserved for the FIN.",
       "wire": {
         "dir": "in",
         "segment": ". 1:1(0) ack 2501 win 65535 <nop,nop,TS val 100 ecr 0>"

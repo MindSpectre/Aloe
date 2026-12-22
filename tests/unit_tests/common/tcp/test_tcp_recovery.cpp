@@ -163,6 +163,35 @@ TEST(TcpLossRecovery, TheGuardAdmitsOnlyAnAckAboveWhatWasOutstandingWhenTheLastE
     EXPECT_TRUE(recovery.admits(Sequence{9000}));
 }
 
+TEST(TcpLossRecovery, ADrainedAckSlidesTheGuardAcrossWrapAndFeedsThePolicyOnce) {
+    using aloe::tcp::detail::FlightStatus;
+    using Sequence = aloe::wire::TcpSequence;
+    Recovery recovery;
+    recovery.open(Sequence{0xffffffbfU});
+    recovery.establish(1460);
+    ASSERT_EQ(recovery.count_duplicate(), 1U);
+    const aloe::tcp::AckInfo info{.acked = 64, .flight = 64, .mss = 1460};
+    auto general = recovery;
+    general.on_ack(info, Sequence{0});
+    recovery.on_ack<FlightStatus::Drained>(info, Sequence{0});
+
+    EXPECT_EQ(recovery.duplicates(), 0U);
+    EXPECT_EQ(recovery.window(), 14664U);
+    EXPECT_EQ(recovery.window(), general.window());
+    EXPECT_FALSE(recovery.admits(Sequence{0xffffffffU}));
+    EXPECT_TRUE(recovery.admits(Sequence{0}));
+}
+
+TEST(TcpLossRecovery, ADrainedAckRequiresTheWholeFlight) {
+    using aloe::tcp::detail::FlightStatus;
+    Recovery recovery;
+    recovery.open(aloe::wire::TcpSequence{1000});
+    recovery.establish(1460);
+    const aloe::tcp::AckInfo partial{.acked = 50, .flight = 100, .mss = 1460};
+    EXPECT_DEBUG_DEATH(recovery.on_ack<FlightStatus::Drained>(partial, aloe::wire::TcpSequence{1051}),
+                       "cover the whole flight");
+}
+
 TEST(TcpLossRecovery, TheGuardWrapsAcrossTheTopOfTheSequenceSpace) {
     using Sequence = aloe::wire::TcpSequence;
     Recovery recovery;

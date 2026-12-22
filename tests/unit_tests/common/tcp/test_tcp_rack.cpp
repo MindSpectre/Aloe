@@ -139,6 +139,33 @@ TEST_F(TcpRack, TheLatestSentSegmentWinsAndEqualStampsGoBySequence) {
     EXPECT_FALSE(entry(after).lost) << "sent at RACK's stamp and ending above its end: not sent before it";
 }
 
+TEST_F(TcpRack, ADrainedFlightConsumesDetectionAndKeepsTheDeliveryHistory) {
+    rack.sample(8ms, ms(10));
+    rack.see_reordering();
+    rack.on_ack(TcpSequence{0xffffff00U}, TcpSequence{0x40U}, true);
+    rack.advance(ms(20), TcpSequence{0x40U}, false, false, ms(30));
+    ASSERT_TRUE(rack.advanced());
+
+    Rack reference = rack;
+    reference.on_ack(TcpSequence{0x40U}, TcpSequence{0x40U}, false);
+    std::ignore = reference.detect(queue, pool, 0ms, ms(30));
+    rack.on_flight_acked();
+    EXPECT_FALSE(rack.advanced());
+    EXPECT_EQ(rack.round_trip(), reference.round_trip());
+    EXPECT_EQ(rack.min_round_trip(), reference.min_round_trip());
+    EXPECT_EQ(rack.reordering_seen(), reference.reordering_seen());
+    EXPECT_EQ(rack.window(false, 0, 10ms), 4ms);
+
+    // A new report can start another round. Equal send stamps still use the saved end sequence.
+    rack.on_ack(TcpSequence{0x40U}, TcpSequence{0x80U}, true);
+    EXPECT_EQ(rack.window(false, 0, 10ms), 6ms);
+    const auto earlier = push(0xffffff80U, 0x40, ms(20));
+    const auto later   = push(0x40U, 0x40, ms(20));
+    EXPECT_EQ(detect(0ms, ms(31)).marked, 1U);
+    EXPECT_TRUE(entry(earlier).lost);
+    EXPECT_FALSE(entry(later).lost);
+}
+
 TEST_F(TcpRack, AResendAcknowledgedTooSoonIsSkipped) {
     rack.sample(10ms, ms(0));
     rack.advance(ms(12), TcpSequence{1100}, true, false, ms(15));
@@ -368,6 +395,35 @@ TEST_P(TcpRackRecorded, AFullBareAckReportsTheFlightOnceAndStopsItsTimer) {
     EXPECT_TRUE(collect().empty());
     EXPECT_EQ(counters().tail_probes, 0U);
     EXPECT_EQ(counters().retransmits, 0U);
+}
+
+TEST_P(TcpRackBrick, RepeatedDrainsLeaveDetectionReadyForTheNextFlight) {
+    auto* c = open_and_send();
+    ASSERT_NE(c, nullptr);
+    advance(8ms);
+    receive(ack_of(at(500)));
+    ASSERT_EQ(c->queued_segments(), 0U);
+    EXPECT_EQ(wheel_.pending(), 0U);
+
+    ASSERT_TRUE(send(*c, 1, sent));
+    advance(4ms);
+    receive(ack_of(at(100)));
+    EXPECT_EQ(c->delivered(), 600U);
+    EXPECT_EQ(c->reordering_window(), 1ms);
+    EXPECT_EQ(wheel_.pending(), 0U);
+    EXPECT_EQ(counters().rack_marked, 0U);
+
+    ASSERT_TRUE(send(*c, 3, sent));
+    advance(6ms);
+    receive(peer_.sack(at(100), Blocks{range(200, 300)}));
+    EXPECT_TRUE(collect().empty());
+    advance(1ms);
+    const auto resent = collect();
+    ASSERT_EQ(resent.size(), 1U);
+    EXPECT_EQ(resent.front().tcp->sequence, at(100));
+    EXPECT_EQ(counters().reorder_timeouts, 1U);
+    EXPECT_EQ(counters().rack_marked, 1U);
+    EXPECT_EQ(c->recovery_state(), RecoveryState::Recovery);
 }
 
 TEST_P(TcpRackRecorded, ADataAckReleasesTheOnlySendAndReturnsCreditOnce) {
