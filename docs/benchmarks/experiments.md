@@ -12,18 +12,26 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `28482ef` | Direct delivery to a one-shot receive sender, `46fec15` | Adopted on `experiment/direct-runtime` | [Runtime](../architecture/runtime.md#direct-receive) |
 | `e551c49` | Single-operation send, `a8749e6` | Adopted from `experiment/single-send` | [Writer](../architecture/tcp.md#sending-one-segment-in-place) · [Measurements](tick-to-trade.md#single-operation-send-on-2026-12-21) |
 | `e551c49` | Persistent receive, `4fd9862` | Adopted from `experiment/persistent-receive` | [Reader](../architecture/runtime.md#persistent-receive) · [Measurements](tick-to-trade.md#persistent-receive-on-2026-12-21) |
+| `8f0f7bb` | Empty packet cleanup, `31f4ceb` | Adopted from `experiment/empty-packet` | [Measurements](tick-to-trade.md#empty-packet-cleanup-on-2026-12-22) |
+| `8f0f7bb` | In-place retransmission nodes, `d685869` | Adopted from `experiment/retransmission-node` | [Measurements](tick-to-trade.md#retransmission-node-reuse-on-2026-12-22) |
 
-## Combined baseline adopted on 2026-12-22
+## Packet and node baseline adopted on 2026-12-22
 
-Both branches started at `e551c49`. The adopted baseline combines their tips `28ead95` and
-`8763874`. Start the next experiment from `experiment/adopted` so it includes both changes.
+The current baseline combines `aed5b9c` and `aa5ed2e`. Both started at `8f0f7bb`.
+In the previous combined trial, the direct brick used 4,153 instructions to TX for one active
+connection, down from 4,455. The persistent runtime used 4,345, down from 4,753. The savings
+overlap because an in-place queue entry also removes work on empty packet handles.
+Use the combined implementation as the parent and control for new experiments.
+
+## In-place send and persistent receive adopted on 2026-12-22
+
+Both branches started at `e551c49`. Their merge at `8f0f7bb` combined `28ead95` and `8763874`.
 
 For fixed-size replies use `try_send(n, writer)` with the direct brick callback or the runtime's
 `receive_each(handler)`. Keep `prepare` and `commit` for variable-length encoding and `receive`
 for a task that needs a completion after each offer.
 
-Use the [combined measurements](results/2026-12-21-4fd9862-persistent.csv) (variant `both`)
-as the runtime reference. At 256 established connections the full step took 5,033 instructions
+The [combined measurements](results/2026-12-21-4fd9862-persistent.csv) use variant `both`. At 256 established connections the full step took 5,033 instructions
 and 360 ns at p50, down from 5,827 and 410 ns. TX acceptance took 340 ns at p50, down from
 360 ns. These software-ring measurements used one outstanding request globally. For the brick,
 the [single-binary control](results/2026-12-21-a8749e6-send-layout.csv) and separate builds

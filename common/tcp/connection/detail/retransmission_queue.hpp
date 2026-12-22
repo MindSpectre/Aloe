@@ -101,17 +101,24 @@ namespace aloe::tcp::detail {
             return !chain_.empty() && pool.node(chain_.head).transmits > 0;
         }
 
-        /// `entry` on a free node at the tail; nothing, with `entry` untouched, when no node is free.
-        [[nodiscard]] std::optional<std::uint32_t> push(Pool& pool, Entry&& entry) noexcept {
-            return link(pool, pool.acquire(), std::move(entry));
+        /// Fill the blank node in place before linking it. On exhaustion the initializer never runs.
+        template <std::invocable<Entry&> Init>
+        [[nodiscard]] std::optional<std::uint32_t> emplace(Pool& pool, Init&& init) noexcept {
+            return link(pool, pool.acquire(), std::forward<Init>(init));
         }
 
-        /// The FIN's entry, on the node set aside for it, which spends the reservation; with none set aside, which the
-        /// stack rules out, any free node.
-        [[nodiscard]] std::optional<std::uint32_t> push_fin(Pool& pool, Entry&& entry) noexcept {
+        /// An existing entry can also carry a prepared frame and retransmission state.
+        [[nodiscard]] std::optional<std::uint32_t> push(Pool& pool, Entry&& entry) noexcept {
+            return emplace(pool, [&entry](Entry& node) noexcept { node = std::move(entry); });
+        }
+
+        /// The FIN spends the reservation. Only a FIN may use this slot when the shared pool is empty.
+        template <std::invocable<Entry&> Init>
+        [[nodiscard]] std::optional<std::uint32_t> emplace_fin(Pool& pool, Init&& init) noexcept {
             assert(fin_reserved_ && "a FIN without the node set aside for it");
-            return link(
-                pool, std::exchange(fin_reserved_, false) ? pool.acquire_reserved() : pool.acquire(), std::move(entry));
+            return link(pool,
+                        std::exchange(fin_reserved_, false) ? pool.acquire_reserved() : pool.acquire(),
+                        std::forward<Init>(init));
         }
 
         /// Sets a node aside for the FIN; false when none is free.
@@ -526,14 +533,15 @@ namespace aloe::tcp::detail {
                                                   : entry.length;
         }
 
+        template <std::invocable<Entry&> Init>
         [[nodiscard]] std::optional<std::uint32_t>
-        link(Pool& pool, const std::optional<std::uint32_t> index, Entry&& entry) noexcept {
+        link(Pool& pool, const std::optional<std::uint32_t> index, Init&& init) noexcept {
             if (!index) {
                 return std::nullopt;
             }
             Entry& node = pool.node(*index);
-            node        = std::move(entry);
-            node.next   = no_node;
+            std::forward<Init>(init)(node);
+            node.next = no_node;
             pool.push_back(chain_, *index);
             return index;
         }

@@ -347,6 +347,77 @@ namespace {
 
 }  // namespace
 
+TEST_F(TcpScoreboard, EmplaceSpendsOnlySharedNodesAndDoesNotTouchThePacketOnRefusal) {
+    Pool slots{2};
+    ASSERT_TRUE(queue.reserve_fin(slots));
+    auto packet      = framed(40);
+    const auto first = queue.emplace(slots, [](Entry& node) noexcept {
+        node.first   = TcpSequence{1000};
+        node.payload = 20;
+        node.length  = 20;
+    });
+    ASSERT_TRUE(first);
+    EXPECT_FALSE(queue.emplace(slots, [&](Entry& node) noexcept { node.packet = std::move(packet); }));
+    EXPECT_FALSE(packet.empty());
+    EXPECT_EQ(queue.size(), 1U);
+    EXPECT_EQ(slots.reserved(), 1U);
+    queue.drop(slots);
+    EXPECT_EQ(slots.available(), 2U);
+}
+
+TEST_F(TcpScoreboard, ARecycledNodeIsBlankEvenWhenTheDeviceStillHoldsBothLoans) {
+    Pool slots{1};
+    const auto initial = buffers.available();
+    auto original      = framed(20);
+    auto copy          = framed(20);
+    auto first_loan    = original.lend();
+    auto copy_loan     = copy.lend();
+    const auto first   = queue.emplace(slots, [&](Entry& node) noexcept {
+        node.packet            = std::move(original);
+        node.copy              = std::move(copy);
+        node.first             = TcpSequence{1000};
+        node.payload           = 20;
+        node.length            = 20;
+        node.transmits         = 2;
+        node.framed            = true;
+        node.submitted.length  = 60;
+        node.copy_payload      = 20;
+        node.delivered_at_send = 5;
+        node.app_limited       = true;
+        node.mark_resent       = true;
+    });
+    ASSERT_TRUE(first);
+    queue.pop_back(slots, no_node);
+    EXPECT_EQ(buffers.available(), initial - 2);
+    ASSERT_TRUE(queue.reserve_fin(slots));
+    const auto fin = queue.emplace_fin(slots, [](Entry& node) noexcept {
+        EXPECT_TRUE(node.packet.empty());
+        EXPECT_TRUE(node.copy.empty());
+        EXPECT_EQ(node.next, no_node);
+        EXPECT_EQ(node.length, 0U);
+        EXPECT_EQ(node.payload, 0U);
+        EXPECT_EQ(node.transmits, 0U);
+        EXPECT_FALSE(node.framed);
+        EXPECT_EQ(node.submitted.length, 0U);
+        EXPECT_EQ(node.copy_payload, 0U);
+        EXPECT_EQ(node.delivered_at_send, 0U);
+        EXPECT_FALSE(node.app_limited);
+        EXPECT_FALSE(node.mark_resent);
+        node.length = 1;
+        node.flags  = aloe::wire::TcpFlags{aloe::wire::TcpFlag::Fin};
+    });
+    EXPECT_EQ(fin, first);
+    EXPECT_EQ(buffers.available(), initial - 2);
+    first_loan = aloe::fabric::Packet{};
+    EXPECT_EQ(buffers.available(), initial - 1);
+    copy_loan = aloe::fabric::Packet{};
+    EXPECT_EQ(buffers.available(), initial);
+    EXPECT_EQ(slots.reserved(), 0U);
+    EXPECT_EQ(queue.size(), 1U);
+    queue.drop(slots);
+    EXPECT_EQ(slots.available(), 1U);
+}
+
 TEST_F(TcpScoreboard, ABlockMarksTheEntriesItCoversWhole) {
     push_five();
     const Queue::Reported reported = report(B(1100, 1300));

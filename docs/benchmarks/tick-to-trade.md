@@ -1238,6 +1238,37 @@ control took 370 ns. The control skips a coroutine completion per tick and canno
 tasks that need that completion. It is excluded from the runtime API. These measurements on
 software DPDK rings do not measure simultaneous load, sustained throughput or physical NIC latency.
 
+### Retransmission node reuse on 2026-12-22
+
+The [measurements](results/2026-12-22-d685869-node.csv) compare `8f0f7bb` → `d685869`. This branch contains
+only its own change. The direct brick and persistent runtime both encode in place. A venue on
+CPU 3 sends one 64-byte tick at a time, rotating through established flows on CPU 2. TX ends
+when the software ring accepts the 128-byte response. Step ends on loop return. Both start
+after RX returns. The host is a Ryzen 5 7600X.
+
+| Path | Flows | Instructions to TX | TX p50 ns | TX p99 ns | Step p50 ns | Faster / tied / slower at TX p50 |
+|---|---:|---:|---:|---:|---:|---:|
+| Brick | 1 | 4,455 → 4,269 | 320 → 290 | 510 → 480 | 330 → 310 | 8 / 0 / 0 |
+| Brick | 16 | 4,456 → 4,270 | 300 → 280 | 515 → 475 | 310 → 290 | 8 / 0 / 0 |
+| Brick | 256 | 4,466 → 4,280 | 290 → 280 | 530 → 470 | 310 → 290 | 7 / 1 / 0 |
+| Brick | 4,096 | 4,466 → 4,280 | 290 → 280 | 595 → 590 | 300 → 295 | 8 / 0 / 0 |
+| Runtime | 1 | 4,753 → 4,567 | 330 → 310 | 550 → 510 | 360 → 340 | 8 / 0 / 0 |
+| Runtime | 16 | 4,766 → 4,580 | 330 → 310 | 550 → 545 | 350 → 340 | 7 / 0 / 1 |
+| Runtime | 256 | 4,782 → 4,596 | 340 → 320 | 585 → 535 | 360 → 350 | 8 / 0 / 0 |
+| Runtime | 4,096 | 4,782 → 4,596 | 350 → 340 | 835 → 770 | 375 → 370 | 6 / 0 / 2 |
+
+The queue acquires a blank node and initializes it before linking. Release destroys and
+reconstructs the node at its original address. The `enqueue` and `recycle` controls isolate
+these two changes. At one connection they saved 121 and 65 instructions respectively
+in the brick. A warmed trace saw six empty packet resets in the candidate versus eleven in
+the parent. The remaining resets overlap the sibling packet experiment.
+
+Each timing entry is the median of eight run percentiles with 131,072 measured ticks each.
+Instruction medians use four separate runs of 65,536 ticks each. All runs discard 16,384
+warm-up ticks. The timing step is about 10 ns. A reduction in instructions alone does not
+establish lower latency. The ring pair cannot establish sustained concurrent throughput
+or physical NIC latency.
+
 ### Persistent receive on 2026-12-21
 
 At `4fd9862` a [persistent reader](../architecture/runtime.md#persistent-receive)
