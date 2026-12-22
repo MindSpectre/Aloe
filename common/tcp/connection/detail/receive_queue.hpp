@@ -64,6 +64,12 @@ namespace aloe::tcp::detail {
             return unread_ == 0 && (reserved_ != 0 || pool.available() != 0);
         }
 
+        /// Only a borrowed offer charges bytes without holding a packet. Release clears
+        /// that charge, and another offer cannot start until the callback returns.
+        [[nodiscard]] bool has_offer() const noexcept {
+            return unread_ != 0 && chain_.empty();
+        }
+
         /// Account for a complete segment while the caller still owns its packet.
         void begin_offer(const std::uint16_t length) noexcept {
             assert(chain_.empty() && unread_ == 0);

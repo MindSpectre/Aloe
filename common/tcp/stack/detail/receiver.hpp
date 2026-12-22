@@ -857,8 +857,10 @@ namespace aloe::tcp::detail {
             block.receive.begin_offer(segment.payload_length);
             accepted_payload(block, segment);
             const std::size_t used = std::invoke(handler, block.stack.connection(block.index), std::span{bytes});
-            if (!block.taken || !block.owned) {
-                return;  // The handler released its handle.
+            // The handler can release and reconnect. The slot may be owned again, but
+            // its new receive queue has no outstanding offer from this datagram.
+            if (!block.receive.has_offer()) {
+                return;
             }
             assert(used <= bytes.size() && "handler consumed more than offered");
             const auto consumed = used <= bytes.size() ? used : std::size_t{0};

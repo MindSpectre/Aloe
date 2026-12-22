@@ -273,8 +273,10 @@ The callback runs synchronously on the shard and must be nonthrowing. It can sen
 connection. The reply acknowledges the accepted segment, with the offered bytes charged to the receive
 window until the callback returns. The normal window update rule then applies to the consumed prefix.
 The borrowed span is separate from `c.unread()`. Do not pass its length to `c.consume()`. Do not
-reenter the loop, call stack operations recursively, advance timers or retain the span. A release
-invalidates the connection handle as usual.
+reenter packet processing, flush the stack, advance timers or retain the span. Release invalidates
+the handle and the offer immediately. A new connect can reuse the slot before the callback
+returns. Only a live offer charges unread bytes without a queued packet, so TCP can discard
+the old result without touching the replacement's receive window or raising an event on it.
 
 ### As tasks
 

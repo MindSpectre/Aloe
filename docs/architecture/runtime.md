@@ -334,7 +334,9 @@ deadline reach every wait of the connection. An operation started after `cancel`
 
 The lifetime rules that keep a slot safe to reuse:
 
-- A wait is parked on its slot's kind pointer and linked on the slot's active list.
+- A parked wait occupies its slot's kind pointer and is linked on the slot's active list.
+- A one-shot receive with buffered data joins the active list only for the inline handler.
+  Release can unlink it there. It still completes inline and never occupies the parked pointer.
 - A wake, or a stop request, detaches the parked pointer before queueing, so a second wake cannot queue it
   twice.
 - A queued completion stays on the active list until it runs, so `release` can turn its saved outcome into
@@ -402,6 +404,9 @@ when the final length is known only after encoding.
 A stop before an offer prevents the call. Cancellation, a deadline or a release after the handler
 has run can still change a queued completion to stopped. The consumed prefix and a committed reply
 remain effective. As with other waits, use the stream handle for cancellation and release.
+Releasing inside either receive handler stops the old read once, even if a new connect
+immediately reuses the slot. Finish reading the borrowed bytes before release. The old
+handler's count and any suffix cannot be applied to the new connection.
 A custom composition should pass its TCP input to `streams.process(segments, now)` for direct offers,
 then process errors and wake as usual. Using the original two-argument TCP process alone still
 supports the sender through the queued path.

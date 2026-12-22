@@ -107,7 +107,13 @@ namespace aloe::runtime::detail {
         [[nodiscard]] static std::optional<WaitOutcome> begin(Op& op) noexcept {
             if constexpr (!Persistent) {
                 if (const auto now = ReadablePolicy::begin(op)) {
-                    return now->error ? *now : buffered(op);
+                    if (now->error) {
+                        return now;
+                    }
+                    op.owner->track(op);
+                    const WaitOutcome result = buffered(op);
+                    op.owner->retire(op);
+                    return result;
                 }
             }
             op.offer = &direct<Op>;
@@ -194,9 +200,9 @@ namespace aloe::runtime::detail {
         static WaitOutcome buffered(Op& op) noexcept {
             auto& c           = op.owner->tcp().connection(op.index);
             const auto action = visit(op, c.unread().front());
-            // Release unlinks a queued wait. A new connect can already own the same slot when the
-            // handler returns. A plain stop leaves the wait linked and the prefix still counts.
-            if ((op.phase == StreamWait::Phase::Queued && !op.active) || !c.owned()) {
+            // Release unlinks this wait even for an inline offer. A plain stop keeps it
+            // linked, so the prefix still counts. Never consume on a replacement connection.
+            if (!op.active || !c.owned()) {
                 return {.stopped = true};
             }
             // A stop cannot undo a committed reply or the handler's consumption.

@@ -33,10 +33,10 @@ in `ReceiveQueue::finish_offer` for both direct handlers and in `ReceiveQueue::c
 a buffered one-shot read completing inline. The queued controls passed. These cases used
 the in-memory fabric and ran separately from the preset suites.
 
-Until the operation can distinguish its original connection from a replacement, defer
-reconnecting until the callback has returned and its operation has completed. Cover inline,
-parked and queued handlers when changing the lifetime rules. This finding concerns direct
-delivery and the runtime receive APIs introduced earlier in the experiment sequence.
+The `experiment/receive-lifetime` candidate checks the outstanding offer on direct input and
+tracks the original wait even when a one-shot buffered handler runs inline. Regression cases
+exercise immediate slot reuse, completion exactly once, and delivery on the replacement.
+The earlier baseline still requires deferring reconnect until completion.
 
 ## Timer and software checksum adopted on 2026-12-22
 

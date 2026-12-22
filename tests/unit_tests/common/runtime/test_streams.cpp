@@ -181,6 +181,67 @@ namespace {
             return std::move(**slot.value);
         }
 
+        enum class Delivery { Direct, Buffered, WithFin };
+        enum class Reader { Once, Persistent };
+
+        void release_and_reconnect(const Delivery delivery, const Reader reader, const std::size_t consumed) {
+            Stream original      = accept_one(peer_);
+            const auto index     = original.index();
+            const auto available = tcp_.nodes_available();
+            if (delivery == Delivery::Buffered) {
+                receive(peer_.data(text("old")));
+            }
+            Slot<Opened> next;
+            auto connect =
+                ex::connect(streams_.connect({.address = aloe::testing::harness_ip, .port = 40001}), next.receiver());
+            Slot<Bytes> done;
+            auto replace = [&](auto&, const std::span<const std::byte> bytes) noexcept {
+                EXPECT_EQ(bytes.size(), 3U);
+                original.release();
+                ex::start(connect);
+                return consumed;
+            };
+            auto exercise = [&](auto sender) {
+                auto op = ex::connect(std::move(sender), done.receiver());
+                ex::start(op);
+                if (delivery == Delivery::Direct) {
+                    receive(peer_.data(text("old")));
+                } else if (delivery == Delivery::WithFin) {
+                    receive(peer_.segment({TcpFlag::Ack, TcpFlag::Fin}, text("old"), peer_.snd_nxt(), peer_.rcv_nxt()));
+                }
+                const bool immediate = delivery == Delivery::Buffered && reader == Reader::Once;
+                EXPECT_EQ(done.completions, immediate ? 1 : 0);
+                EXPECT_EQ(run_step(), immediate ? 0U : 1U);
+            };
+            if (reader == Reader::Once) {
+                exercise(original.receive(replace));
+            } else {
+                exercise(original.receive_each([&](auto& c, std::span<const std::byte> bytes) noexcept {
+                    return ReceiveAction{.consumed = replace(c, bytes)};
+                }));
+            }
+            EXPECT_TRUE(done.stopped);
+            EXPECT_EQ(done.completions, 1);
+            EXPECT_EQ(tcp_.connection(index).state(), aloe::tcp::State::SynSent);
+            EXPECT_TRUE(tcp_.connection(index).unread().empty());
+            EXPECT_EQ(tcp_.nodes_available(), available);
+
+            // The original completion must leave the replacement's handshake and data alone.
+            const auto frames = on_the_wire();
+            ASSERT_FALSE(frames.empty());
+            ASSERT_TRUE(frames.back().tcp->flags.has(TcpFlag::Syn));
+            aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+            receive(other.syn_ack(frames.back()));
+            EXPECT_EQ(run_step(), 1U);
+            ASSERT_TRUE(next.value && next.value->has_value());
+            auto& fresh = **next.value;
+            EXPECT_EQ(fresh.index(), index);
+            receive(other.data(text("new")));
+            ASSERT_EQ(fresh.unread().size_bytes(), 3U);
+            EXPECT_TRUE(std::ranges::equal(fresh.unread().front(), text("new")));
+            EXPECT_EQ(done.completions, 1);
+        }
+
         [[nodiscard]] static std::vector<std::byte> text(const char* s) {
             std::vector<std::byte> out;
             for (; *s != '\0'; ++s) {
@@ -545,28 +606,31 @@ TEST_F(StreamsTest, ReceiveEachDropsQueuedWorkOnReleaseBeforeSlotReuse) {
 }
 
 TEST_F(StreamsTest, BufferedHandlerCanReleaseBeforeANewConnectReusesTheSlot) {
-    Stream stream    = accept_one(peer_);
-    const auto index = stream.index();
-    receive(peer_.data(text("old")));
-    Slot<Opened> next;
-    auto connect =
-        ex::connect(streams_.connect({.address = aloe::testing::harness_ip, .port = 40001}), next.receiver());
-    Slot<Bytes> done;
-    auto op = ex::connect(stream.receive_each([&](auto&, std::span<const std::byte> bytes) noexcept {
-        const auto used = bytes.size();
-        stream.release();
-        ex::start(connect);
-        return ReceiveAction{.consumed = used};
-    }),
-                          done.receiver());
-    ex::start(op);
-    EXPECT_EQ(run_step(), 1U);
-    EXPECT_EQ(tcp_.connection(index).state(), aloe::tcp::State::SynSent);
-    EXPECT_TRUE(done.stopped);
-    EXPECT_EQ(done.completions, 1);
-    next.source.request_stop();
-    EXPECT_EQ(run_step(), 1U);
-    EXPECT_TRUE(next.stopped);
+    release_and_reconnect(Delivery::Buffered, Reader::Persistent, 3);
+}
+
+TEST_F(StreamsTest, OneShotBufferedReleaseAndReconnect) {
+    release_and_reconnect(Delivery::Buffered, Reader::Once, 3);
+}
+
+TEST_F(StreamsTest, QueuedOneShotReleaseAndReconnect) {
+    release_and_reconnect(Delivery::WithFin, Reader::Once, 3);
+}
+
+TEST_F(StreamsTest, DirectOneShotReleaseAndReconnect) {
+    release_and_reconnect(Delivery::Direct, Reader::Once, 3);
+}
+
+TEST_F(StreamsTest, DirectPersistentReleaseAndReconnect) {
+    release_and_reconnect(Delivery::Direct, Reader::Persistent, 3);
+}
+
+TEST_F(StreamsTest, DirectReleaseDoesNotQueueASuffixOnTheReplacement) {
+    release_and_reconnect(Delivery::Direct, Reader::Persistent, 1);
+}
+
+TEST_F(StreamsTest, ZeroConsumptionOnReleaseLeavesTheReplacementClean) {
+    release_and_reconnect(Delivery::Direct, Reader::Once, 0);
 }
 
 TEST_F(StreamsTest, ReceiveEachReportsResetWhileParked) {

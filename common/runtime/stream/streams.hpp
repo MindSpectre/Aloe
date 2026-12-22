@@ -183,6 +183,14 @@ namespace aloe::runtime {
 
         // The operations' side: parking, queueing and the slot's state. Not for applications.
 
+        /// Track a receive even when the handler runs inline before the operation parks.
+        /// This lets release detach the original wait before another connection takes the slot.
+        void track(detail::StreamWait& wait) noexcept {
+            if (!wait.active) {
+                link(slots_[wait.index], wait);
+            }
+        }
+
         void park(detail::StreamWait& wait) noexcept {
             Slot& slot                  = slots_[wait.index];
             detail::StreamWait*& parked = slot.waits[kind_index(wait.kind)];
@@ -192,9 +200,7 @@ namespace aloe::runtime {
             }
             parked     = &wait;
             wait.phase = detail::StreamWait::Phase::Parked;
-            if (!wait.active) {
-                link(slot, wait);  // a re-parked send is still on the list
-            }
+            track(wait);  // a re-parked send is still on the list
         }
 
         /// Detaches from the kind pointer and pushes onto the run queue; stays on the active list until it runs.
