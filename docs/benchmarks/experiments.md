@@ -19,10 +19,20 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `d9ad138` | Established header prediction, `ce8ba3c` | Adopted from `experiment/header-prediction` | [Prediction](tick-to-trade.md#predicting-established-segments-on-2026-12-22) |
 | `d9ad138` | Last-flow cache, `b93f77f` | Adopted with a caveat from `experiment/last-flow` | [Locality](tick-to-trade.md#reusing-the-last-indexed-flow-on-2026-12-22) |
 | `d9ad138` | Control block field order, `b2393cb` | Abandoned | Measurements on `experiment/hot-cold` at `86ea0d5` |
+| `3f193c4` | Drained-flight ACK with templated recovery and inlined RTT sampling, `adba4f6` | Adopted from `experiment/drained-ack-template` | [Measurements](tick-to-trade.md#drained-ack-recovery-template-on-2026-12-22) |
+| `3f193c4` | First drained-flight candidate, `99f1fa1` | Superseded by the template | Control on `experiment/drained-ack` at `690409a` |
+
+## Drained-flight recovery adopted on 2026-12-22
+
+Use `c11aef3` and this decision record as the parent for timer and checksum experiments.
+The full-flight path selects `FlightStatus::Drained`. All other ACKs keep the general recovery
+checks. The one-flow ACK used 470 instructions, down from 592 at `3f193c4`. The direct brick
+used 3,542 instructions to TX and the persistent runtime 3,734. The paired p50 change from
+the first candidate was zero across eight shuffled layouts on both paths.
 
 ## Header prediction and last-flow cache adopted on 2026-12-22
 
-The new baseline combines `90bdc8f` and `696ea4d`. Keep both enabled for subsequent experiments.
+The merge at `3f193c4` combined `90bdc8f` and `696ea4d`. Keep both enabled for subsequent experiments.
 The [combined results](results/2026-12-22-d9ad138-prediction-cache.csv) compare `d9ad138` (`base`),
 prediction alone (`p`) and prediction with the inline cache (`pfi`). On one active connection the
 direct brick went from 3,943 to 3,664 instructions to TX and the persistent runtime from 4,135 to
