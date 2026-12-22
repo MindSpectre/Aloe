@@ -24,6 +24,20 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `dd93d0a` | Timer polling, cancellation and first sends, `34e8da6` | Adopted with a caveat from `experiment/timer` | [Timer](tick-to-trade.md#timer-polling-and-first-sends-on-2026-12-22) |
 | `dd93d0a` | Vectorizable software checksum, `61628a8` | Adopted from `experiment/checksum` | [Checksum](tick-to-trade.md#software-checksum-vectorization-on-2026-12-22) |
 
+## Receive callback lifetime caveat observed at `c773648`
+
+A handler that releases its stream and immediately starts a connection can reuse the same
+slot before the handler returns. Extra debug cases based on
+`StreamsTest.BufferedHandlerCanReleaseBeforeANewConnectReusesTheSlot` reached assertions
+in `ReceiveQueue::finish_offer` for both direct handlers and in `ReceiveQueue::consume` for
+a buffered one-shot read completing inline. The queued controls passed. These cases used
+the in-memory fabric and ran separately from the preset suites.
+
+Until the operation can distinguish its original connection from a replacement, defer
+reconnecting until the callback has returned and its operation has completed. Cover inline,
+parked and queued handlers when changing the lifetime rules. This finding concerns direct
+delivery and the runtime receive APIs introduced earlier in the experiment sequence.
+
 ## Timer and software checksum adopted on 2026-12-22
 
 The baseline combines `26edd1c` and `1641272`. The [joint measurements](results/2026-12-22-dd93d0a-timer-checksum.csv)
