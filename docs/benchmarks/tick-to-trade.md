@@ -1347,6 +1347,44 @@ to TX acceptance is the main interval. Each cell is the median of three runs of 
 for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
 Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
 
+### Drained ACK recovery template on 2026-12-22
+
+The [results](results/2026-12-22-adba4f6-ack-template.csv) compare the adopted `3f193c4` (`base`), the first drained-flight
+candidate `99f1fa1` (`previous`) and `adba4f6` (`template`). The table shows the first candidate
+and the template. The template selects `FlightStatus::Drained` on an ordinary full ACK and
+inlines the round-trip sample helper. The other ACKs retain the general recovery checks.
+
+| Application | Flows | Ticks per flow | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 3,556 → 3,542 | 245 → 260 | 410 → 400 |
+| Brick | 2 | 1 | 3,680 → 3,666 | 255 → 270 | 435 → 410 |
+| Brick | 8 | 1 | 3,681 → 3,667 | 250 → 260 | 440 → 425 |
+| Brick | 16 | 1 | 3,681 → 3,667 | 250 → 260 | 430 → 420 |
+| Brick | 16 | 16 | 3,556 → 3,542 | 250 → 260 | 420 → 405 |
+| Brick | 256 | 1 | 3,691 → 3,677 | 260 → 270 | 445 → 435 |
+| Runtime | 1 | 1 | 3,748 → 3,734 | 260 → 285 | 450 → 440 |
+| Runtime | 2 | 1 | 3,872 → 3,858 | 280 → 290 | 480 → 465 |
+| Runtime | 8 | 1 | 3,885 → 3,871 | 280 → 290 | 470 → 480 |
+| Runtime | 16 | 1 | 3,885 → 3,871 | 270 → 290 | 465 → 460 |
+| Runtime | 16 | 16 | 3,760 → 3,746 | 265 → 280 | 465 → 450 |
+| Runtime | 256 | 1 | 3,901 → 3,887 | 290 → 290 | 490 → 490 |
+
+The one-flow brick executed 592, 484 and 470 instructions respectively in the ACK procedure.
+The template matched the earlier duplicated implementation byte for byte in the executable
+code section of both Clang Release builds used here, one for counters and one for time.
+The counter build grew by 1,472 code bytes over the first drained-flight candidate.
+
+Each 64-byte tick acknowledged the preceding 128-byte order on its connection. The venue
+rotated after the stated number of ticks with one request outstanding globally. Each cell
+gives the median of three runs of 65,536 exchanges for instructions or eight separate runs of
+131,072 for timing, after 16,384 warm-ups per run. The interval starts after RX and ends at
+local TX acceptance. The Ryzen 5 7600X ran software DPDK rings with static neighbours, software
+checksums, SACK permission, window scaling and timestamps. Timing granularity is about 10 ns.
+In the main one-flow series the template had a higher p50 than the first candidate. A second
+test relinked the same compiler objects with eight different section orders. The median of
+the 32 paired p50 differences was zero in both applications. The instruction reduction is
+repeatable. The effect on latency depends on the build and host conditions.
+
 ### ACK dispatch, retirement and delivery samples on 2026-12-22
 
 The [results](results/2026-12-22-0d07209-ack-boundary.csv) compare `39a1f81` → `0d07209`. A tick carries 64 bytes and
