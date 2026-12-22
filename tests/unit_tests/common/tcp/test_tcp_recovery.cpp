@@ -870,6 +870,35 @@ TEST_P(TcpRecorded, TheHooksFireInOrderWithTheirValues) {
     EXPECT_EQ(s.last_largest_flight, 2920U) << "both segments were in flight after the second send";
 }
 
+TEST_P(TcpRecorded, EachFullDrainProducesOnePolicySampleAcrossOneOrMoreSegments) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(40)), 40U);
+    const auto first = collect();
+    ASSERT_EQ(first.size(), 1U);
+    advance(3ms);
+    receive(peer_.ack(first.front()));
+    const auto& state = c->congestion_state();
+    EXPECT_EQ(state.calls, 1U);
+    EXPECT_EQ(state.last_rtt, 3ms);
+    EXPECT_EQ(state.last_delivered, 40U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
+    advance(2ms);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(50)), 50U);
+    const auto rest = collect();
+    ASSERT_EQ(rest.size(), 2U);
+    advance(5ms);
+    receive(peer_.ack(rest.back()));
+    EXPECT_EQ(state.calls, 2U);
+    EXPECT_EQ(state.last_acked, 150U);
+    EXPECT_EQ(state.last_flight, 150U);
+    EXPECT_EQ(state.last_rtt, 7ms);
+    EXPECT_EQ(state.last_delivered, 190U);
+    EXPECT_EQ(state.last_delivered_at_send, 40U);
+    EXPECT_TRUE(state.last_app_limited);
+    EXPECT_EQ(c->queued_segments(), 0U);
+}
+
 TEST_P(TcpRecorded, AnAckInsideAnEntryCountsItsBytesAsDeliveredAtOnce) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);

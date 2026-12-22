@@ -214,7 +214,7 @@ Aloe.trace({
       "lane": "ack",
       "call": "AckProcessor::on_ack",
       "at": "common/tcp/stack/detail/ack_processor.hpp",
-      "text": "The ACK moves nothing, carries no data and keeps the window while data is in flight: a duplicate ACK, counted.",
+      "text": "The ACK moves nothing, carries no data and keeps the window while data is in flight. The dispatcher passes it to general_ack, which counts a duplicate ACK.",
       "set": {
         "congestion": {
           "duplicate_acks": 1

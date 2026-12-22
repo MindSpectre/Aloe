@@ -748,6 +748,18 @@ uses its reserved slot. Releasing a node destroys both packet handles and constr
 the same storage before returning it to the free list. A device loan can outlive the node. No copy
 range, scoreboard mark, delivery sample or ICMP submission record survives reuse.
 
+**An ordinary ACK has a short dispatch path.** `AckProcessor::on_ack` recognizes data that
+repeats an unchanged ACK and an ordinary ACK covering the entire flight. The full recovery
+logic lives in `general_ack`. The single-entry check in `RetransmissionQueue::acknowledge`
+can retire an original, unmarked segment directly. A partial ACK, a marked or retransmitted
+entry and a cumulative ACK of multiple entries use `acknowledge_range`.
+
+The compiler can inline the single-entry checks and delivery sample construction into their
+callers. The branch hints favor one outstanding order with in-order replies. They have no role
+in deciding which ACKs are accepted. One advancing ACK still produces one congestion-control
+sample. The per-entry observer runs for each newly acknowledged entry that a SACK block had
+not reported. A cumulative ACK can call it several times, so the queue borrows it as an lvalue.
+
 **Every segment that occupies sequence space is kept.** SYN, SYN-ACK, data and FIN each take an entry in the
 connection's retransmission queue, a FIFO on nodes of the shard's `send_pool`: the packet with the whole frame
 as it last left, the first sequence number and the length, the flags, the stamps of the first and the last

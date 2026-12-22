@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <random>
 #include <span>
@@ -416,6 +417,26 @@ TEST_F(TcpScoreboard, ARecycledNodeIsBlankEvenWhenTheDeviceStillHoldsBothLoans) 
     EXPECT_EQ(queue.size(), 1U);
     queue.drop(slots);
     EXPECT_EQ(slots.available(), 1U);
+}
+
+TEST_F(TcpScoreboard, OneObserverSurvivesSingleAndCumulativeRetirement) {
+    auto visit = [this, index = std::make_unique<unsigned>(0)](const Entry& node) noexcept {
+        EXPECT_EQ(node.first.value, 1000U + 100U * *index);
+        ++*index;
+        called.push_back(node.first.value);
+    };
+    std::ignore    = push(1000, 100);
+    const auto one = queue.acknowledge(pool, TcpSequence{1100}, TcpSequence{1000}, visit);
+    EXPECT_EQ(one.length, 100U);
+    EXPECT_EQ(queue.delivered(), 100U);
+    std::ignore    = push(1100, 100);
+    std::ignore    = push(1200, 100);
+    const auto two = queue.acknowledge(pool, TcpSequence{1300}, TcpSequence{1100}, visit);
+    EXPECT_EQ(two.length, 200U);
+    EXPECT_EQ(queue.delivered(), 300U);
+    EXPECT_EQ(called, (std::vector<std::uint32_t>{1000, 1100, 1200}));
+    EXPECT_TRUE(queue.empty());
+    EXPECT_EQ(pool.available(), pool.capacity());
 }
 
 TEST_F(TcpScoreboard, ABlockMarksTheEntriesItCoversWhole) {
