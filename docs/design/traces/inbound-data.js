@@ -86,7 +86,7 @@ Aloe.trace({
       "from": "ipv4",
       "call": "Stack::process",
       "at": "common/tcp/stack/tcp_stack.hpp",
-      "text": "This trace uses queued delivery. The TCP brick takes the list and records the stamp. The optional third argument to process offers eligible in-order bytes directly to a callback."
+      "text": "This trace uses queued delivery. The TCP brick takes the list and records the stamp. The receiver reads the aligned timestamp directly. After PAWS, it recognizes PSH and ACK at RCV.NXT with 1000 bytes inside the window and skips the general sequence check. The optional third argument to process offers eligible in-order bytes directly to a callback."
     },
     {
       "lane": "receiver",

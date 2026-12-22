@@ -1280,6 +1280,40 @@ control took 370 ns. The control skips a coroutine completion per tick and canno
 tasks that need that completion. It is excluded from the runtime API. These measurements on
 software DPDK rings do not measure simultaneous load, sustained throughput or physical NIC latency.
 
+### Predicting established segments on 2026-12-22
+
+The [results](results/2026-12-22-ce8ba3c-header-prediction.csv) compare `d9ad138` → `ce8ba3c` with the direct brick
+and the persistent runtime. Each 64-byte tick acknowledges the preceding 128-byte order on that
+connection. The peer rotates after the stated number of ticks. There is one request outstanding globally.
+
+| Application | Flows | Ticks per flow | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 3,943 → 3,774 | 270 → 260 | 415 → 400 |
+| Brick | 2 | 1 | 3,943 → 3,774 | 270 → 260 | 410 → 400 |
+| Brick | 8 | 1 | 3,944 → 3,775 | 265 → 260 | 425 → 400 |
+| Brick | 16 | 1 | 3,944 → 3,775 | 270 → 260 | 405 → 405 |
+| Brick | 16 | 16 | 3,944 → 3,775 | 270 → 260 | 405 → 380 |
+| Brick | 256 | 1 | 3,954 → 3,785 | 270 → 260 | 410 → 410 |
+| Runtime | 1 | 1 | 4,135 → 3,966 | 290 → 280 | 440 → 435 |
+| Runtime | 2 | 1 | 4,135 → 3,966 | 290 → 280 | 445 → 445 |
+| Runtime | 8 | 1 | 4,148 → 3,979 | 290 → 280 | 445 → 440 |
+| Runtime | 16 | 1 | 4,148 → 3,979 | 290 → 280 | 450 → 450 |
+| Runtime | 16 | 16 | 4,148 → 3,979 | 290 → 280 | 450 → 435 |
+| Runtime | 256 | 1 | 4,164 → 3,995 | 290 → 280 | 455 → 460 |
+
+The aligned timestamp shortcut, the in-order sequence shortcut and passing the parsed segment by reference
+saved 95, 62 and 10 instructions to TX in separate one-flow controls. Together the saving was 169.
+The timestamp shortcut requires an exact twelve-byte list and the sequence shortcut requires an established
+ACK or PSH+ACK starting at RCV.NXT that fits the advertised window. Checksum, PAWS and ACK checks still run.
+The cases below measure predictable input. Other layouts, control flags, gaps and trimming retain the general
+paths. Their cost can differ.
+
+The file labels the adopted control `base` and this candidate `p`. Both use software DPDK rings,
+static neighbours, software checksums, timestamps, SACK permission and window scaling. RX return
+to TX acceptance is the main interval. Each cell is the median of three runs of 65,536 replies
+for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
+Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
+
 ### ACK dispatch, retirement and delivery samples on 2026-12-22
 
 The [results](results/2026-12-22-0d07209-ack-boundary.csv) compare `39a1f81` → `0d07209`. A tick carries 64 bytes and
