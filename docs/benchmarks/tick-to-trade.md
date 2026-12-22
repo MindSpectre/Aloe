@@ -1152,6 +1152,51 @@ In a separate control, a 2 ms pause before tick 102 with ACKs every four orders 
 versions to send a tail probe repeating order 101 in all five pairs. The original two attempts
 had no probe trace, so their exact cause is unknown. The timing tables cover clean runs only.
 
+### Software checksum vectorization on 2026-12-22
+
+The [results](results/2026-12-22-61628a8-checksum.csv) compare `dd93d0a` (`base`) with `61628a8` (`checksum`).
+The peer rotates through active connections after the stated burst of ticks. One tick elicits
+one 128-byte order, with one request outstanding globally.
+
+| Application | Flows | Burst | Tick bytes | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 64 | 3,542 → 3,174 | 240 → 220 | 385 → 350 |
+| Brick | 2 | 1 | 64 | 3,666 → 3,298 | 250 → 230 | 395 → 380 |
+| Brick | 8 | 1 | 64 | 3,667 → 3,299 | 250 → 230 | 400 → 365 |
+| Brick | 16 | 1 | 64 | 3,667 → 3,299 | 250 → 230 | 390 → 370 |
+| Brick | 16 | 16 | 64 | 3,542 → 3,174 | 240 → 220 | 385 → 350 |
+| Brick | 256 | 1 | 64 | 3,677 → 3,309 | 250 → 230 | 415 → 370 |
+| Brick | 1 | 1 | 16 | 3,455 → 3,147 | 240 → 220 | 360 → 350 |
+| Brick | 1 | 1 | 65 | 3,550 → 3,181 | 240 → 220 | 380 → 350 |
+| Brick | 1 | 1 | 256 | 3,890 → 3,282 | 260 → 230 | 405 → 370 |
+| Brick | 1 | 1 | 1448 | 6,095 → 4,005 | 390 → 260 | 595 → 425 |
+| Runtime | 1 | 1 | 64 | 3,734 → 3,366 | 280 → 240 | 425 → 370 |
+| Runtime | 2 | 1 | 64 | 3,858 → 3,490 | 290 → 250 | 440 → 395 |
+| Runtime | 8 | 1 | 64 | 3,871 → 3,503 | 285 → 250 | 450 → 405 |
+| Runtime | 16 | 1 | 64 | 3,871 → 3,503 | 285 → 250 | 455 → 400 |
+| Runtime | 16 | 16 | 64 | 3,746 → 3,378 | 280 → 240 | 445 → 385 |
+| Runtime | 256 | 1 | 64 | 3,887 → 3,519 | 290 → 260 | 460 → 415 |
+| Runtime | 1 | 1 | 16 | 3,647 → 3,339 | 270 → 240 | 420 → 380 |
+| Runtime | 1 | 1 | 65 | 3,742 → 3,373 | 280 → 240 | 415 → 375 |
+| Runtime | 1 | 1 | 256 | 4,082 → 3,474 | 310 → 240 | 460 → 390 |
+| Runtime | 1 | 1 | 1448 | 6,287 → 4,197 | 420 → 280 | 635 → 455 |
+
+The checksum loop reads unaligned words with fixed-size copies and swaps the bytes on
+little-endian targets. In this Clang build the compiler generated packed shuffles and additions.
+The one-flow brick fell from 254 to 127 instructions in TCP checksum verification, and from
+437 to 216 in TX checksum completion. The original byte reader handles constant evaluation
+and other byte orders. The unfolded sum and odd trailing byte follow the same rules.
+
+Across eight shuffled link layouts with four blocks per layout on one 64-byte flow, the
+checksum loop improved p50 in 62 of 64 comparisons across the brick and runtime. This test
+exercised software checksums. NIC checksum offload can remove that work.
+
+Each cell is the median of three run medians for instructions and eight separate run percentiles
+for time. Runs measure 65,536 or 131,072 exchanges respectively after 16,384 warm-ups. RX return
+to local TX acceptance on a software DPDK ring includes the application and software checksums.
+The Ryzen 5 7600X ran the stack on CPU 2 and the peer on CPU 3. Timestamps, SACK permission,
+scaling and static neighbours were enabled. Timing granularity is roughly 10 ns.
+
 ### Direct receive delivery on 2026-12-21
 
 A separate ring experiment on polaris at `fa4b1a7` compared the [direct callback](../architecture/tcp.md#direct-application-delivery)

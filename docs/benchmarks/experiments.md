@@ -21,10 +21,37 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `d9ad138` | Control block field order, `b2393cb` | Abandoned | Measurements on `experiment/hot-cold` at `86ea0d5` |
 | `3f193c4` | Drained-flight ACK with templated recovery and inlined RTT sampling, `adba4f6` | Adopted from `experiment/drained-ack-template` | [Measurements](tick-to-trade.md#drained-ack-recovery-template-on-2026-12-22) |
 | `3f193c4` | First drained-flight candidate, `99f1fa1` | Superseded by the template | Control on `experiment/drained-ack` at `690409a` |
+| `dd93d0a` | Timer polling, cancellation and first sends, `34e8da6` | Adopted with a caveat from `experiment/timer` | [Timer](tick-to-trade.md#timer-polling-and-first-sends-on-2026-12-22) |
+| `dd93d0a` | Vectorizable software checksum, `61628a8` | Adopted from `experiment/checksum` | [Checksum](tick-to-trade.md#software-checksum-vectorization-on-2026-12-22) |
+
+## Timer and software checksum adopted on 2026-12-22
+
+The baseline combines `26edd1c` and `1641272`. The [joint measurements](results/2026-12-22-dd93d0a-timer-checksum.csv)
+use `base` for `dd93d0a`, `timer` and `checksum` for the siblings and `joint` for both. With one
+active connection, a 64-byte tick and a 128-byte order, the direct brick went from 3,542 to
+3,112 instructions through TX and the persistent runtime from 3,734 to 3,341. The corresponding
+software-ring medians moved from 240 to 220 ns and 280 to 240 ns.
+
+**Timer caveat.** The timer alone saved 62 instructions on the brick and 25 through TX on the
+runtime (59 for the full step). The one-flow brick p50 rose from 240 to 250 ns in the original
+build. Across eight shuffled layouts, adding the timer to either the baseline or the checksum
+branch changed the paired median p50 by zero on both paths. Count the reduction in work.
+Do not assume a latency gain. The wheel must still drain overdue timers on the next call,
+cancel immediately and preserve same-tick firing order.
+
+**Checksum scope.** The portable loop saved 368 instructions through TX on both paths.
+Clang vectorized the unaligned word loads and byte swaps on this target. The result depends on
+compiler, target, message size and how much work the NIC offloads. These measurements used
+software checksums throughout. No architecture-specific helper or new CPU requirement was adopted.
+
+**Benchmark caveat.** The combined debug suite initially saw an extra pure ACK in
+`Levels.RuntimeTickFullSegment` and passed on rerun. The unchanged test passed 19/20 on
+`dd93d0a` and 18/20 with both changes. Delaying task submission reproduced the symptom on
+both builds. The exchange measurements wait for readiness before sending the first tick.
 
 ## Drained-flight recovery adopted on 2026-12-22
 
-Use `c11aef3` and this decision record as the parent for timer and checksum experiments.
+The baseline at `dd93d0a` included `c11aef3` and the adoption record.
 The full-flight path selects `FlightStatus::Drained`. All other ACKs keep the general recovery
 checks. The one-flow ACK used 470 instructions, down from 592 at `3f193c4`. The direct brick
 used 3,542 instructions to TX and the persistent runtime 3,734. The paired p50 change from

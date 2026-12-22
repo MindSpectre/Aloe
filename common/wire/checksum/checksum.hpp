@@ -1,8 +1,11 @@
 #pragma once
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
+#include <type_traits>
 
 #include <bytes.hpp>
 
@@ -18,7 +21,14 @@ namespace aloe::wire {
                                                        const std::span<const std::byte> data) noexcept {
         std::size_t index = 0;
         for (; index + 1 < data.size(); index += 2) {
-            sum += load_be16(data.subspan(index, 2));
+            if (std::is_constant_evaluated() || std::endian::native != std::endian::little) {
+                sum += load_be16(data.subspan(index, 2));
+            } else {
+                // A fixed-size copy permits unaligned packet data and gives the vectorizer whole words.
+                std::uint16_t word;
+                std::memcpy(&word, data.data() + index, sizeof(word));
+                sum += std::byteswap(word);
+            }
         }
         if (index < data.size()) {
             sum += std::to_integer<unsigned>(data[index]) << 8U;

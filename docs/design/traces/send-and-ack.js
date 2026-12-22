@@ -125,7 +125,7 @@ Aloe.trace({
       "from": "transmitter",
       "call": "Output::send_frame",
       "at": "common/net/ipv4/stack/detail/ipv4_output.hpp",
-      "text": "IP fills the lengths and checksums and puts a loan of the packet on the transmit ring. The entry keeps P1, lent: nothing writes into it until the device gives it back.",
+      "text": "IP fills the lengths and checksums and puts a loan of the packet on the transmit ring. When checksumming in software, the sender sums complete network words and adds an odd final byte in the high position. The entry keeps P1, lent: nothing writes into it until the device gives it back.",
       "set": {
         "packets": {
           "P1": "988 bytes · queue entry #0 · lent"
