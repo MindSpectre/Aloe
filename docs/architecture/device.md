@@ -144,8 +144,10 @@ const bool back = !packet.lent();     // false: the device is still reading it
 ## Design notes
 
 **One packet concept, one type per backend.** The fabric's packet is plain memory that ASan sees
-every byte of; ethdev's packet is a handle over an `rte_mbuf` at zero overhead. Runtime and
-protocol tests therefore contain no DPDK at all: they are small, start instantly, and ASan and TSan
+every byte of. The ethdev handle holds one pointer to an `rte_mbuf`. Destruction and move assignment
+check that pointer inline. An empty handle skips the out-of-line call into DPDK. A nonempty handle
+drops its reference, and an outstanding loan keeps the buffer alive until the last owner releases it.
+Runtime and protocol tests therefore contain no DPDK at all: they are small, start instantly, and ASan and TSan
 see every byte and every handoff. The alternative, one mbuf-based packet everywhere with a DPDK
 virtual device as the mock, was rejected because every test would start the EAL, which works once
 per process, link 200 MB, and run with sanitizers blind inside DPDK, which is built without

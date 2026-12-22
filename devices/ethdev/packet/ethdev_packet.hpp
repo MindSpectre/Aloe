@@ -220,9 +220,14 @@ namespace aloe::ethdev {
             return device::ChecksumVerdict::Unknown;
         }
 
+        // Keep the DPDK release path out of the check on an empty or moved-from handle.
+        [[gnu::noinline]] static void free_mbuf(rte_mbuf* mbuf) noexcept {
+            rte_pktmbuf_free(mbuf);
+        }
+
         void reset() noexcept {
             if (mbuf_ != nullptr) {
-                rte_pktmbuf_free(mbuf_);
+                free_mbuf(mbuf_);
                 mbuf_ = nullptr;
             }
         }

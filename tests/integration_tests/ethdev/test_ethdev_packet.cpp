@@ -61,6 +61,25 @@ TEST_F(EthdevPacket, WrapsOneMbufAndFreesItToItsPool) {
     EXPECT_EQ(rte_mempool_avail_count(pool_), before) << "and freed again once adopted and destroyed";
 }
 
+TEST_F(EthdevPacket, ReplacingALentPacketLeavesOnlyTheLoanOnItsOldBuffer) {
+    const auto before = rte_mempool_avail_count(pool_);
+    {
+        auto owner       = allocate();
+        auto loan        = owner.lend();
+        auto replacement = allocate();
+        auto* next       = replacement.get();
+        owner            = std::move(replacement);
+        EXPECT_EQ(owner.get(), next);
+        EXPECT_EQ(rte_mbuf_refcnt_read(loan.get()), 1);
+        EXPECT_EQ(rte_mempool_avail_count(pool_), before - 2);
+        owner = aloe::ethdev::Packet{};
+        EXPECT_EQ(rte_mempool_avail_count(pool_), before - 1);
+        owner = std::move(loan);
+        EXPECT_EQ(rte_mbuf_refcnt_read(owner.get()), 1);
+    }
+    EXPECT_EQ(rte_mempool_avail_count(pool_), before);
+}
+
 TEST_F(EthdevPacket, GrowsAndShrinksThroughTheMbuf) {
     aloe::ethdev::Packet packet = allocate();
     ASSERT_TRUE(packet.append(100).has_value());
