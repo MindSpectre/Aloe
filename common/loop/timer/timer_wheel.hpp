@@ -72,10 +72,22 @@ namespace aloe::loop {
         /// Arms, or re-arms with a new deadline.
         void arm(Timer& timer, core::TimePoint deadline) noexcept;
         /// A no-op on a timer that is not armed.
-        void cancel(Timer& timer) noexcept;
+        void cancel(Timer& timer) noexcept {
+            if (!timer.armed()) {
+                return;
+            }
+            unlink(timer);
+            --armed_;
+        }
         /// Fires everything due at `now` and returns how many fired. An earlier stamp than the last one fires only the
         /// due list.
-        [[nodiscard]] std::size_t advance(core::TimePoint now) noexcept;
+        [[nodiscard]] std::size_t advance(const core::TimePoint now) noexcept {
+            // An overdue timer still fires on the next call, even within the current tick.
+            if (due_.next == &due_ && (now <= tick_start_ || now - tick_start_ < resolution_)) [[likely]] {
+                return 0;
+            }
+            return advance_due(now);
+        }
 
         [[nodiscard]] std::size_t pending() const noexcept {
             return armed_;
@@ -86,15 +98,24 @@ namespace aloe::loop {
         }
 
     private:
+        static void unlink(Timer& timer) noexcept {
+            timer.prev->next = timer.next;
+            timer.next->prev = timer.prev;
+            timer.next       = nullptr;
+            timer.prev       = nullptr;
+        }
+
         [[nodiscard]] std::uint64_t tick_of(core::TimePoint time) const noexcept;
         [[nodiscard]] std::uint64_t deadline_tick(core::TimePoint deadline) const noexcept;
         void place(Timer& timer, std::uint64_t tick, bool cascading) noexcept;
+        std::size_t advance_due(core::TimePoint now) noexcept;
         void cascade(std::size_t level, std::size_t slot) noexcept;
         std::size_t fire_list(Timer& head) noexcept;
 
         core::Duration resolution_;
         core::TimePoint start_;
         core::TimePoint now_;
+        core::TimePoint tick_start_;      ///< Lower boundary of the last tick processed.
         std::uint64_t current_tick_ = 0;  ///< The last tick processed.
         std::size_t armed_          = 0;
         Timer due_;  ///< Deadlines already reached, fired first on the next advance.

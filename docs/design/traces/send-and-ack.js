@@ -152,7 +152,7 @@ Aloe.trace({
       "from": "ipv4",
       "call": "Transmitter::arm_after_send",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "SND.NXT moves to 989. The first transmission into an empty queue arms the RTO, 200 ms from now; this peer has no SACK, so no tail probe is scheduled. WindowUse records the send: 988 in flight leaves 8892 of the window, more than a segment, so the window did not limit it.",
+      "text": "SND.NXT moves to 989. The first transmission into an empty queue arms the RTO for 200 ms. The sender knows a segment is in flight. This peer has no SACK, so no tail probe is scheduled. WindowUse records the send: 988 in flight leaves 8892 of the window, more than a segment, so the window did not limit it.",
       "set": {
         "connection": {
           "snd.nxt": 989,

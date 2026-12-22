@@ -663,7 +663,7 @@ namespace aloe::tcp::detail {
                 return;
             }
             if (probe_schedulable(block)) {
-                arm_tail_probe(block);
+                arm_tail_probe(block, one_transmitted(block));
                 return;
             }
             if (in_flight(block) && !rto_armed(block)) {
@@ -676,7 +676,12 @@ namespace aloe::tcp::detail {
         /// `tcp_schedule_loss_probe` asks for SACK and the Open or CWR state, which a segment reported received has
         /// already left for Disorder (`tcp_try_keep_open`).
         [[nodiscard]] bool probe_schedulable(const ControlBlock& block) const noexcept {
-            return block.sack.in_use() && block.state != State::Closed && !handshaking(block) && in_flight(block) &&
+            return probe_allowed(block) && in_flight(block);
+        }
+
+        /// Conditions independent of the queue head. The first transmission already proves there is data in flight.
+        [[nodiscard]] static bool probe_allowed(const ControlBlock& block) noexcept {
+            return block.sack.in_use() && block.state != State::Closed && !handshaking(block) &&
                    block.recovery.state() == RecoveryState::Open && block.queue.reported_segments() == 0;
         }
 
@@ -1450,8 +1455,10 @@ namespace aloe::tcp::detail {
             if (block.timer_kind == TimerKind::Reorder || block.awaiting_send()) {
                 return;
             }
-            if (probe_schedulable(block)) {
-                arm_tail_probe(block);
+            assert(in_flight(block) && "the first transmission was just recorded");
+            if (probe_allowed(block)) {
+                // The first send into an empty queue is the only transmitted entry.
+                arm_tail_probe(block, into_empty || one_transmitted(block));
             } else if (into_empty) {
                 arm_rto_at(block, block.rto_at);
             }
@@ -1462,12 +1469,10 @@ namespace aloe::tcp::detail {
          * segment is in flight, one transmitted entry in the queue; never past the RTO's moment, and a probe due then
          * is still a probe. The wheel rounds the deadline up to its tick, the only floor.
          */
-        void arm_tail_probe(ControlBlock& block) noexcept {
-            const core::Duration wait = TailProbe::wait(block.rtt.srtt(),
-                                                        one_transmitted(block),
-                                                        context_.config.tail_probe_ack_delay,
-                                                        context_.config.rto_initial);
-            block.timer_kind          = TimerKind::TailProbe;
+        void arm_tail_probe(ControlBlock& block, const bool one_segment) noexcept {
+            const core::Duration wait = TailProbe::wait(
+                block.rtt.srtt(), one_segment, context_.config.tail_probe_ack_delay, context_.config.rto_initial);
+            block.timer_kind = TimerKind::TailProbe;
             wheel_.arm(block.timer, std::min(context_.now + wait, block.rto_at));
         }
 

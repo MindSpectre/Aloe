@@ -1240,6 +1240,11 @@ it marks. When the late segment ended an isolated flight, with nothing sent afte
 recovery and records nothing, as Linux's `tcp_try_undo_recovery` records nothing there: each such reordering costs one
 needless resend, undone, and RACK's window stays zero for the next.
 
+**Arming after a first send.** A successful first transmission proves there is a segment in
+flight. When it was the sole entry in the queue, the sender also knows to include the lone
+segment allowance in the probe delay. After an ACK the sender checks the queue again, since
+an unsent FIN can sit behind the last transmitted entry.
+
 **The tail loss probe resends a silent tail.** On a connection that uses SACK, open and with nothing reported received,
 a data segment sent and an ACK that moves `acknowledged()` and leaves data out each schedule the probe: two smoothed
 round trips from that moment, `rto_initial` before any sample, plus `tail_probe_ack_delay`, 40 ms by default, when

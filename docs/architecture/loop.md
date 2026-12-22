@@ -25,6 +25,10 @@ the asynchronous model, and a protocol module that links this target cannot incl
   cancel in constant time, swept by `advance(now)`. Deadlines round up to the resolution, so a timer never
   fires early and is at most one resolution plus one advance late. Deadlines past the horizon, about fifty
   days at one millisecond, wait at the horizon and still fire on time. One thread uses a wheel.
+  The wheel tracks the start of the last processed tick. Calls within it return immediately when
+  the due list is empty. A past deadline still fires on the next call, even at an earlier stamp.
+  Cancellation unlinks the node immediately. Rearming appends it to its new slot even when the
+  rounded deadline stays the same.
 - **`aloe::loop::Work`** -- the intrusive node every unit of deferred work is: a next pointer and a
   function. Anything that wants to run later derives from it and sets `run`; the runtime's operation
   states do. **`RunQueue`** is the same-thread FIFO of them: `push`, `take` the whole chain, `run_chain`.

@@ -33,13 +33,6 @@ namespace aloe::loop {
             head.prev       = &timer;
         }
 
-        void unlink(Timer& timer) noexcept {
-            timer.prev->next = timer.next;
-            timer.next->prev = timer.prev;
-            timer.next       = nullptr;
-            timer.prev       = nullptr;
-        }
-
         [[nodiscard]] bool is_empty(const Timer& head) noexcept {
             return head.next == &head;
         }
@@ -49,7 +42,8 @@ namespace aloe::loop {
     TimerWheel::TimerWheel(const core::Duration resolution, const core::TimePoint start)
         : resolution_{resolution},
           start_{start},
-          now_{start} {
+          now_{start},
+          tick_start_{start} {
         if (resolution <= core::Duration::zero()) {
             throw std::invalid_argument{"timer wheel resolution must be positive"};
         }
@@ -96,14 +90,6 @@ namespace aloe::loop {
         }
         timer.deadline = deadline;
         place(timer, deadline_tick(deadline), false);
-    }
-
-    void TimerWheel::cancel(Timer& timer) noexcept {
-        if (!timer.armed()) {
-            return;
-        }
-        unlink(timer);
-        --armed_;
     }
 
     void TimerWheel::place(Timer& timer, std::uint64_t tick, const bool cascading) noexcept {
@@ -173,7 +159,7 @@ namespace aloe::loop {
         return count;
     }
 
-    std::size_t TimerWheel::advance(const core::TimePoint now) noexcept {
+    std::size_t TimerWheel::advance_due(const core::TimePoint now) noexcept {
         if (now > now_) {
             now_ = now;
         }
@@ -181,7 +167,8 @@ namespace aloe::loop {
         const std::uint64_t target = tick_of(now_);
         while (current_tick_ < target) {
             ++current_tick_;
-            const std::uint64_t tick = current_tick_;
+            tick_start_              += resolution_;
+            const std::uint64_t tick  = current_tick_;
             if ((tick & slot_mask) == 0) {
                 cascade(1, static_cast<std::size_t>((tick >> bits_per_level) & slot_mask));
                 if (((tick >> bits_per_level) & slot_mask) == 0) {

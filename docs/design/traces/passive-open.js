@@ -231,7 +231,7 @@ Aloe.trace({
       "from": "ipv4",
       "call": "Transmitter::arm_after_send",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "The first transmission into an empty queue arms the connection's wheel timer as the RTO, 1 s from now; no tail probe is scheduled during a handshake. Back in Stack::process, the SYN's own packet, which nothing kept, returns to the pool.",
+      "text": "The first transmission puts one segment in flight and arms the RTO for 1 s. The handshake is ineligible for a tail probe. Back in Stack::process, the SYN's own packet, which nothing kept, returns to the pool.",
       "set": {
         "timers": {
           "timer": "Retransmit, at +1 s"
