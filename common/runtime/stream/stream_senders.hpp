@@ -123,6 +123,9 @@ namespace aloe::runtime::detail {
                 owner->park_accept(*this);
             }
             receiver_callback.emplace(token, OnStop{this});
+            if constexpr (requires { policy.after_park(*this); }) {
+                policy.after_park(*this);
+            }
         }
 
         /**

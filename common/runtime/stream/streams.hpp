@@ -90,13 +90,7 @@ namespace aloe::runtime {
                 if (wait == nullptr || wait->offer == nullptr) {
                     return std::size_t{0};
                 }
-                const auto used = wait->offer(*wait, bytes);
-                // A stop callback or release inside the handler may already have detached the wait.
-                if (wait->phase == detail::StreamWait::Phase::Parked) {
-                    queue(*wait, {.value = used});
-                    wait->offer = nullptr;
-                }
-                return used;
+                return wait->offer(*wait, bytes);
             });
         }
 

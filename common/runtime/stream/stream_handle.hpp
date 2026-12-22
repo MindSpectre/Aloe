@@ -158,6 +158,20 @@ namespace aloe::runtime {
             return detail::StreamSender<Stack, Policy>{owner_, index_, 1, Policy{std::forward<Handler>(handler)}};
         }
 
+        /// Stay armed across full spans until the handler stops or leaves a suffix. Returns the final
+        /// offer's consumed count. Shares one read slot with receive() and readable().
+        template <typename Handler>
+            requires std::is_nothrow_invocable_v<std::decay_t<Handler>&, ConnectionType&, std::span<const std::byte>> &&
+                     std::same_as<
+                         std::invoke_result_t<std::decay_t<Handler>&, ConnectionType&, std::span<const std::byte>>,
+                         ReceiveAction> &&
+                     std::is_nothrow_move_constructible_v<std::decay_t<Handler>>
+        [[nodiscard]] auto
+        receive_each(Handler&& handler) noexcept(std::is_nothrow_constructible_v<std::decay_t<Handler>, Handler&&>) {
+            using Policy = detail::ReceivePolicy<std::decay_t<Handler>, true>;
+            return detail::StreamSender<Stack, Policy>{owner_, index_, 1, Policy{std::forward<Handler>(handler)}};
+        }
+
         /// Wait for at least `count` bytes of credit. The threshold must fit in `payload_mss()`.
         [[nodiscard]] detail::StreamSender<Stack, detail::WritablePolicy> writable(const std::size_t count) noexcept {
             return {owner_, index_, count, {}};

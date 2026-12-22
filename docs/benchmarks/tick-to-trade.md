@@ -1207,6 +1207,41 @@ control took 370 ns. The control skips a coroutine completion per tick and canno
 tasks that need that completion. It is excluded from the runtime API. These measurements on
 software DPDK rings do not measure simultaneous load, sustained throughput or physical NIC latency.
 
+### Persistent receive on 2026-12-21
+
+At `4fd9862` a [persistent reader](../architecture/runtime.md#persistent-receive)
+remains parked between fully consumed offers. The baseline at `e551c49` uses one
+`receive` per tick. Both use the same two-call send to encode a 128-byte order for a 64-byte tick.
+
+The [series](results/2026-12-21-4fd9862-persistent.csv) and [paired differences](results/2026-12-21-4fd9862-persistent-pairs.csv)
+use one established tick at a time in round-robin order on DPDK software rings, on CPUs 2 and 3
+of the Ryzen 5 7600X. The table reads baseline → candidate. Timing starts at RX return.
+TX ends at device acceptance and step includes the remaining application and loop work.
+Each timing entry is the median of ten run percentiles over 131,072 exchanges each. Instruction
+counts are medians of five run medians over 65,536 exchanges each. Every run discards 16,384
+warm-ups. Positive paired savings favor the candidate. A difference near 10 ns is about one
+clock step. This workload excludes wire latency and measures one outstanding request globally.
+
+| Application | Flows | TX p50 ns | TX p99 ns | Step p50 ns | Step p99 ns | Step instructions |
+|---|---:|---:|---:|---:|---:|---:|
+| Runtime | 1 | 360 → 350 | 590 → 545 | 410 → 370 | 685 → 585 | 5,750 → 5,219 |
+| Runtime | 16 | 350 → 340 | 600 → 570 | 400 → 360 | 700 → 610 | 5,805 → 5,232 |
+| Runtime | 256 | 360 → 350 | 595 → 585 | 410 → 370 | 705 → 630 | 5,827 → 5,248 |
+| Runtime | 4,096 | 360 → 360 | 705 → 705 | 420 → 390 | 820 → 740 | 5,827 → 5,248 |
+
+At 256 connections the reader saved 42 instructions up to TX acceptance
+and 579 over the whole step. The shard ran one accept completion per
+connection and no further task completions during full consumption. The `base` and `each`
+rows show the two readers. The `same` rows use the original one-shot reader on the candidate.
+The `send` rows apply the independent single-send experiment to the baseline. A separate
+`both` build applied both source patches in the measurement checkout. Its full-step count
+at 256 connections was 5,033 against 5,827 on the baseline.
+This combined result was measured separately and does not change either branch's parent.
+The persistent reader reduced full-step p50 in all ten paired blocks at each flow count.
+The combined trial reduced it from 410 to 360 ns at 256 connections and from 420 to 370 ns
+at 4,096. At 256 its step p99 fell from 705 to 600 ns and its TX p50 from 360 to 340 ns.
+Use the controls from this series when comparing the two experiments together.
+
 ## Tracking regressions
 
 Every step of phase 2 reruns both baseline commands on the same machine and the same cores, and commits both

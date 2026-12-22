@@ -74,7 +74,7 @@ Aloe.trace({
       "from": "queue",
       "call": "TcpStack::on_receive",
       "at": "common/runtime/stack/tcp_runtime_stack.hpp",
-      "text": "The receive hook runs IP and passes its TCP datagrams to Streams::process. This task parked on readable(1), so the bytes will queue. A task waiting on receive(handler) could handle an eligible span here, before the early flush. It applies local ICMP errors and forwards each other error to the sibling that owns the quoted flow. This burst has none. A learning stack also posts ARP resolutions to each sibling's inbox."
+      "text": "The receive hook runs IP and passes its TCP datagrams to Streams::process. This task parked on readable(1), so the bytes will queue. A task waiting on receive(handler) could handle an eligible span here, before the early flush. A receive_each handler can stay parked across several full offers in the burst. It applies local ICMP errors and forwards each other error to the sibling that owns the quoted flow. This burst has none. A learning stack also posts ARP resolutions to each sibling's inbox."
     },
     {
       "lane": "receiver",
