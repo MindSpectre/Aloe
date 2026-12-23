@@ -1429,6 +1429,59 @@ to TX acceptance is the main interval. Each cell is the median of three runs of 
 for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
 Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
 
+### Send timer and explicit timer requests on 2026-12-23
+
+[Measurements](results/2026-12-23-c7d11db-send-timer.csv) compare the adopted baseline
+`55b7af2`, the timer extraction `b78caff` and the explicit request `c7d11db` stacked on it.
+The control block remained 1,144 bytes in these builds. The request and the previous
+optional duration each occupied 16 bytes. Separate instrumented builds produced identical
+sequences of 10,952 timer arms, cancellations and expiries across 992 scenarios and 464
+TCP tests, including each active deadline and recorded RTO.
+
+SendTimer added one instruction to each ordinary reply on both paths. TimerRequest added
+none there. The cumulative and repeated ACKs showed the same pattern. At pipeline depths
+two, four and eight, SendTimer added two instructions per reply and TimerRequest added
+eight more, about 0.26% combined. Ordinary full drains bypass the timer request.
+
+One-flow p50 stayed at 220 ns on the brick and 230 ns on the persistent runtime.
+The pipeline p50 was 260 ns for the baseline and the combined build at each depth.
+SendTimer alone measured 5 to 10 ns lower in that fixture. Tail latency varied in both
+directions, including a runtime p99 change from 375 to 390 ns at 16 alternating connections.
+
+Across eight shuffled link layouts, the median paired p50 change was zero in all
+three comparisons on the one-flow brick, persistent runtime and four-order pipeline.
+For both changes together relative to baseline, the median paired p99 change was
++15 ns on the brick, −15 ns on the runtime and zero in the pipeline. Track the brick's
+tail in further trials. These measurements cover established traffic on software rings.
+
+Each cell gives median instructions · p50 / p99 ns, using the median of run statistics.
+Brick and runtime rows give active connection counts. The burst case switches after 16 ticks
+on a connection. The remaining rows use a second fixture on one connection with checks on
+outstanding and delivered bytes after each step. Cumulative ticks drain groups of orders.
+Repeated ticks between them carry data with an unchanged ACK. Pipelined ticks advance one
+order while the other orders stay in flight. The pipeline exercises general ACK processing
+and the timer request on every measured step.
+
+| Workload | Adopted | SendTimer | Both |
+|---|---:|---:|---:|
+| Brick 1 | 3,112 · 220 / 340 | 3,113 · 220 / 330 | 3,113 · 220 / 320 |
+| Brick 2 | 3,236 · 230 / 360 | 3,237 · 230 / 355 | 3,237 · 225 / 340 |
+| Brick 256 | 3,247 · 230 / 350 | 3,248 · 230 / 360 | 3,248 · 230 / 355 |
+| Runtime 1 | 3,341 · 230 / 355 | 3,342 · 230 / 355 | 3,342 · 230 / 360 |
+| Runtime 256 | 3,494 · 250 / 410 | 3,495 · 250 / 400 | 3,495 · 250 / 390 |
+| Cumulative 4 | 3,819 · 280 / 460 | 3,820 · 280 / 425 | 3,820 · 280 / 460 |
+| Repeated 4 | 2,725 · 190 / 300 | 2,726 · 190 / 280 | 2,726 · 190 / 310 |
+| Pipeline 2 | 3,823 · 260 / 405 | 3,825 · 250 / 430 | 3,833 · 260 / 410 |
+| Pipeline 4 | 3,827 · 260 / 430 | 3,829 · 255 / 415 | 3,837 · 260 / 425 |
+| Pipeline 8 | 3,827 · 260 / 435 | 3,829 · 250 / 395 | 3,837 · 260 / 410 |
+
+The direct brick and persistent runtime ran with software checksums on DPDK software rings.
+A 64-byte tick elicited a 128-byte order. RX through local TX acceptance excludes physical NIC
+time. The 19 cases ran in three builds. Every run discarded 16,384 warm-ups. Instructions use
+three blocks of 65,536 replies per case. Timing uses six blocks of 131,072 with all six build
+orders. The clock advances in roughly 10 ns steps.
+A tail probe interrupted one run in the layout check. The peer rejected the repeated order. We retained the log and repeated the run.
+
 ### Aligned timestamp parsing on 2026-12-23
 
 [Results](results/2026-12-23-510f500-timestamp-parsing.csv) compare `987afd2` with `510f500`.

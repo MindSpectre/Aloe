@@ -28,6 +28,8 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `c54aec0` | Shared ACK processing order and isolated recovery, `9aa96d7` | Adopted from `experiment/ack-refactor` | [Comparison](tick-to-trade.md#ack-processing-refactor-on-2026-12-23) |
 | `9612b3c` | Live ACK eligibility, `d35a4b6` | Adopted from `experiment/ack-live-guard` | [Measurements](tick-to-trade.md#live-ack-eligibility-on-2026-12-23) |
 | `987afd2` | Move aligned timestamp parsing into wire, `510f500` | Adopted from `experiment/timestamp-parsing` | [Measurements](tick-to-trade.md#aligned-timestamp-parsing-on-2026-12-23) |
+| `55b7af2` | Encapsulate send timer state and deadlines, `b78caff` | Candidate on `experiment/send-timer` | [Measurements](tick-to-trade.md#send-timer-and-explicit-timer-requests-on-2026-12-23) |
+| `b78caff` | Name ACK timer actions, `c7d11db` | Stacked candidate on `experiment/timer-request` | [Comparison](tick-to-trade.md#send-timer-and-explicit-timer-requests-on-2026-12-23) |
 
 ## Aligned timestamp parsing adopted on 2026-12-23
 
