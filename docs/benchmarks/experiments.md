@@ -25,7 +25,17 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `dd93d0a` | Vectorizable software checksum, `61628a8` | Adopted from `experiment/checksum` | [Checksum](tick-to-trade.md#software-checksum-vectorization-on-2026-12-22) |
 | `3364b40` | Release and immediate reconnect in a receive callback, `2d1da59` | Adopted from `experiment/receive-lifetime` | [Lifetime](#receive-callback-lifetime-at-c773648) |
 | `3364b40` | Compare optimized ACKs with general processing, `a400463` | Adopted from `experiment/ack-equivalence` | [Test](../architecture/scenario.md#checking-ack-shortcuts) |
-| `c54aec0` | Shared ACK processing order and isolated recovery, `9aa96d7` | Candidate on `experiment/ack-refactor` | [Comparison](tick-to-trade.md#ack-processing-refactor-on-2026-12-23) |
+| `c54aec0` | Shared ACK processing order and isolated recovery, `9aa96d7` | Adopted from `experiment/ack-refactor` | [Comparison](tick-to-trade.md#ack-processing-refactor-on-2026-12-23) |
+
+## ACK processing refactor adopted on 2026-12-23
+
+The baseline includes `9aa96d7` and its [measurements](tick-to-trade.md#ack-processing-refactor-on-2026-12-23)
+at `a937eb7`. General and drained ACKs share the order in `AckProcessor::process_ack`.
+`AckRecovery` handles one ACK. `LossRecovery` keeps the connection's state between ACKs.
+
+All 12 ordinary workloads retained their median instruction counts. The eight-flow brick's
+p99 rose from 350 to 365 ns on software rings. Track that tail alongside the one-flow median
+when changing ACK processing.
 
 ## Receive lifetime and ACK comparison adopted on 2026-12-23
 
