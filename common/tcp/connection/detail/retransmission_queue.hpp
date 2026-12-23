@@ -157,16 +157,12 @@ namespace aloe::tcp::detail {
         [[nodiscard, gnu::always_inline]] Freed
         acknowledge(Pool& pool, const wire::TcpSequence ack, const wire::TcpSequence una, Each&& each) noexcept {
 #if !defined(ALOE_TEST_GENERAL_ACKS)
-            // A complete ACK of one original data segment has no marks to settle or copy to reconcile.
             if (chain_.count == 1) [[likely]] {
                 const Entry& front = pool.node(chain_.head);
-                if (front.first == una && front.first + front.length == ack && front.length == front.payload &&
-                    front.payload > 0 && front.transmits == 1 && !front.reported && !front.lost && !front.waiting &&
-                    front.copy.empty()) [[likely]] {
+                if (can_retire_single(front, ack, una)) [[likely]] {
                     each(front);
-                    const Freed single  = Freed{}.including(front);
-                    delivered_         += front.payload;
-                    acknowledged_       = ack;
+                    const Freed single = Freed{}.including(front);
+                    record_ack(ack, front.payload);
                     pool.release_front(chain_);
                     return single;
                 }
@@ -479,6 +475,25 @@ namespace aloe::tcp::detail {
         }
 
     private:
+        /// A full ACK of one original data segment has no marks to settle or copy to reconcile.
+        [[nodiscard]] static bool
+        can_retire_single(const Entry& front, const wire::TcpSequence ack, const wire::TcpSequence una) noexcept {
+            return front.first == una && front.first + front.length == ack && front.length == front.payload &&
+                   front.payload > 0 && front.transmits == 1 && !front.reported && !front.lost && !front.waiting &&
+                   front.copy.empty();
+        }
+
+        /// Count the cumulative advance, including a partial prefix. Whole entries can span
+        /// several ACKs. Exclude SYN and FIN sequence space and payload already covered by SACK.
+        void record_ack(const wire::TcpSequence ack,
+                        const std::uint32_t covered,
+                        const std::uint32_t excluded = 0) noexcept {
+            if (covered > excluded) {
+                delivered_ += covered - excluded;
+            }
+            acknowledged_ = ack;
+        }
+
         /// Marked, partially acknowledged or multiple entries need reconciliation and accounting.
         template <typename Each>
         [[nodiscard]] Freed
@@ -521,10 +536,7 @@ namespace aloe::tcp::detail {
                 control += entry.length - entry.payload;
                 pool.release_front(chain_);
             }
-            if (const auto covered = static_cast<std::uint32_t>(ack - una); covered > control + reported) {
-                delivered_ += covered - control - reported;
-            }
-            acknowledged_ = ack;
+            record_ack(ack, static_cast<std::uint32_t>(ack - una), control + reported);
             return freed;
         }
 

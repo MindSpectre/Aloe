@@ -475,6 +475,22 @@ TEST_F(TcpScoreboard, CumulativeRetirementSamplesTheFirstAndLastEntriesInSequenc
     EXPECT_EQ(pool.available(), pool.capacity());
 }
 
+TEST_F(TcpScoreboard, APartialAckDeliversThePrefixBeforeRetiringTheWholeEntry) {
+    std::ignore       = push(1000, 100);
+    const auto prefix = acknowledge(1040, 1000);
+    EXPECT_EQ(prefix.length, 0U);
+    EXPECT_EQ(queue.delivered(), 40U);
+    EXPECT_EQ(queue.size(), 1U);
+    EXPECT_TRUE(called.empty());
+
+    const auto rest = acknowledge(1100, 1040);
+    EXPECT_EQ(rest.length, 100U);
+    EXPECT_EQ(queue.delivered(), 100U) << "only the remaining 60 bytes were newly delivered";
+    EXPECT_EQ(called, (std::vector<std::uint32_t>{1000}));
+    EXPECT_TRUE(queue.empty());
+    EXPECT_EQ(pool.available(), pool.capacity());
+}
+
 TEST_F(TcpScoreboard, ABlockMarksTheEntriesItCoversWhole) {
     push_five();
     const Queue::Reported reported = report(B(1100, 1300));
@@ -786,6 +802,17 @@ TEST_F(TcpScoreboard, LastSentSkipsAFinThatNeverLeft) {
     EXPECT_EQ(queue.last_sent(pool), nodes[4]) << "the FIN waits for the window";
     queue.sent(pool.node(fin), now);
     EXPECT_EQ(queue.last_sent(pool), fin);
+}
+
+TEST_F(TcpScoreboard, SingleEntryRetirementCountsPayloadAcrossSequenceZero) {
+    std::ignore      = push(0xfffffff0U, 32);
+    const auto freed = acknowledge(0x10U, 0xfffffff0U);
+    EXPECT_EQ(freed.length, 32U);
+    EXPECT_EQ(queue.delivered(), 32U);
+    EXPECT_EQ(queue.highest_reported(), TcpSequence{0x10U});
+    EXPECT_EQ(called, (std::vector<std::uint32_t>{0xfffffff0U}));
+    EXPECT_TRUE(queue.empty());
+    EXPECT_EQ(pool.available(), pool.capacity());
 }
 
 TEST_F(TcpScoreboard, WrapsAcrossTheTopOfTheSequenceSpace) {

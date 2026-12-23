@@ -782,9 +782,12 @@ share the order below. The compiler removes work that the ordinary full-flight g
    precedence over either scheduling request. The ordinary full drain skips this step.
    Report credit growth only after those changes.
 
-**Queue retirement.** The single-entry check in `RetransmissionQueue::acknowledge`
-can retire an original, unmarked segment directly. A partial ACK, a marked or retransmitted
-entry and a cumulative ACK of multiple entries use `acknowledge_range`.
+**Queue retirement.** `RetransmissionQueue::can_retire_single` recognizes an exact ACK of
+a single unmarked original data segment. Other ACKs use `acknowledge_range` to reconcile
+copies and account for any marks. Both paths call `record_ack` once, using the advance of
+SND.UNA less control bytes and payload already covered by SACK. For a 100-byte entry,
+an ACK of the first 40 bytes adds 40 to the delivery total and frees nothing. The next
+ACK can free all 100 bytes while adding only the remaining 60.
 
 Both paths call `Freed::including` before releasing a whole entry. The oldest entry supplies
 its last transmission time for RTT sampling. If any entry was retransmitted, the estimator
