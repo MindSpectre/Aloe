@@ -1429,6 +1429,26 @@ to TX acceptance is the main interval. Each cell is the median of three runs of 
 for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
 Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
 
+### Live ACK eligibility on 2026-12-23
+
+[Instruction counts](results/2026-12-23-d35a4b6-ack-live-guard.csv) compare `9612b3c` with the live query
+at `d35a4b6` and two other ways to read the same conditions at ACK entry. The mask here is
+computed on demand on every check. The earlier cached mask used a separate experiment.
+
+| Guard | Direct brick | Persistent runtime |
+|---|---:|---:|
+| Baseline (`base`) | 3,112 | 3,341 |
+| Compute all blocker bits (`mask`) | 3,146 | 3,375 |
+| Return the first blocking reason (`reason`) | 3,125 | 3,354 |
+| Live boolean query (`live`) | 3,112 | 3,341 |
+
+Each entry is the median number of user-mode instructions from RX to local TX acceptance.
+Three runs per cell each discarded 16,384 warm-ups and measured 65,536 replies. One active
+connection exchanged 64-byte ticks and 128-byte replies over DPDK software rings.
+
+The live query and the baseline had byte-identical `.text` sections in both the counter and
+timing builds on this host. This comparison measured instructions only.
+
 ### ACK processing refactor on 2026-12-23
 
 [Results](results/2026-12-23-9aa96d7-ack-refactor.csv) compare `c54aec0` with `9aa96d7`.

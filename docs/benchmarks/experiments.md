@@ -26,6 +26,14 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `3364b40` | Release and immediate reconnect in a receive callback, `2d1da59` | Adopted from `experiment/receive-lifetime` | [Lifetime](#receive-callback-lifetime-at-c773648) |
 | `3364b40` | Compare optimized ACKs with general processing, `a400463` | Adopted from `experiment/ack-equivalence` | [Test](../architecture/scenario.md#checking-ack-shortcuts) |
 | `c54aec0` | Shared ACK processing order and isolated recovery, `9aa96d7` | Adopted from `experiment/ack-refactor` | [Comparison](tick-to-trade.md#ack-processing-refactor-on-2026-12-23) |
+| `9612b3c` | Live ACK eligibility, `d35a4b6` | Adopted from `experiment/ack-live-guard` | [Measurements](tick-to-trade.md#live-ack-eligibility-on-2026-12-23) |
+
+## Live ACK eligibility adopted on 2026-12-23
+
+`ControlBlock::has_ack_blockers()` reads the connection at ACK entry. Keep all 13 checks
+and the separate SACK check. The live query retains the standard credit calculation and
+adds no per-connection state or refresh sites. The cached mask and the two-check
+simplification remain separate experiments.
 
 ## ACK processing refactor adopted on 2026-12-23
 
