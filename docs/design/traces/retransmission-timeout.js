@@ -98,7 +98,7 @@ Aloe.trace({
       "from": "wheel",
       "call": "Lifecycle::on_timer",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
-      "text": "Every timer goes through the Lifecycle, since an expiry may end the connection: the Transmitter handles it by its kind, Retransmit here, and says whether the retries or the user timeout ran out."
+      "text": "The wheel has unlinked the send timer. Lifecycle calls the transmitter, which takes the Retransmit kind from SendTimer before handling the expiry. Lifecycle acts on any terminal result."
     },
     {
       "lane": "transmitter",

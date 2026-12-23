@@ -45,6 +45,7 @@ add_library(${TCP}.Stack INTERFACE
         connection/detail/rtt_estimator.hpp
         connection/detail/sack_blocks.hpp
         connection/detail/send_sequence.hpp
+        connection/detail/send_timer.hpp
         connection/detail/tail_probe.hpp
         connection/detail/tcp_timestamps.hpp
         connection/detail/window_use.hpp

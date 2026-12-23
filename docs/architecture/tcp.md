@@ -912,6 +912,24 @@ sends new data. A sender that writes right after a loss is found therefore sees 
 entries have left. When the last of them leaves outside an ACK, at the flush or at a timer, `Writable` is raised at the
 next `process`, as for a refused commit's hint; when it leaves on an ACK, that ACK raises it.
 
+**One send timer per connection.** `detail::SendTimer` owns the intrusive wheel node,
+the kind currently armed and the recorded retransmission deadline. The transmitter
+selects the job and handles its expiry. The six jobs are retransmission, RACK reordering,
+a tail probe, a zero-window probe, a local TX retry and an ARP poll. The delayed ACK
+and the lifecycle keep their own wheel nodes.
+
+An ACK can move the RTO while a reordering timer remains armed. `record_rto` changes
+only the saved deadline. `arm_rto` uses that deadline, and `rto_armed` checks both kind
+and deadline. Arming a tail probe or a reordering timer caps its deadline at the saved
+RTO and keeps the requested kind even on a tie. A zero-window probe follows its own
+schedule. The wheel unlinks an expired node before calling back. `take_expiry` consumes
+the kind before the transmitter can arm that node again.
+
+Local retry state belongs to the pending head. Firing a retry keeps its original
+TX deadline and ARP poll count. Successfully submitting the head, retiring it by ACK
+or withdrawing the resend ends the wait. Reusing a connection slot resets the saved
+RTO after cancellation and retains the wheel callback.
+
 **The retransmission timer.** RFC 6298's estimator with Linux's floor. Before the first sample the RTO is
 `rto_initial`, one second. The first sample sets `srtt = R` and `rttvar = R / 2`, each later one
 `rttvar = 3/4 rttvar + 1/4 |srtt - R|` then `srtt = 7/8 srtt + 1/8 R`, and `RTO = srtt + max(4 rttvar, rto_min)`,

@@ -20,6 +20,7 @@ add_unit_test(${UNIT_TESTING_TARGET}.Tcp
         test_tcp_policy.cpp
         test_tcp_send_queue.cpp
         test_tcp_template.cpp
+        test_tcp_send_timer.cpp
         test_tcp_rto.cpp
         test_tcp_loan.cpp
         test_tcp_timestamps.cpp

@@ -57,7 +57,7 @@ Aloe.trace({
       "from": "app",
       "call": "Transmitter::arm_tail_probe",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "Three writes of 100 at 10 ms, each kept and lent. The first send into an empty queue already establishes that a lone segment is in flight. After each send the connection's timer is the tail probe's, from TailProbe::wait: two SRTTs, plus tail_probe_ack_delay (40 ms) while a lone segment is out, since the peer's delayed ACK waits for a second one. With three out, 2 × 10 = 20 ms: the probe is due at 30 ms, well before the RTO's moment at 220 ms.",
+      "text": "Three writes of 100 at 10 ms, each kept and lent. The first send into an empty queue already establishes that a lone segment is in flight. After each send the connection's timer is the tail probe's, from TailProbe::wait: two SRTTs, plus tail_probe_ack_delay (40 ms) while a lone segment is out, since the peer's delayed ACK waits for a second one. With three out, 2 × 10 = 20 ms. SendTimer arms the probe for 30 ms and retains the RTO at 220 ms.",
       "wire": {
         "dir": "out",
         "segment": "P. 201:301(100) ack 1 win 46336 <nop,nop,TS val 10 ecr 110>"
