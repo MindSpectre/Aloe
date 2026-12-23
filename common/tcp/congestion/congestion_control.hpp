@@ -18,8 +18,8 @@ namespace aloe::tcp {
         std::optional<core::Duration> rtt{};  ///< The round-trip sample, when one was taken.
         core::TimePoint now{};
         core::TimePoint sent{};                   ///< The last transmission of the newest entry this ACK freed.
-        std::uint64_t delivered         = 0;      ///< The connection's delivered bytes after this ACK.
-        std::uint64_t delivered_at_send = 0;      ///< The connection's delivered bytes when that entry was sent.
+        std::uint64_t delivered         = 0;      ///< Delivery total after this ACK. Reneging permits repeat credit.
+        std::uint64_t delivered_at_send = 0;      ///< Its value when the newest freed entry was queued.
         bool app_limited                = false;  ///< That send left window unused.
         bool window_limited             = true;   ///< The window limited the last send of the round.
         std::uint32_t largest_flight    = 0;      ///< The most in flight in that round.

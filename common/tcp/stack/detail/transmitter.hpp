@@ -312,11 +312,9 @@ namespace aloe::tcp::detail {
          *
          * A head still marked received means the peer reneged on what it reported, counted in `sack_reneging`: every
          * received mark is cleared first and everything is lost, so the expiry never resends an entry the scoreboard
-         * holds as received. A byte a block had reported, and so counted as delivered, is counted again when a
-         * cumulative ACK covers it (`RetransmissionQueue::delivered`), as Linux's `tp->delivered` counts it again once
-         * `tcp_timeout_mark_lost` cleared its mark: the peer did discard it, and delivers it again. An entry that never
-         * left, a FIN held for the peer's window, is not in flight and is not marked; entries leave in order, so none
-         * behind it left either.
+         * holds as received. Clearing the marks keeps prior delivery credit. Outstanding bytes can count again
+         * on a later ACK or SACK (`RetransmissionQueue::delivered`). A FIN still waiting for the peer's window
+         * has never left, so it stays unmarked. Entries leave in order, so none behind it left either.
          */
         void mark_timeout(ControlBlock& block) noexcept {
             const bool reneged = block.queue.head_reported(send_pool_);

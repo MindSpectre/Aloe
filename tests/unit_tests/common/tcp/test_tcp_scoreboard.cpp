@@ -889,13 +889,16 @@ TEST_P(TcpScoreboardBrick, AReportedHeadAcknowledgedInPartAndResentKeepsTheTotal
     auto* c = open_and_send();
     ASSERT_NE(c, nullptr);
     receive(peer_.sack(at(0), Blocks{range(100, 200)}));
+    EXPECT_EQ(c->delivered(), 100U);
     receive(ack_of(at(150)));  // inside the reported entry, which the ACK leaves at the head
     ASSERT_TRUE(tcp_->sent_segment(*c, 0).reported);
+    EXPECT_EQ(c->delivered(), 200U) << "the cumulative ACK adds only the first 100 bytes";
     EXPECT_EQ(c->reported_bytes(), 50U) << "what no cumulative ACK has covered";
     EXPECT_EQ(c->in_flight(), 300U) << "350 outstanding, 50 of them reported";
     advance(std::chrono::milliseconds{200});  // the short RTO of reneging resends the head, trimmed to what it lacks
     const auto resent = collect();
     ASSERT_EQ(resent.size(), 1U);
+    EXPECT_EQ(c->delivered(), 200U) << "clearing SACK marks preserves the delivery count";
     EXPECT_EQ(resent[0].tcp->sequence, at(150));
     EXPECT_EQ(tcp_->sent_segment(*c, 0).first, at(150));
     EXPECT_EQ(c->reported_bytes(), 0U) << "a reported head at the RTO is reneging: the received marks are cleared";
@@ -904,6 +907,7 @@ TEST_P(TcpScoreboardBrick, AReportedHeadAcknowledgedInPartAndResentKeepsTheTotal
     // The peer got the resend: its ACK echoes the resend's timestamp, not the SYN-ACK's, so it answers no original.
     peer_.see(resent[0]);
     receive(ack_of(at(500)));
+    EXPECT_EQ(c->delivered(), 550U) << "the final 350 bytes include 50 credited again after reneging";
     EXPECT_EQ(c->queued_segments(), 0U);
     EXPECT_EQ(c->reported_bytes(), 0U) << "nothing left in the totals once every entry is freed";
     EXPECT_EQ(c->in_flight(), 0U);
