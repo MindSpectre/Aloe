@@ -18,17 +18,11 @@
 
 namespace aloe::tcp::detail {
 
-    /// The values of RFC 7323's option in one segment.
-    struct TimestampOption {
-        std::uint32_t value = 0;  ///< TSval: the sender's clock now.
-        std::uint32_t echo  = 0;  ///< TSecr: TS.Recent.
-    };
-
     /// The TCP part of a segment to frame: the header, whose data offset the writer sets, and its options.
     struct OutgoingSegment {
         wire::TcpHeader header{};
         std::optional<std::uint16_t> mss{};  ///< The MSS option, on a handshake segment.
-        std::optional<TimestampOption> timestamps{};
+        std::optional<wire::TcpTimestampOption> timestamps{};
         bool sack_permitted = false;                 ///< On a handshake segment.
         std::optional<std::uint8_t> window_scale{};  ///< On a handshake segment: our shift.
         std::span<const wire::TcpSackBlock> sack{};  ///< On a pure ACK.

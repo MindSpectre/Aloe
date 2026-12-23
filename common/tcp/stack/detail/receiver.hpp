@@ -88,12 +88,9 @@ namespace aloe::tcp::detail {
             if (header->data_offset > wire::TcpHeader::size) {
                 const auto bytes = std::span<const std::byte>{l4}.subspan(wire::TcpHeader::size,
                                                                           header->data_offset - wire::TcpHeader::size);
-                // The complete option list is NOP, NOP, timestamp, length 10. Any other layout,
-                // including a timestamp followed by SACK, still goes through the option walker.
-                if (bytes.size() == wire::TcpOptions::timestamps_size &&
-                    wire::load_be32(bytes.first<4>()) == 0x0101080AU) {
-                    segment.ts_value = wire::load_be32(bytes.subspan<4, 4>());
-                    segment.ts_echo  = wire::load_be32(bytes.subspan<8, 4>());
+                if (const auto timestamps = wire::TcpOptions::parse_aligned_timestamps(bytes)) {
+                    segment.ts_value = timestamps->value;
+                    segment.ts_echo  = timestamps->echo;
                 } else if (!parse_options(segment, bytes)) {
                     ++context_.counters.dropped_bad_header;
                     return;

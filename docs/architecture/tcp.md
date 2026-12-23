@@ -1033,8 +1033,9 @@ connection's SND.NXT + 65535 + 2 (see the note on TIME_WAIT), while its timestam
 timestamps go on from the old connection's. The key is per stack, so per shard: a flow lands on one shard while the
 card's steering stays as it is.
 
-**Predicting an in-order segment.** The receiver decodes an exact twelve-byte list of NOP, NOP
-and one length-ten timestamp option directly. Any other nonempty list takes the full parser.
+**Predicting an in-order segment.** The receiver asks `wire::TcpOptions::parse_aligned_timestamps`
+for the value and echo on an aligned timestamp-only list. Other nonempty lists, including a timestamp
+followed by SACK, go through the full wire parser. TCP still decides how to use the timestamps.
 On an established connection an ACK, with or without PSH and no other flags, that starts at
 RCV.NXT and fits the offered window goes straight to the in-order case. The checksum, PAWS,
 ACK validation, reassembly and receive budget checks still apply. A gap, overlap, control flag

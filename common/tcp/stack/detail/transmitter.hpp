@@ -1161,11 +1161,13 @@ namespace aloe::tcp::detail {
         }
 
         /// The timestamp option a segment of the connection carries now: the clock's value and TS.Recent as the echo.
-        [[nodiscard]] std::optional<TimestampOption> timestamp_option(const ControlBlock& block) const noexcept {
+        [[nodiscard]] std::optional<wire::TcpTimestampOption>
+        timestamp_option(const ControlBlock& block) const noexcept {
             if (!block.timestamps.enabled()) {
                 return std::nullopt;
             }
-            return TimestampOption{.value = block.timestamps.value(context_.now), .echo = block.timestamps.echo()};
+            return wire::TcpTimestampOption{.value = block.timestamps.value(context_.now),
+                                            .echo  = block.timestamps.echo()};
         }
 
         /**
