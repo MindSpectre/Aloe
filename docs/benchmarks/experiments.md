@@ -23,8 +23,22 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `3f193c4` | First drained-flight candidate, `99f1fa1` | Superseded by the template | Control on `experiment/drained-ack` at `690409a` |
 | `dd93d0a` | Timer polling, cancellation and first sends, `34e8da6` | Adopted with a caveat from `experiment/timer` | [Timer](tick-to-trade.md#timer-polling-and-first-sends-on-2026-12-22) |
 | `dd93d0a` | Vectorizable software checksum, `61628a8` | Adopted from `experiment/checksum` | [Checksum](tick-to-trade.md#software-checksum-vectorization-on-2026-12-22) |
+| `3364b40` | Release and immediate reconnect in a receive callback, `2d1da59` | Adopted from `experiment/receive-lifetime` | [Lifetime](#receive-callback-lifetime-at-c773648) |
+| `3364b40` | Compare optimized ACKs with general processing, `a400463` | Adopted from `experiment/ack-equivalence` | [Test](../architecture/scenario.md#checking-ack-shortcuts) |
 
-## Receive callback lifetime caveat observed at `c773648`
+## Receive lifetime and ACK comparison adopted on 2026-12-23
+
+The merge at `329daf4` includes both fixes to the receive lifetime and the
+[comparison of ACK procedures](../architecture/scenario.md#checking-ack-shortcuts).
+The combined tree matched the tested tree. Keep the reference executable confined to the tests.
+Compare with the previous baseline too when a change touches code common to both procedures.
+
+Across 12 established workloads, the combined build kept the same median instructions to TX as
+`3364b40`. One active connection still took 3,112 instructions and 220 ns on the direct brick
+and 3,341 and 240 ns on the persistent runtime. The direct brick's median with two or eight
+alternating connections rose from 220 to 230 ns on the software rings. Track both workloads.
+
+### Receive callback lifetime at `c773648`
 
 A handler that releases its stream and immediately starts a connection can reuse the same
 slot before the handler returns. Extra debug cases based on
@@ -33,7 +47,7 @@ in `ReceiveQueue::finish_offer` for both direct handlers and in `ReceiveQueue::c
 a buffered one-shot read completing inline. The queued controls passed. These cases used
 the in-memory fabric and ran separately from the preset suites.
 
-The `experiment/receive-lifetime` candidate checks the outstanding offer on direct input and
+The adopted fix checks the outstanding offer on direct input and
 tracks the original wait even when a one-shot buffered handler runs inline. Regression cases
 exercise immediate slot reuse, completion exactly once, and delivery on the replacement.
 The earlier baseline still requires deferring reconnect until completion.
