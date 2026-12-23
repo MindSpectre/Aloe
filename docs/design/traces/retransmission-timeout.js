@@ -231,8 +231,8 @@ Aloe.trace({
     },
     {
       "lane": "ack",
-      "call": "AckProcessor::end_on_this_ack",
-      "at": "common/tcp/stack/detail/ack_processor.hpp",
+      "call": "AckRecovery::end_on_this_ack",
+      "at": "common/tcp/stack/detail/ack_recovery.hpp",
       "text": "101 covers the loss point: the state is Open again. In the loss state the policy hears the ACK first, but 100 bytes never filled the one-segment window, so slow start adds nothing and the window stays at 1448. Nothing is in flight; the timer stops. An echo older than the first resend would instead have shown the timeout needless and undone it.",
       "set": {
         "congestion": {

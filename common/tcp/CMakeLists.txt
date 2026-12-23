@@ -55,6 +55,7 @@ add_library(${TCP}.Stack INTERFACE
         pool/detail/node_pool.hpp
         pool/detail/sent_segment_pool.hpp
         stack/detail/ack_processor.hpp
+        stack/detail/ack_recovery.hpp
         stack/detail/connection_table.hpp
         stack/detail/error_processor.hpp
         stack/detail/isn_generator.hpp

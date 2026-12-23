@@ -679,11 +679,12 @@ struct with one part per concern, and one `detail::StackContext` per shard, what
 config, the held-segment pool, the counters and the stamp. The `Receiver` is what a datagram does to a connection: the
 checksum and lookup, the handshake, the first checks of a synchronized connection in Linux's order with their challenge
 ACKs and the limiter's decision, the hold of a segment above a gap and the join when the gap fills, what gives way at
-the packet cap, and `consume`; it owns nothing. The `AckProcessor` is what an acknowledgement does to the send side, in
-the order of Linux's `tcp_ack` and `tcp_fastretrans_alert`: the peer's SACK blocks into the scoreboard, the entries the
-cumulative part frees, the round-trip sample, RACK's state, the tail probe's verdict, the undo, detection, the recovery
-state and the resends it allows, the peer's window and the zero-window probes, and the send timer; it owns nothing
-either, and tells the `Receiver` what moved. The `ErrorProcessor` routes ICMP reports, checks the quoted segment
+the packet cap, and `consume`. The `Receiver` owns no state.
+
+The `AckProcessor` accounts for delivery, applies the peer's
+window and tells the `Receiver` what moved. It delegates loss handling to `AckRecovery` for the
+duration of one ACK. The connection's `LossRecovery` retains the episode and congestion state.
+The `ErrorProcessor` routes ICMP reports, checks the quoted segment
 against the `Transmitter`'s record of successful sends and passes a match to the `Lifecycle`.
 The `Lifecycle` owns the connection table, the ISN generator, the event
 list and the list of released connections in `TimeWait`: slots in and out, every change of a connection's state from
@@ -698,15 +699,17 @@ is held to, the pure ACKs with the SACK option, probes,
 keepalive's among them, and resets, the scaled window every segment states and the edge it records, `writable_bytes`,
 `prepare`, `commit`, and the send timer and the delayed ACK's, the choice and arming of the send timer's kind and what
 each expiry marks and sends, the tail probe among them, and the cap a released connection's expiries are held to; an
-expiry that gives the connection up is returned as a verdict for the `Lifecycle` to carry out. The dependency runs one
-way, read off the includes: the `Receiver` calls the `AckProcessor`, `Lifecycle` and `Transmitter`. The `Lifecycle` and the `AckProcessor` call the
-`Transmitter` and not each other, and the `Transmitter` calls none, as Linux's `tcp_input.c` and `tcp_timer.c` call into
-`tcp_output.c` and not back; the triggers from the receive side (an immediate ACK, a resend, the SYN-ACK) are direct
-calls, and state defers work only where it must wait anyway: the ordinary ACK until `flush` or its delay, the retry hint
-until the next `process`, a resend whose packet is lent until the next `flush`. The block is plain single-thread memory:
-a connection's receive and transmit run on one shard thread, and nothing in it is shared. Beneath the four: per shard
-`ConnectionTable`, `SegmentWriter`, `IsnGenerator` and one `NodePool` each for held packets and retransmission-queue
-entries; per connection `ReceiveQueue`, `ReceiveWindow`, `ReassemblyQueue`, `AckPolicy`, `SendSequence`,
+expiry that gives the connection up is returned as a verdict for the `Lifecycle` to carry out.
+
+The `Receiver` calls the `AckProcessor`, `Lifecycle` and `Transmitter`. The `AckProcessor`,
+its `AckRecovery` helper and the `Lifecycle` can each call the `Transmitter`. Calls run in
+one direction. An immediate ACK, a resend or a SYN-ACK goes out directly.
+An ordinary ACK may wait for `flush` or its delay, a retry hint for the next `process`, and a resend
+of a lent packet for the next `flush`.
+
+One shard thread handles both receive and transmit for a connection and owns its control block.
+Each shard has a `ConnectionTable`, `SegmentWriter`, `IsnGenerator` and one `NodePool` each for
+held packets and retransmission-queue entries. Each connection has its own `ReceiveQueue`, `ReceiveWindow`, `ReassemblyQueue`, `AckPolicy`, `SendSequence`,
 `RetransmissionQueue`, `LossRecovery` (over the policy's state, holding `RateReduction`), `RttEstimator`, `Rack`,
 `TailProbe`, `ZeroWindowProbe`, `Keepalive`, `Timestamps`, `WindowUse`, `SackBlocks` and `AnswerLimiter`, and three
 wheel timers, one for the sends, one for the delayed ACK and one for the life cycle, armed for one use at a time:
@@ -754,9 +757,30 @@ The [ACK equivalence test](scenario.md#checking-ack-shortcuts) compares the ordi
 and single-entry retirement against the general procedures after each scenario step. A new
 ACK side effect must agree on both paths or exclude that case from the shortcuts.
 
-**An ordinary ACK has a short dispatch path.** `AckProcessor::on_ack` recognizes data that
-repeats an unchanged ACK and an ordinary ACK covering the entire flight. The full recovery
-logic lives in `general_ack`. The single-entry check in `RetransmissionQueue::acknowledge`
+**ACK processing order.** The handshake uses cumulative accounting alone. On synchronized
+connections, data repeating SND.UNA and the same window can take the short path described
+below. Other ACKs go through `AckProcessor::process_ack`. Its general and drained instantiations
+share the order below. The compiler removes work that the ordinary full-flight guard rules out.
+
+1. Snapshot writable credit, recovery state, reported bytes and the highest reported sequence
+   before applying SACK. Read the blocks, distinguish a probe's duplicate report from one
+   for recovery, and classify a repeat against the old window.
+2. Retire the cumulative prefix. The presence of `Progress::info` means SND.UNA moved.
+   A repeat without payload, SYN or FIN counts as a duplicate when data is in flight.
+3. Update RACK using the reordering history from before this ACK. Only then record any
+   reordering that this ACK revealed and settle an open tail probe verdict.
+4. Apply a current ACK's window so retransmissions respect the new limit. An older ACK
+   may still report data through SACK. It cannot update the window or answer a zero-window probe.
+5. On an ordinary drain, deliver the sample to the congestion policy directly. Otherwise
+   `AckRecovery::on_ack` handles reneging, undo, episode exit, detection, PRR and resends.
+   An undo that must wait for another resend still steps PRR and restarts the RTO.
+   Detection after an episode exit uses the reopened state and can start another episode.
+6. Reconcile zero-window probing and a waiting FIN before setting the final send timer.
+   When recovery returns `std::nullopt`, leave the timer alone, including a short RTO for reneging.
+   A zero wait asks for the normal send timer. A positive wait asks for a reordering timer.
+   Report credit growth only after those changes.
+
+**Queue retirement.** The single-entry check in `RetransmissionQueue::acknowledge`
 can retire an original, unmarked segment directly. A partial ACK, a marked or retransmitted
 entry and a cumulative ACK of multiple entries use `acknowledge_range`.
 

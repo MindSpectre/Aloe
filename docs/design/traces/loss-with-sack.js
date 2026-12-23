@@ -212,9 +212,9 @@ Aloe.trace({
     },
     {
       "lane": "ack",
-      "call": "AckProcessor::on_ack",
+      "call": "AckProcessor::process_ack",
       "at": "common/tcp/stack/detail/ack_processor.hpp",
-      "text": "The ACK moves nothing, carries no data and keeps the window while data is in flight. The dispatcher passes it to general_ack, which counts a duplicate ACK.",
+      "text": "The ACK moves nothing, carries no data and keeps the window while data is in flight. AckProcessor::process_ack uses the original window to identify and count a duplicate ACK.",
       "set": {
         "congestion": {
           "duplicate_acks": 1
@@ -371,8 +371,8 @@ Aloe.trace({
     },
     {
       "lane": "ack",
-      "call": "AckProcessor::end_on_this_ack",
-      "at": "common/tcp/stack/detail/ack_processor.hpp",
+      "call": "AckRecovery::end_on_this_ack",
+      "at": "common/tcp/stack/detail/ack_recovery.hpp",
       "text": "401 covers the recovery point: the episode ends, and the window is set to the target, 2896 (RFC 9937's completion). Open again, no duplicates counted, nothing in flight, so the timer stops, and RACK's window is back to a quarter of the minimum round trip.",
       "set": {
         "congestion": {
