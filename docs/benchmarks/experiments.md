@@ -30,6 +30,9 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `987afd2` | Move aligned timestamp parsing into wire, `510f500` | Adopted from `experiment/timestamp-parsing` | [Measurements](tick-to-trade.md#aligned-timestamp-parsing-on-2026-12-23) |
 | `55b7af2` | Encapsulate send timer state and deadlines, `b78caff` | Adopted from `experiment/send-timer` | [Measurements](tick-to-trade.md#send-timer-and-explicit-timer-requests-on-2026-12-23) |
 | `b78caff` | Name ACK timer actions, `c7d11db` | Adopted from `experiment/timer-request` | [Comparison](tick-to-trade.md#send-timer-and-explicit-timer-requests-on-2026-12-23) |
+| `6af38bf` | Single source for retirement samples, `f6e5b25` | Candidate on `experiment/retirement-sample` | [Measurements](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
+| `f6e5b25` | Single-entry eligibility and cumulative delivery, `ceffff1` | Stacked candidate on `experiment/retirement-accounting` | [Comparison](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
+| `6af38bf` | Clarify delivery after SACK reneging, `f6bb7d3` | Independent candidate on `experiment/delivery-contract` | [Verification](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 
 ## Send timer and explicit timer requests adopted on 2026-12-23
 

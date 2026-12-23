@@ -1429,6 +1429,65 @@ to TX acceptance is the main interval. Each cell is the median of three runs of 
 for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
 Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
 
+### Retransmission queue retirement on 2026-12-23
+
+[Measurements](results/2026-12-23-ceffff1-queue-retirement.csv) compare `6af38bf` with the shared
+sample `f6e5b25` and cumulative accounting `ceffff1` on top. The independent delivery contract
+`f6bb7d3` changes comments, documentation and tests. It preserves the existing counter behavior
+after SACK reneging.
+
+The shared sample cost two instructions on ordinary replies, including 3,113 to 3,115
+on the one-flow brick and 3,342 to 3,344 in the runtime. A cumulative ACK of four orders
+added six instructions and one of eight added 18. A pipelined advance saved two.
+The second refactor left the sample branch's median instruction counts unchanged across
+the separately measured cases.
+
+In the original layout, one-flow p50 stayed at 220 ns on the brick and 230 ns in the runtime
+with both changes. At 16 alternating brick connections it moved from 220 to 230 ns.
+Cumulative ACKs of four and eight orders also took 10 ns longer in that build.
+
+Across eight shuffled layouts, the paired p50 changes for the combined build were
+zero on the one-flow brick, runtime and four-order pipeline. Cumulative advances of
+four and eight orders each cost 10 ns at p50, with 15 and 18 slower pairs out of 24
+respectively. Paired p99 for those advances was unchanged. The one-flow brick and
+runtime each rose 10 ns at paired p99. Treat the cumulative cost as a trade-off when
+deciding whether to keep the shared sample. The independent contract clarification
+does not change executable behavior.
+
+The first draft updated a sample in place and added 18 instructions on the one-flow brick.
+Returning the folded sample by value left two extra instructions in the trace and kept the
+retransmission rule inside `Freed::including`. Both release builds retained the original
+control block size and the main benchmark's executable code size. A separate comparison
+found identical queue traces across 9,659 events, including sample fields, observer order,
+SACK, delivery and pool counts.
+
+Each cell gives median instructions · p50 / p99 ns. Percentiles are medians of run percentiles.
+The brick and persistent runtime use the indicated active connection count. Burst switches every
+16 ticks. A second single-connection brick fixture checks queued segments, loss, SACK and delivery
+totals after each step. Cumulative rows measure the tick that acknowledges a full group. Repeated
+rows measure the unchanged ACKs in between. Pipeline rows acknowledge one order while others
+remain outstanding. The separate rows avoid interpreting a mixed two-order median as one ACK path.
+
+| Workload | Adopted | Sample | Both |
+|---|---:|---:|---:|
+| Brick 1 | 3,113 · 220 / 360 | 3,115 · 220 / 350 | 3,115 · 220 / 350 |
+| Brick 2 | 3,237 · 220 / 365 | 3,239 · 230 / 355 | 3,239 · 225 / 370 |
+| Brick 256 | 3,248 · 230 / 370 | 3,250 · 230 / 375 | 3,250 · 230 / 380 |
+| Runtime 1 | 3,342 · 230 / 385 | 3,344 · 240 / 390 | 3,344 · 230 / 390 |
+| Runtime 256 | 3,495 · 250 / 405 | 3,497 · 250 / 405 | 3,497 · 250 / 410 |
+| Cumulative 2 | 3,438 · 240 / 400 | 3,438 · 245 / 405 | 3,438 · 245 / 405 |
+| Cumulative 4 | 3,820 · 280 / 465 | 3,826 · 295 / 480 | 3,826 · 290 / 455 |
+| Cumulative 8 | 4,584 · 360 / 560 | 4,602 · 370 / 560 | 4,602 · 370 / 570 |
+| Repeated 4 | 2,726 · 190 / 310 | 2,726 · 190 / 320 | 2,726 · 190 / 305 |
+| Pipeline 2 | 3,833 · 260 / 440 | 3,831 · 260 / 435 | 3,831 · 260 / 450 |
+| Pipeline 4 | 3,837 · 260 / 435 | 3,835 · 260 / 435 | 3,835 · 260 / 440 |
+| Pipeline 8 | 3,837 · 260 / 430 | 3,835 · 260 / 440 | 3,835 · 260 / 430 |
+
+The fixture sends a 64-byte tick for a 128-byte order on two DPDK software rings.
+Instructions and latency run from RX to local TX acceptance. Each process discarded 16,384 warm-ups.
+Each main case used three blocks of 65,536 measured replies for instructions and six blocks of
+131,072 for timing in all six build orders. The clock advances in roughly 10 ns increments.
+The strict peer rejected 17 attempts when a tail probe retransmitted the preceding order. Those cases were rerun. The archive contains the rejected logs.
 ### Send timer and explicit timer requests on 2026-12-23
 
 [Measurements](results/2026-12-23-c7d11db-send-timer.csv) compare the adopted baseline
