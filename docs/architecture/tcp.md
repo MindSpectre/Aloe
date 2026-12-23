@@ -750,6 +750,10 @@ uses its reserved slot. Releasing a node destroys both packet handles and constr
 the same storage before returning it to the free list. A device loan can outlive the node. No copy
 range, scoreboard mark, delivery sample or ICMP submission record survives reuse.
 
+The [ACK equivalence test](scenario.md#checking-ack-shortcuts) compares the ordinary dispatcher
+and single-entry retirement against the general procedures after each scenario step. A new
+ACK side effect must agree on both paths or exclude that case from the shortcuts.
+
 **An ordinary ACK has a short dispatch path.** `AckProcessor::on_ack` recognizes data that
 repeats an unchanged ACK and an ordinary ACK covering the entire flight. The full recovery
 logic lives in `general_ack`. The single-entry check in `RetransmissionQueue::acknowledge`

@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <aloe/fabric>
 #include <aloe/scenario>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -36,7 +38,15 @@ namespace {
                                             << script.error().column << ": " << script.error().message;
             HarnessT harness{aloe::scenario::configured(aloe::scenario::HarnessConfig{.offloads = offloads_}, *script)};
             RunnerT runner{harness, *script};
+            aloe::scenario::BasicCapture<HarnessT> capture{harness};
+            const bool compare = std::getenv("ALOE_COMPARE_ACKS") != nullptr;
+            if (compare) {
+                runner.observe(std::ref(capture));
+            }
             const auto result = runner.run();
+            if (compare && result) {
+                RecordProperty("snapshot", aloe::scenario::to_json(path_.string(), "", "", capture.lines()));
+            }
             EXPECT_TRUE(result.has_value()) << aloe::scenario::format(result.error(), path_.string());
         }
 

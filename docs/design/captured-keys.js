@@ -1,7 +1,10 @@
 Aloe.capturedKeys({
     "stack": [
         "nodes_available",
-        "send_nodes_available"
+        "send_nodes_available",
+        "pending_timers",
+        "rtt_samples",
+        "reordering_seen"
     ],
     "connection": [
         "state",
@@ -16,6 +19,7 @@ Aloe.capturedKeys({
         "unacknowledged",
         "in_flight",
         "delivered",
+        "writable_bytes",
         "queued_segments",
         "reported_bytes",
         "lost_bytes",

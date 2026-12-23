@@ -144,6 +144,7 @@ namespace aloe::tcp::detail {
         template <std::invocable<const Entry&> Each>
         [[nodiscard, gnu::always_inline]] Freed
         acknowledge(Pool& pool, const wire::TcpSequence ack, const wire::TcpSequence una, Each&& each) noexcept {
+#if !defined(ALOE_TEST_GENERAL_ACKS)
             // A complete ACK of one original data segment has no marks to settle or copy to reconcile.
             if (chain_.count == 1) [[likely]] {
                 const Entry& front = pool.node(chain_.head);
@@ -163,6 +164,7 @@ namespace aloe::tcp::detail {
                     return single;
                 }
             }
+#endif
             return acknowledge_range(pool, ack, una, each);
         }
 

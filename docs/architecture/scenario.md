@@ -304,6 +304,24 @@ cmake --build --preset debug --target Aloe.Tests.Unit.Scenarios
 In a filter, `-` starts the patterns to exclude, so a name with a dash in it is matched with `?` in its place. A
 failing script prints `path:line: message` with both segments in the script's notation, as above.
 
+## Checking ACK shortcuts
+
+`Aloe.Tests.Unit.AckEquivalence` runs every script in its permitted congestion, neighbour and
+checksum modes. One executable uses normal TCP. A separate test build of the same runner
+defines `ALOE_TEST_GENERAL_ACKS` to send every ACK through the general procedure and every
+retirement through the range loop. The production targets have no runtime switch.
+
+Both runs must first satisfy the script. The test then compares captured state after every
+line, including congestion and recovery, outstanding data, writable credit, pending timer
+count, RTT samples and pool availability. A mismatch names the script, configuration, line
+and changed fields. The comparison complements tests for event delivery and timer deadlines,
+which are not fully described by a capture.
+
+```bash
+cmake --build --preset debug --target Aloe.Tests.Unit.Scenarios Aloe.Tests.Unit.AckReference
+ctest --preset debug -R AckEquivalence --output-on-failure
+```
+
 ## Capturing the state
 
 A script checks what the stack sends; the capture records what the stack holds. `scenario_capture`, built beside the
@@ -319,7 +337,8 @@ It runs NewReno when the script's `--congestion` line allows it, over the static
 script that fails prints the runner's `path:line: message` on standard error, nothing on standard output, and exits 1.
 The document names the script and the two policies, then holds one entry per script line, in order: `line`, the
 script's source line; `stack`, the shard's free shared receive nodes and retransmission-queue nodes (`nodes_available`,
-`send_nodes_available`); and `connections`, one object per connection the script holds a descriptor for, in
+`send_nodes_available`) with the timer count (`pending_timers`), RTT sample count (`rtt_samples`)
+and ACKs showing reordering (`reordering_seen`), and `connections`, one object per connection the script holds a descriptor for, in
 descriptor order. A passive open's connection appears from its `accept`, and one `close(n)` handed to the stack keeps
 its place under `n` for as long as its slot is taken, so the lines after the `close` show it in `FinWait1`, in
 `TimeWait` and gone once its slot is free, or once a new connection takes the slot: a SYN that ends the wait opens one
@@ -332,7 +351,7 @@ of reports. Each holds the `descriptor`, numeric `type` and `code`, `mtu` (zero 
 A connection's keys are what `tcp::Connection` and `tcp::Stack` expose for tests and monitoring, and nothing more:
 `state`, `mss`, the options (`timestamps`, `sack`, `window_scaling`, `window_shift`, `peer_window_shift`), `snd.una`
 and `snd.nxt` (`acknowledged()` and `committed()`, relative to the stack's ISN as the script writes them, null until
-the peer has seen it), `unacknowledged`, `in_flight`, `delivered`, `queued_segments`, `reported_bytes`, `lost_bytes`,
+the peer has seen it), `unacknowledged`, `in_flight`, `delivered`, `writable_bytes`, `queued_segments`, `reported_bytes`, `lost_bytes`,
 `cwnd`, `ssthresh` (null while unset, or under a policy without one), `recovery`, `duplicate_acks`, `srtt` (null before
 a sample), `rto`, `retransmit_count`, `reordering_window`, `tail_probe_in_flight`, `tail_probe_verdict_open`,
 `probing`, `rcv.wnd` (`receive_window()`), `receive_budget`, `out_of_order_segments`, `out_of_order_bytes`, and
