@@ -182,6 +182,24 @@ namespace aloe::tcp::detail {
             life_kind        = LifeTimerKind::None;
         }
 
+        /// Read the connection at ACK entry. A timer or a deferred send can change
+        /// these conditions between packets.
+        [[nodiscard]] bool has_ack_blockers() const noexcept {
+            if (send.wnd == 0) {
+                return true;
+            }
+            // Recovery can be open while an undo or a tail probe still needs an ACK.
+            if (recovery.state() != RecoveryState::Open || recovery.undo_open() || probe_state.verdict_open() ||
+                probe_state.pending()) {
+                return true;
+            }
+            // Detection and scoreboard marks require the full resend pass.
+            if (rack.advanced() || queue.reported_segments() != 0 || queue.lost_bytes() != 0) {
+                return true;
+            }
+            return send.fin_queued || awaiting_send() || probing();
+        }
+
         // Identity and ownership.
         StackT& stack;
         std::uint32_t index     = 0;

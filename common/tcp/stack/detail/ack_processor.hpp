@@ -113,20 +113,7 @@ namespace aloe::tcp::detail {
         /// Keep recovery, probes, pending RACK work, zero windows and deferred sends on the general path.
         /// A bare ACK of SND.UNA still goes through duplicate classification even when this holds.
         [[nodiscard]] static bool ordinary_ack(const ControlBlock& block, const wire::TcpHeader& header) noexcept {
-            // Handshake, close and zero-window transitions need the full procedure.
-            if (block.state != State::Established || header.window == 0 || block.send.wnd == 0) {
-                return false;
-            }
-            // Even an open connection can still owe a congestion undo or a tail-probe verdict.
-            if (block.recovery.state() != RecoveryState::Open || block.recovery.undo_open() ||
-                block.probe_state.verdict_open() || block.probe_state.pending()) {
-                return false;
-            }
-            // A pending detection or scoreboard marks can change what needs retransmission.
-            if (block.rack.advanced() || block.queue.reported_segments() != 0 || block.queue.lost_bytes() != 0) {
-                return false;
-            }
-            return !block.send.fin_queued && !block.awaiting_send() && !block.probing();
+            return block.state == State::Established && header.window != 0 && !block.has_ack_blockers();
         }
 
         /// Facts that have to be read before SND.UNA or the advertised window changes.

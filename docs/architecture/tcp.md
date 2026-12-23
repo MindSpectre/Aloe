@@ -833,9 +833,13 @@ guard when an early undo left it ahead of the ACK. Both paths clear the duplicat
 deliver the same congestion-control sample exactly once. The RTT helper is inlined and still
 applies the usual sampling and timer rules.
 
-Both shortcuts require an open recovery state, no pending undo, loss, SACK report or RACK advance,
-no outstanding probe decision or local send wait, and nonzero windows. An ACK carrying SACK blocks
-uses the general path. The queue can also retire a single fully covered original data segment directly
+For both shortcuts, `AckProcessor` checks that the connection is established, the incoming window
+is nonzero and the ACK carries no SACK blocks. `ControlBlock::has_ack_blockers()` reads the previous
+send window, recovery and undo state, tail probe, RACK, scoreboard, queued FIN and send timer
+directly at ACK entry. A timer expiry or a deferred send can change these between packets.
+Reading them here keeps the decision current without a cached flag to refresh.
+
+The queue can also retire a single fully covered original data segment directly
 when it has no copy or outstanding marks. This still runs the delivery callback and returns the packet
 through the normal pool.
 
