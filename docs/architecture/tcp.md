@@ -786,6 +786,12 @@ share the order below. The compiler removes work that the ordinary full-flight g
 can retire an original, unmarked segment directly. A partial ACK, a marked or retransmitted
 entry and a cumulative ACK of multiple entries use `acknowledge_range`.
 
+Both paths call `Freed::including` before releasing a whole entry. The oldest entry supplies
+its last transmission time for RTT sampling. If any entry was retransmitted, the estimator
+must rely on an eligible timestamp echo instead. The last entry in sequence order supplies
+the transmission time and delivery metadata for congestion control, even if SACK already
+reported it. A partial prefix can advance SND.UNA without retiring a whole entry.
+
 The compiler can inline the single-entry checks and delivery sample construction into their
 callers. The branch hints favor one outstanding order with in-order replies. They have no role
 in deciding which ACKs are accepted. One advancing ACK still produces one congestion-control

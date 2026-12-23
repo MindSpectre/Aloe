@@ -51,6 +51,18 @@ namespace aloe::tcp::detail {
             core::TimePoint newest_sent{};            ///< The newest entry freed: its last transmission.
             std::uint64_t delivered_at_send = 0;      ///< The newest entry freed: the delivered count when it was sent.
             bool app_limited                = false;  ///< The newest entry freed: its send left window unused.
+
+            /// Fold whole entries in sequence order before returning their nodes to the pool.
+            /// RTT sampling uses the oldest entry's last send and checks every transmission count.
+            /// The delivery sample follows the last entry, including one reported by SACK.
+            [[nodiscard]] Freed including(const Entry& entry) const noexcept {
+                return Freed{.length            = length + entry.length,
+                             .resent            = resent || entry.transmits != 1,
+                             .sent              = length == 0 ? entry.sent : sent,
+                             .newest_sent       = entry.sent,
+                             .delivered_at_send = entry.delivered_at_send,
+                             .app_limited       = entry.app_limited};
+            }
         };
 
         /// What one block did to the entries.
@@ -152,14 +164,9 @@ namespace aloe::tcp::detail {
                     front.payload > 0 && front.transmits == 1 && !front.reported && !front.lost && !front.waiting &&
                     front.copy.empty()) [[likely]] {
                     each(front);
-                    const Freed single{.length            = front.length,
-                                       .resent            = false,
-                                       .sent              = front.sent,
-                                       .newest_sent       = front.sent,
-                                       .delivered_at_send = front.delivered_at_send,
-                                       .app_limited       = front.app_limited};
-                    delivered_    += front.payload;
-                    acknowledged_  = ack;
+                    const Freed single  = Freed{}.including(front);
+                    delivered_         += front.payload;
+                    acknowledged_       = ack;
                     pool.release_front(chain_);
                     return single;
                 }
@@ -510,15 +517,8 @@ namespace aloe::tcp::detail {
                 if (entry.waiting) {
                     --waiting_segments_;  // its resend is moot
                 }
-                if (freed.length == 0) {
-                    freed.sent = entry.sent;  // the oldest entry freed
-                }
-                freed.length            += entry.length;
-                freed.resent             = freed.resent || entry.transmits != 1;
-                freed.newest_sent        = entry.sent;
-                freed.delivered_at_send  = entry.delivered_at_send;
-                freed.app_limited        = entry.app_limited;
-                control                 += entry.length - entry.payload;
+                freed    = freed.including(entry);
+                control += entry.length - entry.payload;
                 pool.release_front(chain_);
             }
             if (const auto covered = static_cast<std::uint32_t>(ack - una); covered > control + reported) {

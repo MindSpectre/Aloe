@@ -425,9 +425,17 @@ TEST_F(TcpScoreboard, OneObserverSurvivesSingleAndCumulativeRetirement) {
         ++*index;
         called.push_back(node.first.value);
     };
-    std::ignore    = push(1000, 100);
-    const auto one = queue.acknowledge(pool, TcpSequence{1100}, TcpSequence{1000}, visit);
+    now                                += std::chrono::milliseconds{1};
+    const auto first                    = push(1000, 100);
+    pool.node(first).delivered_at_send  = 37;
+    pool.node(first).app_limited        = true;
+    const auto one                      = queue.acknowledge(pool, TcpSequence{1100}, TcpSequence{1000}, visit);
     EXPECT_EQ(one.length, 100U);
+    EXPECT_FALSE(one.resent);
+    EXPECT_EQ(one.sent, now);
+    EXPECT_EQ(one.newest_sent, now);
+    EXPECT_EQ(one.delivered_at_send, 37U);
+    EXPECT_TRUE(one.app_limited);
     EXPECT_EQ(queue.delivered(), 100U);
     std::ignore    = push(1100, 100);
     std::ignore    = push(1200, 100);
@@ -435,6 +443,34 @@ TEST_F(TcpScoreboard, OneObserverSurvivesSingleAndCumulativeRetirement) {
     EXPECT_EQ(two.length, 200U);
     EXPECT_EQ(queue.delivered(), 300U);
     EXPECT_EQ(called, (std::vector<std::uint32_t>{1000, 1100, 1200}));
+    EXPECT_TRUE(queue.empty());
+    EXPECT_EQ(pool.available(), pool.capacity());
+}
+
+TEST_F(TcpScoreboard, CumulativeRetirementSamplesTheFirstAndLastEntriesInSequenceOrder) {
+    now                               += std::chrono::milliseconds{1};
+    const auto oldest                  = now;
+    std::ignore                        = push(1000, 100);
+    now                               += std::chrono::milliseconds{1};
+    const auto middle                  = push(1100, 100);
+    now                               += std::chrono::milliseconds{1};
+    const auto newest                  = now;
+    const auto last                    = push(1200, 100);
+    pool.node(last).delivered_at_send  = 73;
+    pool.node(last).app_limited        = true;
+
+    std::ignore  = report(B(1200, 1300));
+    now         += std::chrono::milliseconds{1};
+    resend(middle);  // The last transmission in time belongs to the middle entry.
+    const auto freed = acknowledge(1300, 1000);
+    EXPECT_EQ(freed.length, 300U);
+    EXPECT_TRUE(freed.resent);
+    EXPECT_EQ(freed.sent, oldest);
+    EXPECT_EQ(freed.newest_sent, newest);
+    EXPECT_EQ(freed.delivered_at_send, 73U);
+    EXPECT_TRUE(freed.app_limited);
+    EXPECT_EQ(called, (std::vector<std::uint32_t>{1200, 1000, 1100})) << "the SACK already observed the last entry";
+    EXPECT_EQ(queue.delivered(), 300U);
     EXPECT_TRUE(queue.empty());
     EXPECT_EQ(pool.available(), pool.capacity());
 }
