@@ -120,3 +120,12 @@ TEST_F(TcpSendTimer, AReusedSlotKeepsItsCallbackAndForgetsTheOldRto) {
     EXPECT_EQ(wheel.advance(TimePoint{} + 7ms), 1U);
     EXPECT_EQ(fired, (std::vector{Kind::Probe, Kind::TxRetry}));
 }
+
+TEST(TcpTimerRequest, DistinguishesAnUnchangedTimerFromNormalSelectionAndReordering) {
+    using Request = aloe::tcp::detail::TimerRequest;
+    EXPECT_EQ(Request::preserve().action(), Request::Action::Preserve);
+    EXPECT_EQ(Request::reschedule().action(), Request::Action::Reschedule);
+    constexpr auto request = Request::reorder_after(2500us);
+    EXPECT_EQ(request.action(), Request::Action::Reorder);
+    EXPECT_EQ(request.delay(), 2500us);
+}

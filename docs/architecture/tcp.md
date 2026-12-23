@@ -776,8 +776,10 @@ share the order below. The compiler removes work that the ordinary full-flight g
    An undo that must wait for another resend still steps PRR and restarts the RTO.
    Detection after an episode exit uses the reopened state and can start another episode.
 6. Reconcile zero-window probing and a waiting FIN before setting the final send timer.
-   When recovery returns `std::nullopt`, leave the timer alone, including a short RTO for reneging.
-   A zero wait asks for the normal send timer. A positive wait asks for a reordering timer.
+   `AckRecovery` returns a `TimerRequest` for this step. `Preserve` leaves the timer as it stands,
+   including a short RTO for reneging. `Reschedule` chooses a tail probe or the recorded RTO
+   when appropriate. `Reorder` carries RACK's positive wait. A pending local retry takes
+   precedence over either scheduling request. The ordinary full drain skips this step.
    Report credit growth only after those changes.
 
 **Queue retirement.** The single-entry check in `RetransmissionQueue::acknowledge`

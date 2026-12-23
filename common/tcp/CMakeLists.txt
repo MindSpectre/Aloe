@@ -64,6 +64,7 @@ add_library(${TCP}.Stack INTERFACE
         stack/detail/receiver.hpp
         stack/detail/segment_writer.hpp
         stack/detail/stack_context.hpp
+        stack/detail/timer_request.hpp
         stack/detail/transmitter.hpp
         stack/tcp_fwd.hpp
         stack/tcp_stack.hpp

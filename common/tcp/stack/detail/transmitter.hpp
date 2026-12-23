@@ -29,6 +29,7 @@
 #include <detail/sent_segment_pool.hpp>
 #include <detail/stack_context.hpp>
 #include <detail/tail_probe.hpp>
+#include <detail/timer_request.hpp>
 #include <detail/zero_window_probe.hpp>
 #include <tcp_config.hpp>
 
@@ -638,11 +639,10 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * The send timer after an ACK or an expiry, the last step of an acknowledgement: the reordering timer for
-         * `wait` when it is not zero, never past `rto_at`; else the tail probe when one may be scheduled
-         * (`probe_schedulable`, `arm_tail_probe`); else the RTO while something is in flight, unless it is armed at
-         * its moment already (`rto_armed`); else nothing. One place chooses the kind; after a send, `arm_after_send`
-         * chooses between the probe and the RTO the same way.
+         * Apply the timer request after an ACK or reordering expiry. Preserve leaves the current
+         * timer alone. A pending local send takes precedence over both other actions. Reorder arms
+         * RACK's wait, bounded by the saved RTO. Reschedule selects a tail probe when allowed, else
+         * the recorded RTO while data is in flight. Avoid moving an RTO already armed at that moment.
          *
          * The RTO is where the ACK, the resend pass or a send left it: restarted from now only by what restarts it, an
          * ACK that moved SND.UNA, a resend of the head, a send into an empty queue, a tail probe. An ACK that moved
@@ -656,13 +656,18 @@ namespace aloe::tcp::detail {
          * No floor under the reordering timer beyond the wheel's tick, which rounds its deadline up: Linux's
          * `tcp_rack_mark_lost` adds 2 ms (`TCP_TIMEOUT_MIN_US`) to the wait, where RFC 8985 leaves the choice.
          */
-        void set_timer(ControlBlock& block, const core::Duration wait) noexcept {
+        void set_timer(ControlBlock& block, const TimerRequest request) noexcept {
             if (block.awaiting_send()) {
                 return;
             }
-            if (wait > core::Duration::zero()) {
-                block.send_timer.arm_reorder(wheel_, context_.now + wait);
-                return;
+            switch (request.action()) {
+                case TimerRequest::Action::Preserve:
+                    return;
+                case TimerRequest::Action::Reorder:
+                    block.send_timer.arm_reorder(wheel_, context_.now + request.delay());
+                    return;
+                case TimerRequest::Action::Reschedule:
+                    break;
             }
             if (probe_schedulable(block)) {
                 arm_tail_probe(block, one_transmitted(block));
@@ -1690,7 +1695,7 @@ namespace aloe::tcp::detail {
             }
             resend_lost(block);
             hint_if_writable_rose(block, writable_before);
-            set_timer(block, core::Duration::zero());
+            set_timer(block, TimerRequest::reschedule());
             return TimerExpiry::Handled;
         }
 

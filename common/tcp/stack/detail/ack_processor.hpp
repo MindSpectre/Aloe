@@ -17,6 +17,7 @@
 #include <detail/loss_recovery.hpp>
 #include <detail/stack_context.hpp>
 #include <detail/tail_probe.hpp>
+#include <detail/timer_request.hpp>
 #include <detail/transmitter.hpp>
 #include <tcp_config.hpp>
 
@@ -210,16 +211,14 @@ namespace aloe::tcp::detail {
                     return {.advanced = true};
                 }
             } else {
-                const auto wait = recovery.on_ack(progress, echo);
+                const TimerRequest request = recovery.on_ack(progress, echo);
                 // A FIN sent when the window opens can itself arm the send timer. Choose
                 // the final timer afterwards, preserving any short RTO for reneging.
                 if (current) {
                     update_probing(block);
                     send_unsent(block);
                 }
-                if (wait) {
-                    transmitter_.set_timer(block, *wait);
-                }
+                transmitter_.set_timer(block, request);
             }
             return {.advanced = progress.info.has_value(), .writable = transmitter_.writable_bytes(block) > before};
         }

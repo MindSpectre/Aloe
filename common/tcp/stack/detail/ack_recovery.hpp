@@ -11,6 +11,7 @@
 #include <detail/control_block.hpp>
 #include <detail/loss_recovery.hpp>
 #include <detail/rack.hpp>
+#include <detail/timer_request.hpp>
 #include <detail/transmitter.hpp>
 #include <tcp_counters.hpp>
 
@@ -46,14 +47,13 @@ namespace aloe::tcp::detail {
             ++counters.reordering_seen;
         }
 
-        /// Return the wait for set_timer after any pending FIN goes out. Zero selects the
-        /// normal send timer. No value leaves the existing timer (including reneging) alone.
-        [[nodiscard]] std::optional<core::Duration> on_ack(const Progress& progress,
-                                                           const std::optional<std::uint32_t> echo) const noexcept {
+        /// Return the send timer request for the transmitter to apply after any pending FIN.
+        [[nodiscard]] TimerRequest on_ack(const Progress& progress,
+                                          const std::optional<std::uint32_t> echo) const noexcept {
             if (progress.info && transmitter_.head_reported(block_)) {
                 // The peer appears to have discarded data it reported. Skip policy growth and PRR.
                 transmitter_.arm_reneging(block_);
-                return std::nullopt;
+                return TimerRequest::preserve();
             }
 
             const Undo undo = try_undo(progress, echo);
@@ -61,7 +61,7 @@ namespace aloe::tcp::detail {
                 // A partial ACK answered an original. PRR still steps, but marking and resends wait.
                 assert(state_ == RecoveryState::Recovery && progress.info);
                 reduce_window(progress, false);
-                return core::Duration::zero();
+                return TimerRequest::reschedule();
             }
 
             // Detection uses the window of the state left by the episode exit or undo.
@@ -77,10 +77,10 @@ namespace aloe::tcp::detail {
                 update_recovery(progress, detected);
             }
             transmitter_.resend_lost(block_);
-            if (detect || progress.info) {
-                return detected.wait;
+            if (detected.wait > core::Duration::zero()) {
+                return TimerRequest::reorder_after(detected.wait);
             }
-            return std::nullopt;
+            return detect || progress.info ? TimerRequest::reschedule() : TimerRequest::preserve();
         }
 
     private:

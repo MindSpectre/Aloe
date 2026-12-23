@@ -174,6 +174,22 @@ TEST_P(TcpTailProbeBrick, ALoneSegmentIsProbedAtTwoRoundTripsPlusTheAllowance) {
     EXPECT_TRUE(c->tail_probe_verdict_open());
 }
 
+TEST_P(TcpTailProbeBrick, ADuplicateAckPreservesTheOriginalProbeDeadline) {
+    auto* c = open_passive(peer_, 10ms);
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(send(*c, 1, sent));  // due at 70 ms
+    advance(10ms);
+    receive(ack_of(at(0)));  // no new delivery at 20 ms, so no new probe interval
+    ASSERT_EQ(counters().duplicate_acks, 1U);
+    advance(49ms);
+    EXPECT_TRUE(collect().empty());
+    advance(1ms);
+    const auto probe = collect();
+    ASSERT_EQ(probe.size(), 1U);
+    EXPECT_EQ(probe.front().tcp->sequence, at(0));
+    EXPECT_EQ(counters().tail_probes, 1U);
+}
+
 TEST_P(TcpTailProbeBrick, TheTailOfABurstIsProbedAtTwoRoundTrips) {
     auto* c = open_passive(peer_, 10ms);
     ASSERT_NE(c, nullptr);
