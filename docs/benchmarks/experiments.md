@@ -27,6 +27,7 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `3364b40` | Compare optimized ACKs with general processing, `a400463` | Adopted from `experiment/ack-equivalence` | [Test](../architecture/scenario.md#checking-ack-shortcuts) |
 | `c54aec0` | Shared ACK processing order and isolated recovery, `9aa96d7` | Adopted from `experiment/ack-refactor` | [Comparison](tick-to-trade.md#ack-processing-refactor-on-2026-12-23) |
 | `9612b3c` | Live ACK eligibility, `d35a4b6` | Adopted from `experiment/ack-live-guard` | [Measurements](tick-to-trade.md#live-ack-eligibility-on-2026-12-23) |
+| `987afd2` | Move aligned timestamp parsing into wire, `510f500` | Candidate on `experiment/timestamp-parsing` | [Measurements](tick-to-trade.md#aligned-timestamp-parsing-on-2026-12-23) |
 
 ## Live ACK eligibility adopted on 2026-12-23
 

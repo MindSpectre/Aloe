@@ -1429,6 +1429,40 @@ to TX acceptance is the main interval. Each cell is the median of three runs of 
 for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
 Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
 
+### Aligned timestamp parsing on 2026-12-23
+
+[Results](results/2026-12-23-510f500-timestamp-parsing.csv) compare `987afd2` with `510f500`.
+The receiver delegates recognition of the common timestamp layout to `wire::TcpOptions`.
+
+Across all 12 workloads, all three pairs of instruction counts had identical medians.
+The executable code size also stayed the same in the counter and timing builds. Clang
+scheduled the loads of the timestamp value and echo differently.
+
+Times below run from RX to local TX acceptance on DPDK software rings. Each cell goes
+from baseline to candidate. Each run discards 16,384 warm-ups. The table gives medians
+of three runs of 65,536 exchanges for instructions and eight runs of 131,072 exchanges
+for each timing percentile. One 64-byte tick elicits one 128-byte order. Burst is the
+number of consecutive ticks on one connection before switching.
+
+| Path | Flows | Burst | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 3,112 | 220 → 220 | 335 → 310 |
+| Brick | 2 | 1 | 3,236 | 230 → 220 | 350 → 335 |
+| Brick | 8 | 1 | 3,237 | 230 → 220 | 355 → 320 |
+| Brick | 16 | 1 | 3,237 | 230 → 230 | 355 → 330 |
+| Brick | 16 | 16 | 3,112 | 220 → 220 | 320 → 330 |
+| Brick | 256 | 1 | 3,247 | 230 → 230 | 340 → 340 |
+| Runtime | 1 | 1 | 3,341 | 235 → 230 | 355 → 365 |
+| Runtime | 2 | 1 | 3,465 | 240 → 240 | 360 → 375 |
+| Runtime | 8 | 1 | 3,478 | 240 → 240 | 380 → 365 |
+| Runtime | 16 | 1 | 3,478 | 240 → 240 | 400 → 365 |
+| Runtime | 16 | 16 | 3,353 | 230 → 220 | 360 → 345 |
+| Runtime | 256 | 1 | 3,494 | 250 → 250 | 395 → 395 |
+
+The p50 differences were at most one 10 ns clock tick. Tail latency varied in both directions.
+The one-flow brick p99 moved from 335 to 310 ns, and the runtime p99 from 355 to 365 ns.
+These runs support keeping the refactor on code quality grounds.
+
 ### Live ACK eligibility on 2026-12-23
 
 [Instruction counts](results/2026-12-23-d35a4b6-ack-live-guard.csv) compare `9612b3c` with the live query
