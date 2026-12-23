@@ -1429,6 +1429,49 @@ to TX acceptance is the main interval. Each cell is the median of three runs of 
 for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
 Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
 
+### ACK processing refactor on 2026-12-23
+
+[Results](results/2026-12-23-9aa96d7-ack-refactor.csv) compare `c54aec0` with `9aa96d7`.
+The general and full-flight ACK procedures share the same processing order. Recovery decisions
+live in `AckRecovery` for the duration of one ACK.
+
+Median instructions to TX were unchanged across all 12 ordinary workloads, including 3,112
+on the one-flow brick and 3,341 with the persistent runtime. Cumulative ACKs and repeated ACKs
+also matched when measured separately. An ACK that left data outstanding used three fewer
+instructions at each tested pipeline depth, with p50 steady at 260 ns.
+
+The one-flow brick held at 220 ns. Runtime p50 moved from 240 to 230 ns in all eight pairs.
+The two- and eight-flow brick medians moved from 230 to 220 ns. These shifts are one clock
+tick and may depend on code placement. At eight flows the brick's p99 rose from 350 to 365 ns.
+The case for this change is simpler maintenance with similar measured performance.
+
+| Workload | Instructions | p50 ns | p99 ns | Paired p50 Δ ns | Faster / tied / slower |
+|---|---:|---:|---:|---:|---:|
+| Brick, 1 | 3,112 → 3,112 | 220 → 220 | 340 → 330 | 0 | 0 / 6 / 2 |
+| Brick, 2 | 3,236 → 3,236 | 230 → 220 | 365 → 370 | -10 | 6 / 1 / 1 |
+| Brick, 8 | 3,237 → 3,237 | 230 → 220 | 350 → 365 | -10 | 6 / 2 / 0 |
+| Runtime, 1 | 3,341 → 3,341 | 240 → 230 | 385 → 370 | -10 | 8 / 0 / 0 |
+| Cumulative, 2 | 3,437 → 3,437 | 240 → 240 | 410 → 410 | 0 | 3 / 4 / 1 |
+| Cumulative, 4 | 3,819 → 3,819 | 280 → 280 | 470 → 475 | 0 | 2 / 4 / 2 |
+| Cumulative, 8 | 4,583 → 4,583 | 360 → 360 | 560 → 560 | 0 | 2 / 4 / 2 |
+| Pipeline, 2 | 3,826 → 3,823 | 260 → 260 | 430 → 430 | 0 | 0 / 8 / 0 |
+| Pipeline, 4 | 3,830 → 3,827 | 260 → 260 | 435 → 420 | 0 | 0 / 8 / 0 |
+| Pipeline, 8 | 3,830 → 3,827 | 260 → 260 | 430 → 435 | 0 | 0 / 8 / 0 |
+
+The brick and persistent runtime exchanged a 64-byte tick and a 128-byte reply on software
+DPDK rings. The interval starts after RX and ends when the device accepts the reply.
+Each cell goes from baseline to refactor. Positive paired changes mean longer latency.
+Timing uses the median of eight runs of 131,072 exchanges with roughly 10 ns resolution.
+Instructions use three runs of 65,536. Both discard 16,384 warm-ups.
+
+The first rows give the active connection count. A second fixture checks the queue after every
+step on one connection. Cumulative rows measure the ACK covering the whole group. Pipeline
+rows measure a one-order advance that leaves the rest outstanding. The CSV includes repeated
+ACKs between groups and full-step measurements. For groups of two, the combined instruction
+p50 falls on the slowest repeated tick. Complete pairs took a median of 6,162 instructions on
+both builds. The peer rejected 7 attempts when tail probes retransmitted the previous order.
+Those cases were rerun.
+
 ### Drained ACK recovery template on 2026-12-22
 
 The [results](results/2026-12-22-adba4f6-ack-template.csv) compare the adopted `3f193c4` (`base`), the first drained-flight
