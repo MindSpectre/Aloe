@@ -1429,6 +1429,73 @@ to TX acceptance is the main interval. Each cell is the median of three runs of 
 for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
 Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
 
+### Runtime receive state machines on 2026-12-24
+
+[Measurements](results/2026-12-24-1316c17-receive-fsm.csv) compare adopted `1316c17` with sibling candidates
+`5cfbe76` (transition methods) and `0015184` (typed transition table).
+Both distinguish a scheduled policy resume from a saved completion. An inline handler
+that requests stop still consumes its prefix and now completes stopped. The operation
+checks both tokens while it still belongs to the connection. The wait node remains 96 bytes.
+
+For one established connection, each cell gives median instructions to TX acceptance /
+through the full shard step, then p50 nanoseconds to TX / through the step.
+
+| Read path | Adopted | Methods | Table |
+|---|---:|---:|---:|
+| Persistent direct | 3,344 / 3,561 · 240 / 250 | 3,344 / 3,561 · 240 / 250 | 3,345 / 3,562 · 230 / 250 |
+| One-shot direct | 3,372 / 4,098 · 240 / 285 | 3,371 / 4,079 · 240 / 285 | 3,372 / 4,115 · 230 / 280 |
+| Buffered one-shot | 4,340 / 4,417 · 290 / 300 | 4,350 / 4,427 · 280 / 295 | 4,382 / 4,459 · 290 / 300 |
+| Readable only | 4,012 / 4,089 · 260 / 280 | 4,004 / 4,081 · 260 / 280 | 4,033 / 4,110 · 270 / 280 |
+
+The persistent handler stays parked after a full direct offer. The one-shot direct
+handler queues completion and rearms after TX. The buffered case first waits on
+`readable(64)` so that `receive` visits an existing chunk inline. Readable only
+waits for the same threshold and consumes the bytes itself.
+
+The next table gives paired p50 changes in ns through the step across eight shuffled
+link layouts. Each cell gives the median change at 1 / 2 / 16 / 256 connections against
+the matching adopted build. A negative change is faster.
+
+| Read path | Methods | Table |
+|---|---:|---:|
+| Persistent direct | 0 / 0 / 0 / 0 | +5 / 0 / 0 / 0 |
+| One-shot direct | +5 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| Buffered one-shot | 0 / 0 / 0 / 0 | 0 / -5 / -5 / +5 |
+| Readable only | -10 / -5 / -10 / 0 | 0 / 0 / 0 / 0 |
+
+The explicit methods keep the persistent path at the same instruction count in
+all four cases. Through the full step they save 19 to 24 instructions on one-shot
+direct reads and 8 to 13 on ordinary readable waits. The inline buffered path
+adds 10. The table costs 36 more than methods for a one-shot direct read and
+32 to 33 more for a buffered one. Most of the direct difference occurs after TX.
+
+The table checks for ambiguous events at compile time and puts the legal edges
+together. Methods put the slot and queue effects next to each decision and
+avoid a 96-line rules header and its build entry. Neither variant changes the TCP
+connection states or the public stream calls.
+
+At 16 flows the original persistent build went from 220 to 240 ns before TX
+with methods. The paired change was zero in six shuffled layouts and negative
+in two. The one-flow direct one-shot p50 through the step had a paired median
+of +5 ns with methods. Two layouts were faster, two tied and four were slower.
+These measurements give no clear latency winner.
+
+Keep the original outliers in the comparison. On layout 8104 a one-flow
+buffered read took 480 ns through the step with methods at p50. Six additional
+runs on that build gave 300 to 310 ns. At 256 flows the table added 105 ns
+at the paired median of one-shot p99.9 changes. Three additional rounds across
+all eight layouts gave −20 ns, ranging from −340 to +120 ns. Tail latency
+varied too much to attribute that difference to the dispatch mechanism.
+The 90 follow-up runs are separate from the main comparison.
+
+Each original layout result is the median of three instruction runs of 65,536 replies
+or six separate timing runs of 131,072. The layout check adds one timing run per seed.
+Every run discards 16,384 warm-up replies. Cases rotate build order on a shared Ryzen
+5 7600X using software DPDK rings, 64-byte ticks, one tick in flight, static neighbours,
+software checksums, timestamps, SACK and window scaling. Time advances in roughly
+10 ns increments here. The 16-flow case rotates after 16 exchanges on each flow.
+The 2- and 256-flow cases rotate on every exchange.
+
 ### Retransmission queue retirement on 2026-12-23
 
 [Measurements](results/2026-12-23-ceffff1-queue-retirement.csv) compare `6af38bf` with the shared

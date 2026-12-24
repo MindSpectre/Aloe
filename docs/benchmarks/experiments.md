@@ -33,6 +33,8 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `6af38bf` | Single source for retirement samples, `f6e5b25` | Adopted with a caveat from `experiment/retirement-sample` | [Measurements](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 | `f6e5b25` | Single-entry eligibility and cumulative delivery, `ceffff1` | Adopted from `experiment/retirement-accounting` | [Comparison](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 | `6af38bf` | Clarify delivery after SACK reneging, `f6bb7d3` | Adopted from `experiment/delivery-contract` | [Verification](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
+| `1316c17` | Explicit stream wait transitions, `5cfbe76` | Candidate on `experiment/receive-methods` | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
+| `1316c17` | Typed stream wait transition table, `0015184` | Candidate on `experiment/receive-table` | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
 
 ## Retransmission queue retirement adopted on 2026-12-24
 
