@@ -328,11 +328,23 @@ An ICMP error that TCP accepts completes a pending `connect()` or an unsatisfied
 release. A failed connect releases its slot before completion, so the caller receives only the error.
 
 Values travel in the value channel as `std::expected<T, stream::Error>`. Cancellation, deadlines and scope
-shutdown use the stopped channel. An operation registers two stop callbacks: one on its receiver's token,
+shutdown use the stopped channel. A parked connection wait registers two stop callbacks, one on its receiver's token,
 which is how scope shutdown reaches it, and one on its slot's stop source, which is how `cancel` and the
 deadline reach every wait of the connection. An operation started after `cancel` completes stopped at once.
 
-The lifetime rules that keep a slot safe to reuse:
+The phase of a stream wait tells the shard what to do next. The slot's active list separately
+tracks which waits still belong to that connection. A queued wait can outlive its slot.
+
+| Phase | What happens next | On stop |
+| --- | --- | --- |
+| `Idle` | Start can finish immediately, run inline or park. | A pre-cancelled start finishes stopped. |
+| `Parked` | A wake detaches the reader. A full direct offer can leave it parked. | Detach and queue one stopped completion. |
+| `ResumeQueued` | The ready pass enters `Running` and calls the policy. | Switch to `CompletionQueued` in the same queue entry. |
+| `Running` | Finish, park again or queue the next buffered chunk. | Finish stopped on the current call stack. |
+| `CompletionQueued` | The ready pass delivers the saved outcome without resuming the policy. | Replace the outcome in place. |
+| `Completed` | The receiver can destroy the operation. | No callbacks remain. |
+
+These rules keep a slot safe to reuse.
 
 - A parked wait occupies its slot's kind pointer and is linked on the slot's active list.
 - A one-shot receive with buffered data joins the active list only for the inline handler.
@@ -401,9 +413,11 @@ when the final length is known only after encoding.
   After the first offer, later packets in the same burst queue until the coroutine reads again.
   Other connections' ordinary reads retain their threshold semantics.
 
-A stop before an offer prevents the call. Cancellation, a deadline or a release after the handler
-has run can still change a queued completion to stopped. The consumed prefix and a committed reply
-remain effective. As with other waits, use the stream handle for cancellation and release.
+A stop before an offer prevents the call. A stop requested inside a handler wins over its
+return value, including a one-shot handler that runs inline before callbacks are installed.
+An inline read checks both tokens on return while it still belongs to the original slot.
+A stop can also replace a queued result until completion. The consumed prefix and a committed
+reply remain effective. As with other waits, use the stream handle for cancellation and release.
 Releasing inside either receive handler stops the old read once, even if a new connect
 immediately reuses the slot. Finish reading the borrowed bytes before release. The old
 handler's count and any suffix cannot be applied to the new connection.

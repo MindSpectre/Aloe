@@ -63,6 +63,13 @@ namespace aloe::runtime::detail {
         using ReceiverCallback = execution::ex::stop_callback_for_t<StopToken, OnStop>;
         using SlotCallback     = execution::ex::inplace_stop_callback<OnStop>;
 
+        [[nodiscard]] static consteval Offer direct_offer() noexcept {
+            if constexpr (requires { &Policy::template direct<WaitOperation>; }) {
+                return &Policy::template direct<WaitOperation>;
+            }
+            return nullptr;
+        }
+
         Streams<Stack>* owner = nullptr;
         Receiver receiver;
         Policy policy;
@@ -72,7 +79,7 @@ namespace aloe::runtime::detail {
         template <typename P>
         WaitOperation(Streams<Stack>* o, Receiver r, P&& p, const std::uint32_t i, const std::size_t n) noexcept(
             std::is_nothrow_constructible_v<Policy, P&&>)
-            : StreamWait{&WaitOperation::complete, &WaitOperation::drop},
+            : StreamWait{&WaitOperation::complete, &WaitOperation::drop, direct_offer()},
               owner{o},
               receiver{std::move(r)},
               policy{std::forward<P>(p)} {
@@ -88,7 +95,7 @@ namespace aloe::runtime::detail {
 
         /// A started operation lives until it completes: the slot and the run queue point at it until then.
         ~WaitOperation() {
-            assert(phase != Phase::Parked && phase != Phase::Queued &&
+            assert((phase == Phase::Idle || phase == Phase::Completed) &&
                    "a stream operation destroyed before completing");
         }
 
@@ -96,17 +103,26 @@ namespace aloe::runtime::detail {
             assert(ShardContext::current() == &owner->context() && "a stream sender starts on its own shard");
             const StopToken token = execution::ex::get_stop_token(execution::ex::get_env(receiver));
             if (token.stop_requested()) {
-                execution::ex::set_stopped(std::move(receiver));
+                outcome = WaitOutcome{.stopped = true};
+                finish();
                 return;
             }
             if constexpr (!HandsOverConnection<Policy>) {
                 if (owner->slot_token(index).stop_requested()) {  // cancelled before this operation started
-                    execution::ex::set_stopped(std::move(receiver));
+                    outcome = WaitOutcome{.stopped = true};
+                    finish();
                     return;
                 }
             }
             if (const std::optional<WaitOutcome> now = policy.begin(*this)) {
                 outcome = *now;
+                // An inline one-shot handler ran before callbacks were installed. Only
+                // read the original slot's token while release has not unlinked this wait.
+                if constexpr (Policy::kind == WaitKind::Readable) {
+                    if (active && (token.stop_requested() || owner->slot_token(index).stop_requested())) {
+                        cancel();
+                    }
+                }
                 finish();
                 return;
             }
@@ -117,10 +133,10 @@ namespace aloe::runtime::detail {
                     finish();
                     return;
                 }
-                owner->park(*this);
+            }
+            owner->park(*this);
+            if constexpr (Policy::kind != WaitKind::Accept) {
                 slot_callback.emplace(owner->slot_token(index), OnStop{this});
-            } else {
-                owner->park_accept(*this);
             }
             receiver_callback.emplace(token, OnStop{this});
             if constexpr (requires { policy.after_park(*this); }) {
@@ -128,30 +144,20 @@ namespace aloe::runtime::detail {
             }
         }
 
-        /**
-         * From either token, on the shard thread. Parked: detach from the kind pointer and queue stopped, staying
-         * on the active list until it runs, so a release before then still drops its callbacks. Queued: the saved
-         * outcome becomes stopped; the node is already in the chain and is not enqueued again. An accepted
-         * connection the queued outcome carries goes back to the brick here; a connect's own slot is released
-         * when the completion runs, never from inside a stop callback on that slot's source.
-         */
+        /// A queued accept may own a connection before the receiver takes it.
+        /// Give it back before replacing its saved result. Connect abandons in finish.
         void cancel() noexcept {
-            if (phase == Phase::Parked) {
-                owner->queue(*this, WaitOutcome{.stopped = true});
-            } else if (phase == Phase::Queued) {
-                if constexpr (std::same_as<Policy, AcceptPolicy>) {
-                    policy.abandon(*this);
-                }
-                outcome = WaitOutcome{.stopped = true};
+            if constexpr (std::same_as<Policy, AcceptPolicy>) {
+                policy.abandon(*this);
             }
+            owner->stop(*this);
         }
 
         static void complete(loop::Work& work) noexcept {
             auto& self = static_cast<WaitOperation&>(work);
-            if (!self.policy.resume(self)) {
-                return;  // parked again, under the same callbacks
+            if (self.owner->begin_resume(self) && !self.policy.resume(self)) {
+                return;  // rearmed or queued for the next turn, with both callbacks retained
             }
-            self.owner->retire(self);
             self.finish();
         }
 
@@ -163,7 +169,7 @@ namespace aloe::runtime::detail {
 
         void finish() noexcept {
             drop(*this);
-            phase = Phase::Completed;
+            owner->retire(*this);
             if (outcome.stopped) {
                 if constexpr (HandsOverConnection<Policy>) {
                     policy.abandon(*this);  // a stopped connect gives its pending connection back

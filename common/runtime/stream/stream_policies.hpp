@@ -10,6 +10,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <utility>
 
 #include <stream_wait.hpp>
@@ -110,13 +111,11 @@ namespace aloe::runtime::detail {
                     if (now->error) {
                         return now;
                     }
-                    op.owner->track(op);
-                    const WaitOutcome result = buffered(op);
-                    op.owner->retire(op);
-                    return result;
+                    op.owner->begin_inline(op);
+                    std::ignore = buffered(op);
+                    return op.outcome;
                 }
             }
-            op.offer = &direct<Op>;
             return std::nullopt;
         }
 
@@ -134,16 +133,13 @@ namespace aloe::runtime::detail {
 
         template <typename Op>
         [[nodiscard]] static bool resume(Op& op) noexcept {
-            if (!op.offer || op.outcome.stopped || op.outcome.error) {
-                return true;
-            }
-            // A regular Readable event. Recheck the level before visiting a queued span.
+            // Only a readable wake resumes here. The level can change before this turn.
             if (const auto now = ReadablePolicy::begin(op)) {
-                op.outcome = now->error ? *now : buffered(op);
-                if constexpr (!Persistent) {
+                if (now->error) {
+                    op.outcome = *now;
                     return true;
                 }
-                if (!op.offer || op.outcome.stopped || op.outcome.error) {
+                if (!buffered(op)) {
                     return true;
                 }
                 if (const auto next = ReadablePolicy::begin(op)) {
@@ -162,6 +158,17 @@ namespace aloe::runtime::detail {
         template <typename Op>
         [[nodiscard]] static Result result(const Op& op) noexcept {
             return ReadablePolicy::result(op);
+        }
+
+        template <typename Op>
+        static std::size_t direct(StreamWait& wait, const std::span<const std::byte> bytes) noexcept {
+            auto& op          = static_cast<Op&>(wait);
+            const auto action = visit(op, bytes);
+            // Full persistent offers leave the wait parked without a queue push or phase write.
+            if (!action.again) {
+                op.owner->finish_direct(op, action.consumed);
+            }
+            return action.consumed;
         }
 
     private:
@@ -185,34 +192,21 @@ namespace aloe::runtime::detail {
         }
 
         template <typename Op>
-        static std::size_t direct(StreamWait& wait, const std::span<const std::byte> bytes) noexcept {
-            auto& op          = static_cast<Op&>(wait);
-            const auto action = visit(op, bytes);
-            // Stop or release inside the handler may already have detached the wait.
-            if (!action.again && op.phase == StreamWait::Phase::Parked) {
-                op.owner->queue(op, {.value = action.consumed});
-                op.offer = nullptr;
-            }
-            return action.consumed;
-        }
-
-        template <typename Op>
-        static WaitOutcome buffered(Op& op) noexcept {
+        static bool buffered(Op& op) noexcept {
             auto& c           = op.owner->tcp().connection(op.index);
             const auto action = visit(op, c.unread().front());
             // Release unlinks this wait even for an inline offer. A plain stop keeps it
             // linked, so the prefix still counts. Never consume on a replacement connection.
             if (!op.active || !c.owned()) {
-                return {.stopped = true};
+                op.outcome = {.stopped = true};
+                return false;
             }
             // A stop cannot undo a committed reply or the handler's consumption.
             if (action.consumed != 0) {
                 c.consume(action.consumed);
             }
-            if (!action.again) {
-                op.offer = nullptr;
-            }
-            return {.value = action.consumed, .stopped = op.outcome.stopped};
+            op.outcome.value = action.consumed;
+            return action.again && !op.outcome.stopped;
         }
     };
 
@@ -449,7 +443,7 @@ namespace aloe::runtime::detail {
         template <typename Op>
         void abandon(Op& op) noexcept {
             core::force_non_static(this);
-            if (op.phase == StreamWait::Phase::Queued && !op.outcome.error && !op.outcome.stopped) {
+            if (op.phase == StreamWait::Phase::ResumeQueued && !op.outcome.error && !op.outcome.stopped) {
                 op.owner->release(static_cast<std::uint32_t>(op.outcome.value));
             }
         }
