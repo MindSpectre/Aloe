@@ -33,8 +33,23 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `6af38bf` | Single source for retirement samples, `f6e5b25` | Adopted with a caveat from `experiment/retirement-sample` | [Measurements](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 | `f6e5b25` | Single-entry eligibility and cumulative delivery, `ceffff1` | Adopted from `experiment/retirement-accounting` | [Comparison](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 | `6af38bf` | Clarify delivery after SACK reneging, `f6bb7d3` | Adopted from `experiment/delivery-contract` | [Verification](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
-| `1316c17` | Explicit stream wait transitions, `5cfbe76` | Candidate on `experiment/receive-methods` | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
-| `1316c17` | Typed stream wait transition table, `0015184` | Candidate on `experiment/receive-table` | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
+| `1316c17` | Explicit stream wait transitions, `5cfbe76` | Adopted from `experiment/receive-methods` | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
+| `1316c17` | Typed stream wait transition table, `0015184` | Not adopted, retained on `experiment/receive-table` for comparison | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
+
+## Runtime stream waits adopted on 2026-12-24
+
+Keep the six wait phases and named transition methods in `Streams` from `5cfbe76`.
+Each method keeps the decision close to its effects on the slot and ready queue.
+The typed table at `0015184` split those effects across rules and a separate dispatcher.
+
+A stop can replace a queued resume with a stopped completion in the same queue entry.
+An inline receive checks both stop tokens after the handler returns while the wait
+still belongs to the original slot. The consumed prefix and any committed reply stand.
+
+The [comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24)
+found unchanged instruction counts for persistent direct reads. A one-shot direct read
+saved 19 to 24 instructions per full step and a buffered one-shot read added 10.
+Latency varied across link layouts. The TCP connection lifecycle remains unchanged.
 
 ## Retransmission queue retirement adopted on 2026-12-24
 
