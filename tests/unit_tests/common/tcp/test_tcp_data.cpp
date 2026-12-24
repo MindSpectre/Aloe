@@ -1350,6 +1350,28 @@ TEST_P(TcpSend, InPlaceRequiresFullCreditAndLeavesAnOpenPreparationAlone) {
     EXPECT_EQ(c->queued_segments(), 2U);
 }
 
+TEST_P(TcpSendRefusing, OnlyAnOptedInReceiverSkipsLookupOnConsecutivePackets) {
+    auto* first = open_passive(peer_);
+    ASSERT_NE(first, nullptr);
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1),
+                                aloe::wire::TcpSequence{aloe::testing::tcp_peer_isn}};
+    auto* second = open_passive(other);
+    ASSERT_NE(second, nullptr);
+
+    // The final handshake ACK looked up the second flow. A switch must always hash again.
+    device.steering_reads = 0;
+    receive(other.data(text("b")));
+    EXPECT_EQ(device.steering_reads, ALOE_EXPECTED_LAST_FLOW_CACHE ? 0U : 1U);
+    device.steering_reads = 0;
+    receive(peer_.data(text("a")));
+    EXPECT_EQ(device.steering_reads, 1U);
+    device.steering_reads = 0;
+    receive(peer_.data(text("c")));
+    EXPECT_EQ(device.steering_reads, ALOE_EXPECTED_LAST_FLOW_CACHE ? 0U : 1U);
+    EXPECT_EQ(unread_of(*first), text("ac"));
+    EXPECT_EQ(unread_of(*second), text("b"));
+}
+
 TEST_P(TcpSendRefusing, InPlaceRefusalsNeverSpendASequenceNumber) {
     auto* c = open_active(peer_);
     ASSERT_NE(c, nullptr);

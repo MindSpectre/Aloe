@@ -69,6 +69,9 @@ add_library(${TCP}.Stack INTERFACE
         stack/tcp_fwd.hpp
         stack/tcp_stack.hpp
 )
+if (USE_TCP_LAST_FLOW_CACHE)
+    target_compile_definitions(${TCP}.Stack INTERFACE ALOE_TCP_LAST_FLOW_CACHE)
+endif ()
 target_include_directories(${TCP}.Stack INTERFACE
         config/
         congestion/

@@ -4,6 +4,7 @@ option(BUILD_EXAMPLES "Build example apps" ON)
 option(KEEP_FRAME_POINTERS "Keep frame pointers in Release (perf call graphs)" OFF)
 option(USE_TSC_CLOCK "core::Clock reads the TSC (x86-64, invariant TSC, kernel clocksource tsc)" ON)
 option(USE_STATIC_ARP "net::Ipv4's default neighbour policy is the static table; OFF: learned on the wire" ON)
+option(USE_TCP_LAST_FLOW_CACHE "Reuse the last TCP flow lookup on each receiver" OFF)
 option(BUILD_DOCS "Generate API documentation with Doxygen (target: docs)" OFF)
 
 # STRINGS offers choices in CMake GUIs. Validate command-line and preset values too.

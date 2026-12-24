@@ -35,10 +35,10 @@ namespace aloe::tcp::detail {
      * RST, SYN, ACK, payload, FIN, a segment at RCV.NXT with no room for its payload going as far as its ACK before
      * the payload is refused) with RFC 5961's positions for a RST, its rules for a SYN and for an ACK and their
      * challenge ACKs, the answers that go through the connection's limiter, the hold of a segment above a gap and the
-     * join when it fills, the reset of a released connection that data arrives for, and `consume`. It owns no state; it
-     * drives the block's receive side, reassembly queue and limiter, hands an acceptable ACK to the AckProcessor,
-     * leaves every change of the connection's state to the Lifecycle and sends through the Transmitter, in place, as
-     * each step of the procedure asks.
+     * join when it fills, the reset of a released connection that data arrives for, and `consume`. It can cache the
+     * last flow lookup. It drives the block's receive side, reassembly queue and limiter, hands an acceptable ACK to
+     * the AckProcessor, leaves every change of the connection's state to the Lifecycle and sends through the
+     * Transmitter, in place, as each step of the procedure asks.
      */
     template <typename StackT>
     class Receiver {
@@ -231,12 +231,14 @@ namespace aloe::tcp::detail {
             const FlowKey key{.remote      = datagram.source,
                               .remote_port = segment.header.source_port,
                               .local_port  = segment.header.destination_port};
+#if defined(ALOE_TCP_LAST_FLOW_CACHE)
             // Slots are stable for the stack's lifetime. Recheck membership and the full key
             // on every hit, including after close, slot reuse and replacement of a TimeWait.
             if (last_ != nullptr && last_->indexed && last_->key == key) {
                 segment.base_hash = last_->base_hash;
                 return last_;
             }
+#endif
             segment.base_hash =
                 lifecycle_.table().base_hash(context_.ip.queue().steering(),
                                              device::FlowTuple{.source           = datagram.source,
@@ -249,8 +251,11 @@ namespace aloe::tcp::detail {
             if (!found) {
                 return nullptr;
             }
-            last_ = &context_.blocks[*found];
-            return last_;
+            ControlBlock* const block = &context_.blocks[*found];
+#if defined(ALOE_TCP_LAST_FLOW_CACHE)
+            last_ = block;
+#endif
+            return block;
         }
 
         [[nodiscard]] static bool checksum_ok(Datagram& datagram) noexcept {
@@ -1220,7 +1225,9 @@ namespace aloe::tcp::detail {
         Lifecycle& lifecycle_;
         AckProcessor& acks_;
         Transmitter& transmitter_;
+#if defined(ALOE_TCP_LAST_FLOW_CACHE)
         ControlBlock* last_ = nullptr;
+#endif
     };
 
 }  // namespace aloe::tcp::detail

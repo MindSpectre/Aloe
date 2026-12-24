@@ -17,7 +17,7 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `39a1f81` | Skip surplus credit checks, `7e039c4` | Adopted with a caveat from `experiment/ack-credit` | [Credit](tick-to-trade.md#ack-credit-after-a-full-drain-on-2026-12-22) |
 | `39a1f81` | Separate ordinary ACK handling, `0d07209` | Adopted from `experiment/ack-boundaries` | [Dispatch](tick-to-trade.md#ack-dispatch-retirement-and-delivery-samples-on-2026-12-22) |
 | `d9ad138` | Established header prediction, `ce8ba3c` | Adopted from `experiment/header-prediction` | [Prediction](tick-to-trade.md#predicting-established-segments-on-2026-12-22) |
-| `d9ad138` | Last-flow cache, `b93f77f` | Adopted with a caveat from `experiment/last-flow` | [Locality](tick-to-trade.md#reusing-the-last-indexed-flow-on-2026-12-22) |
+| `d9ad138` | Last-flow cache, `b93f77f` | Adopted as a [build option](#last-flow-cache-opt-in-on-2026-12-24) | [Locality](tick-to-trade.md#reusing-the-last-indexed-flow-on-2026-12-22) |
 | `d9ad138` | Control block field order, `b2393cb` | Abandoned | Measurements on `experiment/hot-cold` at `86ea0d5` |
 | `3f193c4` | Drained-flight ACK with templated recovery and inlined RTT sampling, `adba4f6` | Adopted from `experiment/drained-ack-template` | [Measurements](tick-to-trade.md#drained-ack-recovery-template-on-2026-12-22) |
 | `3f193c4` | First drained-flight candidate, `99f1fa1` | Superseded by the template | Control on `experiment/drained-ack` at `690409a` |
@@ -35,6 +35,14 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `6af38bf` | Clarify delivery after SACK reneging, `f6bb7d3` | Adopted from `experiment/delivery-contract` | [Verification](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 | `1316c17` | Explicit stream wait transitions, `5cfbe76` | Adopted from `experiment/receive-methods` | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
 | `1316c17` | Typed stream wait transition table, `0015184` | Not adopted, retained on `experiment/receive-table` for comparison | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
+
+## Last-flow cache opt-in on 2026-12-24
+
+The baseline through `e9112b6` always checked the last flow. New builds default to
+`USE_TCP_LAST_FLOW_CACHE=OFF`. To reproduce the earlier cache-enabled configuration,
+pass `-DUSE_TCP_LAST_FLOW_CACHE=ON` and rebuild. Record the setting alongside the
+connection count and the number of consecutive packets per flow. Header prediction
+remains enabled in [both builds](tick-to-trade.md#last-flow-cache-build-comparison-on-2026-12-24).
 
 ## Runtime stream waits adopted on 2026-12-24
 
@@ -171,7 +179,7 @@ the first candidate was zero across eight shuffled layouts on both paths.
 
 ## Header prediction and last-flow cache adopted on 2026-12-22
 
-The merge at `3f193c4` combined `90bdc8f` and `696ea4d`. Keep both enabled for subsequent experiments.
+The merge at `3f193c4` combined `90bdc8f` and `696ea4d`. Both were enabled in that comparison.
 The [combined results](results/2026-12-22-d9ad138-prediction-cache.csv) compare `d9ad138` (`base`),
 prediction alone (`p`) and prediction with the inline cache (`pfi`). On one active connection the
 direct brick went from 3,943 to 3,664 instructions to TX and the persistent runtime from 4,135 to
@@ -180,8 +188,7 @@ direct brick went from 3,943 to 3,664 instructions to TX and the persistent runt
 **Cache caveat.** A hit saved 110 instructions. Alternating two flows added 14 instructions per reply.
 Compared with prediction alone, the cache left the one-flow brick median unchanged, cost a paired
 median of 10 ns with two alternating flows and saved 10 ns at 16 flows with bursts of 2, 4, 8 or 16
-ticks per flow. Keep both alternating and burst traffic in comparisons. Consider a compile-time
-opt-in later. The cache is enabled unconditionally in this baseline.
+ticks per flow. Keep both alternating and burst traffic in comparisons.
 
 The field reorder reduced the traced footprint from 16 to 14 cache lines without a consistent
 latency or L1 miss improvement. Keep the original control block layout.

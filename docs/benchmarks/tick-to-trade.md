@@ -1026,6 +1026,25 @@ The full matrix flagged differences on individual runs. Three median p99 changes
 The larger differences did not recur in the focused runs. These tests measure the ordinary path over rings.
 Phase 2 still needs a separate throughput and latency comparison against Linux under netem.
 
+### Last-flow cache build comparison on 2026-12-24
+
+[Results](results/2026-12-24-e9112b6-last-flow-opt-in.csv) compare `USE_TCP_LAST_FLOW_CACHE=OFF` (the new default)
+and `ON` with the same sources based on `e9112b6`. In the instruction-counting build,
+the enabled executable’s `.text` matched the earlier always-on build byte for byte.
+
+On both the direct brick and the persistent runtime, enabling the cache saved 113
+instructions to TX on one flow. It added 11 when switching every tick between 2, 16
+or 256 flows. With 16 consecutive ticks on each of 16 flows it saved 114 at the median.
+The file separates the first tick after a switch from the following 15 hits.
+
+Each run used software DPDK rings, static neighbours, software checksums, one 64-byte
+tick in flight and a 128-byte reply. After 16,384 warm-ups, each case measured 65,536
+replies in each of three instruction runs and 131,072 in each of six separate timing runs
+per build. The file reports medians of run percentiles and paired changes (ON minus OFF).
+Timing uses one link layout per build on a shared host. When host load rose during the
+fourth timing round, we excluded its ten runs and repeated the whole round after the
+host was idle again.
+
 ### Reusing the last indexed flow on 2026-12-22
 
 The [results](results/2026-12-22-b93f77f-last-flow.csv) compare `d9ad138` → `b93f77f` with the direct brick
