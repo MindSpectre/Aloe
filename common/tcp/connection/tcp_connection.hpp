@@ -176,8 +176,9 @@ namespace aloe::tcp {
         [[nodiscard]] std::size_t queued_segments() const noexcept {
             return block_.queue.size();
         }
-        /// Payload bytes the peer acknowledged, each once: when a SACK block first reported it, or when an ACK first
-        /// advanced `acknowledged()` past it.
+        /// Payload bytes credited by cumulative ACKs and SACK. A SACK mark prevents double counting
+        /// while it stands. If the peer reneges, a later ACK or SACK can credit the same bytes again.
+        /// The total can therefore exceed the number of payload bytes sent by the application.
         [[nodiscard]] std::uint64_t delivered() const noexcept {
             return block_.queue.delivered();
         }

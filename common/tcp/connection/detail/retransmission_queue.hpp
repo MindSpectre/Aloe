@@ -43,13 +43,14 @@ namespace aloe::tcp::detail {
         using Pool  = SentSegmentPool<Packet, TrackIcmp>;
         using Entry = SentSegment<Packet, TrackIcmp>;
 
-        /// What one ACK freed from the head: whole entries only.
+        /// Whole entries freed from the head by one ACK. The newest entry supplies both
+        /// delivered_at_send and app_limited from enqueue time, even after a retransmission.
         struct Freed {
             std::uint32_t length = 0;      ///< Sequence space freed.
             bool resent          = false;  ///< Some entry freed left other than exactly once: no sample from it (Karn).
             core::TimePoint sent{};        ///< The oldest entry freed: its last transmission.
             core::TimePoint newest_sent{};            ///< The newest entry freed: its last transmission.
-            std::uint64_t delivered_at_send = 0;      ///< The newest entry freed: the delivered count when it was sent.
+            std::uint64_t delivered_at_send = 0;      ///< Delivery total when the newest freed entry was queued.
             bool app_limited                = false;  ///< The newest entry freed: its send left window unused.
 
             /// Fold whole entries in sequence order before returning their nodes to the pool.
@@ -187,8 +188,9 @@ namespace aloe::tcp::detail {
          * Marks every entry `block` covers whole as received, and calls `each(entry)` for every entry newly marked,
          * before the mark. An entry covered in part is left alone, as Linux's `tcp_match_skb_to_sack` leaves a buffer
          * of one segment; so is one that never left, which the peer cannot hold. An entry marked received stops being
-         * lost, and a resend of it that waited for its packet is moot; its payload counts as delivered, once. The
-         * caller judged the block valid (`AckProcessor`).
+         * lost, and a resend of it that waited for its packet is moot. Its mark prevents further delivery
+         * credit until the entry is freed or reneging clears the mark. The caller judged the block valid
+         * (`AckProcessor`).
          */
         template <std::invocable<const Entry&> Each>
         [[nodiscard]] Reported report(Pool& pool, const wire::TcpSackBlock& block, Each&& each) noexcept {
@@ -344,7 +346,8 @@ namespace aloe::tcp::detail {
             waiting_segments_ = 0;
         }
 
-        /// Reneging: the peer discarded what it reported. The highest sequence is the cumulative ACK's again.
+        /// On reneging the highest sequence falls back to the cumulative ACK. Preserve delivery
+        /// credit already counted, even though clearing the marks permits a later report to add it again.
         void clear_all_reported(Pool& pool) noexcept {
             for (std::uint32_t index = chain_.head; index != no_node; index = pool.node(index).next) {
                 pool.node(index).reported = false;
@@ -454,8 +457,9 @@ namespace aloe::tcp::detail {
             return chain_.empty() && last_data_send_ && now - *last_data_send_ > rto;
         }
 
-        /// Payload bytes the peer acknowledged, each once: when a block first reported it, or when a cumulative ACK
-        /// first covered it, less SYN and FIN.
+        /// Count payload when a SACK block marks an entry or a cumulative ACK covers unmarked
+        /// bytes, including a partial prefix. Clearing SACK marks on reneging allows outstanding
+        /// bytes to count again. SYN and FIN consume sequence space but add no payload.
         [[nodiscard]] std::uint64_t delivered() const noexcept {
             return delivered_;
         }

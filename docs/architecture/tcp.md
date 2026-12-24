@@ -61,8 +61,8 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `receive_budget()` (the budget the handshake settled), `receive_window()` (the bytes on offer from RCV.NXT to the edge
   already offered), `window_shift()` and `peer_window_shift()` (both scales, zero without scaling), and
   `out_of_order_segments()` and `out_of_order_bytes()` (what is held above a gap, outside `unread()`); and the send
-  side: `queued_segments()` (the retransmission queue's length), `delivered()` (payload bytes the peer acknowledged,
-  each once, when a SACK block first reported it or the cumulative ACK first covered it), `in_flight()` (what the
+  side: `queued_segments()` (the retransmission queue's length), `delivered()` (payload bytes credited by ACKs
+  and SACK, including repeat credit after reneging), `in_flight()` (what the
   congestion window is held against: submitted sequence space less what the peer acknowledged or reported received
   and less what is marked lost and not resent since), `reported_bytes()` and `lost_bytes()` (those two totals of the
   scoreboard), `srtt()` and
@@ -456,13 +456,16 @@ run for it and its window stands through recovery, as Linux leaves the window al
 BBR, will use. The connection copies the policy's `State` as an episode begins, which is why it must be trivially
 copyable, and hands the copy back through `on_undo` when the episode's reduction turns out to have been needless.
 
-`AckInfo` carries the bytes the ACK covers, the flight before it, the MSS, the round-trip sample when one was taken and
-the stamp; whether the window was in use, `window_limited` and `largest_flight`, the connection's record of the round's
-sends (see "The window grows only while it is used" under [design notes](#design-notes)); and the fields a delivery-rate
-estimator reads: the last transmission of the newest entry the ACK freed, the connection's delivered bytes after the
-ACK, which count the bytes a SACK block reported as well as those the cumulative ACK covered, and when that entry was
-sent, and whether that send left window unused. No model reads the rate fields yet; they are there so a later model,
-BBR's, reads them without a change to the concept or the queue.
+`AckInfo::acked` gives the advance of the cumulative ACK in sequence space. `AckInfo` also records the flight
+before the ACK, the MSS, the round-trip sample when one was taken and the stamp. `window_limited` and
+`largest_flight` record how the connection used its window in this round
+(see "The window grows only while it is used" under [design notes](#design-notes)).
+
+For delivery-rate estimation, `AckInfo::delivered` is the connection's `delivered()` total after this ACK.
+When the ACK frees whole entries, `sent` is the newest freed entry's last transmission time.
+`delivered_at_send` and `app_limited` come from when that entry was queued and survive retransmission.
+An advance that frees no whole entry leaves those three sample fields at their defaults. PRR accounts for
+delivery within a recovery episode separately from this connection-wide total.
 
 - **`NewReno`**, the default: RFC 5681's slow start and congestion avoidance, while the window is in use, and RFC 6928's
   initial window, `min(10 mss, max(2 mss, 14600))`, Linux's `TCP_INIT_CWND`, with an unbounded initial target. Below the
@@ -859,9 +862,14 @@ A cumulative ACK frees every entry it covers from the head and stops at the firs
 trims, so the common case, a partial ACK followed by the full one, never touches the packet. An entry a SACK block
 reported stays, with its packet, until a cumulative ACK frees it: a receiver may discard what it reported (RFC 2018),
 and Aloe's own does when it needs room for a lower sequence, so the packet may be needed again; and nothing is ever
-unlinked from the middle of the queue. `delivered()` counts each payload byte once, when a block first reports it or
-when a cumulative ACK first covers it. The MSS is fixed at the handshake, so no kept segment is ever larger than what
-may be sent. A reported MTU reduction ends the session. Pure ACKs, window updates
+unlinked from the middle of the queue.
+
+`delivered()` counts payload as a SACK block marks a whole entry or a cumulative ACK advances over unmarked
+bytes, even part of an entry. While a SACK mark stands, neither a repeated report nor a cumulative ACK
+adds those bytes again. SYN and FIN add nothing. Reneging can make the same bytes count again.
+
+The MSS is fixed at the handshake, so no kept segment is ever larger than what may be sent.
+A reported MTU reduction ends the session. Pure ACKs, window updates
 and zero-window probes occupy no sequence space: they leave in fresh packets through the same path and are
 forgotten. A commit the queue or the device refuses takes no entry: the bytes are not accepted and a retry hint
 follows. A connection keeps at most `send_segments` data entries, the send cap: `writable_bytes()` is zero while it is
@@ -1264,11 +1272,17 @@ outstanding. That is where RFC 3042's limited transmit comes from: a report, or 
 flight and lets new data out, with no separate allowance and no cap of two segments, as in Linux (`tcp_cwnd_test`); the
 recovery that begins at the third report or duplicate is what bounds it.
 
-An entry reported received keeps its packet and its place until the cumulative ACK frees it. When an ACK moves
-`acknowledged()` and leaves such an entry at the head, the peer discarded what it reported: the ACK arms the RTO short
-and does nothing else, and if the head is still reported when it fires, every received mark is cleared and everything
-is lost (Linux's `tcp_timeout_mark_lost`), counted in `sack_reneging`. A byte a block had reported is then counted
-again in `delivered()` when the cumulative ACK covers it, as Linux counts it again: the peer delivers it twice.
+A SACKed entry keeps its packet and its place until a cumulative ACK frees it. If an advancing ACK leaves
+a reported entry at the head, the peer may have discarded data it previously reported. Aloe arms a short
+RTO. If the head is still marked when the timer fires, Aloe counts one `sack_reneging` event, clears all
+received marks and marks all outstanding transmissions lost (Linux's `tcp_timeout_mark_lost`). Clearing the
+marks preserves prior delivery credit. A later ACK or SACK can therefore credit still-outstanding bytes again.
+
+For example, send five 100-byte segments, with offsets starting at zero. A SACK of `[100, 200)` raises
+`delivered()` to 100. ACK 150 adds only the first 100 bytes, leaving 50 marked bytes outstanding.
+On reneging the sender clears the marks and resends those 50 bytes. The total stays at 200.
+ACK 500 then adds 350, bringing the total to 550 for a 500-byte stream. The counter measures
+delivery reports at the sender. It cannot tell how many bytes the receiving application read.
 
 **RACK marks by time.** On a connection that uses SACK, each entry an ACK newly reports, by a block or by the
 cumulative part, updates RACK: its round trip is taken, and it becomes RACK's segment, the most recently sent one the
