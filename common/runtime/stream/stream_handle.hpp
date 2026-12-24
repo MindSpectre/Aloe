@@ -49,7 +49,6 @@ namespace aloe::runtime {
         Stream(Streams<Stack>& owner, const std::uint32_t slot) noexcept
             : owner_{&owner},
               index_{slot} {
-            owner.own(slot);
         }
 
         Stream(Stream&& other) noexcept

@@ -123,6 +123,7 @@ namespace aloe::runtime {
         /// other connection's slot is freed now.
         void release(const std::uint32_t index) noexcept {
             Slot& slot = slots_[index];
+            ++slot.generation;  // Invalidate senders that have not started, even before the slot is reused.
             context_.timers().cancel(slot.deadline);
             while (detail::StreamWait* wait = slot.active) {
                 unlink(slot, *wait);
@@ -131,7 +132,6 @@ namespace aloe::runtime {
             }
             slot.waits.fill(nullptr);
             slot.terminal.reset();
-            slot.owned = false;
             slot.stop.emplace();  // after every callback on the old source is gone
             tcp_.connection(index).release();
         }
@@ -265,8 +265,8 @@ namespace aloe::runtime {
             return slots_[index].terminal;
         }
 
-        void own(const std::uint32_t index) noexcept {
-            slots_[index].owned = true;
+        [[nodiscard]] std::uint64_t slot_generation(const std::uint32_t index) const noexcept {
+            return slots_[index].generation;
         }
 
         /// Reuse our listener or create one. A port held by another listener gives AddressInUse.
@@ -322,7 +322,7 @@ namespace aloe::runtime {
             std::optional<execution::ex::inplace_stop_source> stop{};
             std::optional<stream::Error> terminal{};
             DeadlineTimer deadline;
-            bool owned = false;
+            std::uint64_t generation = 0;  ///< Changes at release. Started waits use the active list.
         };
 
         struct Listener {

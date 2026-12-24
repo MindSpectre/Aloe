@@ -301,13 +301,19 @@ is pushed onto the run queue, so its completion runs on the next step, whether o
 ## Stream senders and wait slots
 
 Each sender stores its concrete operation state in one wait node. The runtime allocates no callback
-storage separately. A
-connection's slot holds one parked operation per kind (readable, writable, acked, connected, closed; debug
-builds assert it), a list of its active waits, a stop source, the terminal error once one is seen, and the
-deadline timer. A listener holds one parked accept. `send(bytes)` parks on the writable kind, so a
+storage separately. A connection's slot holds one parked operation per kind (readable, writable,
+acked, connected, closed), a list of active waits, a generation, a stop source, the terminal error
+once one is seen, and the deadline timer. A listener holds one parked accept. `send(bytes)` parks on the writable kind, so a
 `send(bytes)` and a `writable(n)` do not wait on one connection at once, and `close()` and `closed()` share
 the closed kind the same way. `receive(handler)`, `receive_each(handler)` and `readable(n)` share the readable slot.
 Use one reader at a time, including while a completion is queued.
+
+A sender created from a stream records the slot generation immediately. Moving the stream preserves
+that generation. Releasing it advances the generation, even if TCP keeps the underlying connection
+during close. If the sender or its connected operation starts later, it completes stopped inline
+before touching the new connection or invoking a handler. Only `start` checks the generation.
+Once started, a wait uses the active list, including across repeated `receive_each` callbacks.
+`accept` and `connect` acquire a connection of their own and skip this check.
 
 A sender checks the level when it starts: data already unread, credit already open or a terminal state
 already seen completes it inline, without parking and without a run-queue push. Otherwise it parks. `wake`

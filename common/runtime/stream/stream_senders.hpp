@@ -71,16 +71,22 @@ namespace aloe::runtime::detail {
         }
 
         Streams<Stack>* owner = nullptr;
+        std::uint64_t generation;
         Receiver receiver;
         Policy policy;
         std::optional<ReceiverCallback> receiver_callback{};
         std::optional<SlotCallback> slot_callback{};
 
         template <typename P>
-        WaitOperation(Streams<Stack>* o, Receiver r, P&& p, const std::uint32_t i, const std::size_t n) noexcept(
-            std::is_nothrow_constructible_v<Policy, P&&>)
+        WaitOperation(Streams<Stack>* o,
+                      Receiver r,
+                      P&& p,
+                      const std::uint32_t i,
+                      const std::size_t n,
+                      const std::uint64_t slot_generation) noexcept(std::is_nothrow_constructible_v<Policy, P&&>)
             : StreamWait{&WaitOperation::complete, &WaitOperation::drop, direct_offer()},
               owner{o},
+              generation{slot_generation},
               receiver{std::move(r)},
               policy{std::forward<P>(p)} {
             kind      = Policy::kind;
@@ -108,7 +114,8 @@ namespace aloe::runtime::detail {
                 return;
             }
             if constexpr (!HandsOverConnection<Policy>) {
-                if (owner->slot_token(index).stop_requested()) {  // cancelled before this operation started
+                // Release replaces the stop source. Check identity before reading a replacement's token or data.
+                if (generation != owner->slot_generation(index) || owner->slot_token(index).stop_requested()) {
                     outcome = WaitOutcome{.stopped = true};
                     finish();
                     return;
@@ -222,19 +229,23 @@ namespace aloe::runtime::detail {
         std::uint32_t index   = 0;
         std::size_t threshold = 0;
         Policy policy;
+        // Bind at sender construction. Both connect and start can be delayed past release.
+        // Accept and connect acquire their connection later and have no slot to snapshot.
+        std::uint64_t generation = HandsOverConnection<Policy> || owner == nullptr ? 0 : owner->slot_generation(index);
 
         template <execution::ex::receiver Receiver>
         [[nodiscard]] auto connect(Receiver receiver) const& noexcept(std::is_nothrow_copy_constructible_v<Policy>)
             -> WaitOperation<Stack, Receiver, Policy>
             requires std::copy_constructible<Policy>
         {
-            return WaitOperation<Stack, Receiver, Policy>{owner, std::move(receiver), policy, index, threshold};
+            return WaitOperation<Stack, Receiver, Policy>{
+                owner, std::move(receiver), policy, index, threshold, generation};
         }
 
         template <execution::ex::receiver Receiver>
         [[nodiscard]] auto connect(Receiver receiver) && noexcept -> WaitOperation<Stack, Receiver, Policy> {
             return WaitOperation<Stack, Receiver, Policy>{
-                owner, std::move(receiver), std::move(policy), index, threshold};
+                owner, std::move(receiver), std::move(policy), index, threshold, generation};
         }
 
         [[nodiscard]] StreamSenderAttributes get_env() const noexcept {
