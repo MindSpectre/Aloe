@@ -30,9 +30,21 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `987afd2` | Move aligned timestamp parsing into wire, `510f500` | Adopted from `experiment/timestamp-parsing` | [Measurements](tick-to-trade.md#aligned-timestamp-parsing-on-2026-12-23) |
 | `55b7af2` | Encapsulate send timer state and deadlines, `b78caff` | Adopted from `experiment/send-timer` | [Measurements](tick-to-trade.md#send-timer-and-explicit-timer-requests-on-2026-12-23) |
 | `b78caff` | Name ACK timer actions, `c7d11db` | Adopted from `experiment/timer-request` | [Comparison](tick-to-trade.md#send-timer-and-explicit-timer-requests-on-2026-12-23) |
-| `6af38bf` | Single source for retirement samples, `f6e5b25` | Candidate on `experiment/retirement-sample` | [Measurements](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
-| `f6e5b25` | Single-entry eligibility and cumulative delivery, `ceffff1` | Stacked candidate on `experiment/retirement-accounting` | [Comparison](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
+| `6af38bf` | Single source for retirement samples, `f6e5b25` | Adopted with a caveat from `experiment/retirement-sample` | [Measurements](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
+| `f6e5b25` | Single-entry eligibility and cumulative delivery, `ceffff1` | Adopted from `experiment/retirement-accounting` | [Comparison](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 | `6af38bf` | Clarify delivery after SACK reneging, `f6bb7d3` | Independent candidate on `experiment/delivery-contract` | [Verification](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
+
+## Retransmission queue retirement adopted on 2026-12-24
+
+Both paths build the retirement sample with `Freed::including` from `f6e5b25`.
+The follow-up at `ceffff1` centralizes single-entry eligibility and cumulative delivery
+accounting. Keep the cumulative advance separate from the length of the entries retired.
+A partial ACK can credit payload before the queue frees an entry.
+
+**Cumulative ACK caveat.** In the [comparison](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23)
+at `b14b5bb`, the median paired p50 across eight shuffled layouts rose 10 ns for ACKs
+covering four or eight orders. It stayed unchanged on the one-flow brick, the persistent
+runtime and the four-order pipeline. Keep both cumulative cases in future comparisons.
 
 ## Send timer and explicit timer requests adopted on 2026-12-23
 
