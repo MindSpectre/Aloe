@@ -32,7 +32,7 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `b78caff` | Name ACK timer actions, `c7d11db` | Adopted from `experiment/timer-request` | [Comparison](tick-to-trade.md#send-timer-and-explicit-timer-requests-on-2026-12-23) |
 | `6af38bf` | Single source for retirement samples, `f6e5b25` | Adopted with a caveat from `experiment/retirement-sample` | [Measurements](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 | `f6e5b25` | Single-entry eligibility and cumulative delivery, `ceffff1` | Adopted from `experiment/retirement-accounting` | [Comparison](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
-| `6af38bf` | Clarify delivery after SACK reneging, `f6bb7d3` | Independent candidate on `experiment/delivery-contract` | [Verification](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
+| `6af38bf` | Clarify delivery after SACK reneging, `f6bb7d3` | Adopted from `experiment/delivery-contract` | [Verification](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 
 ## Retransmission queue retirement adopted on 2026-12-24
 
@@ -40,6 +40,11 @@ Both paths build the retirement sample with `Freed::including` from `f6e5b25`.
 The follow-up at `ceffff1` centralizes single-entry eligibility and cumulative delivery
 accounting. Keep the cumulative advance separate from the length of the entries retired.
 A partial ACK can credit payload before the queue frees an entry.
+
+The delivery contract in `f6bb7d3` documents existing behavior. A SACK mark prevents
+repeat credit while it stands. If reneging clears the mark, a later ACK or SACK can
+credit outstanding bytes again. The regression test records 550 bytes of delivery
+credit for a 500-byte stream after the sender retransmits a 50-byte suffix.
 
 **Cumulative ACK caveat.** In the [comparison](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23)
 at `b14b5bb`, the median paired p50 across eight shuffled layouts rose 10 ns for ACKs
