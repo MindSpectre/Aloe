@@ -261,6 +261,62 @@ TEST_P(TcpDirect, AShortReadQueuesOnlyTheSuffixAndPreservesOrderAcrossTheBurst) 
     EXPECT_FALSE(poll());
 }
 
+TEST_P(TcpDirect, DirectReplyRespectsTheLastReceiveSlot) {
+    configure_tcp({.receive_segments = 1, .receive_window = 8});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    inject(peer_.data(text("ab")));
+    deliver([&](auto& connection, std::span<const std::byte> bytes) noexcept {
+        EXPECT_EQ(connection.try_send(bytes.first(1)), 1U);
+        return std::size_t{1};
+    });
+    EXPECT_EQ(unread_of(*c), text("b"));
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames.front().tcp->window, 0U);
+    c->consume(1);
+    const auto reopened = collect();
+    ASSERT_EQ(reopened.size(), 1U);
+    EXPECT_EQ(reopened.front().tcp->window, 8U);
+    peer_.see(reopened.front());
+    receive(peer_.data(text("c")));
+    EXPECT_EQ(unread_of(*c), text("c"));
+    EXPECT_EQ(tcp_->counters().dropped_no_slot, 0U);
+}
+
+TEST_P(TcpDirect, AFullReadReopensTheBorrowedSlotAtFlush) {
+    configure_tcp({.receive_segments = 1, .receive_window = 8});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto reserve = tcp_->reserved_nodes_available();
+    inject(peer_.data(text("ab")));
+    deliver([&](auto& connection, std::span<const std::byte> bytes) noexcept {
+        EXPECT_EQ(tcp_->reserved_nodes_available(), reserve);
+        EXPECT_EQ(connection.try_send(bytes), bytes.size());
+        return bytes.size();
+    });
+    EXPECT_TRUE(c->unread().empty());
+    EXPECT_EQ(tcp_->reserved_nodes_available(), reserve);
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 2U);
+    EXPECT_EQ(frames[0].tcp->window, 0U);
+    EXPECT_EQ(frames[1].tcp->window, 8U);
+    EXPECT_EQ(frames[1].tcp->acknowledgement, peer_.snd_nxt());
+}
+
+TEST_P(TcpDirect, QueuedReplyRespectsTheLastReceiveSlot) {
+    configure_tcp({.receive_segments = 1, .receive_window = 8});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    receive(peer_.data(text("ab")));
+    ASSERT_EQ(c->try_send(text("a")), 1U);
+    c->consume(1);
+    EXPECT_EQ(unread_of(*c), text("b"));
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames.front().tcp->window, 0U);
+}
+
 TEST_P(TcpDirect, ADeclinedSegmentIsReadableAndTheWindowReopensOnConsume) {
     configure_tcp({.receive_segments = 1, .receive_window = 4});
     auto* c = open_passive(peer_);

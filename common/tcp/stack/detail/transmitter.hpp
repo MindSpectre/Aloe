@@ -887,10 +887,14 @@ namespace aloe::tcp::detail {
 
         /// Every ACK states zero when in-order packets occupy every slot. A packet above a gap can still give
         /// way to one below it. Shared pool pressure alone leaves the edge intact since another flow may free a node.
-        [[nodiscard]] ReceiveWindow::Offer offer_of(const ControlBlock& block, const Edge edge) const noexcept {
+        [[nodiscard, gnu::always_inline]] ReceiveWindow::Offer offer_of(const ControlBlock& block,
+                                                                        const Edge edge) const noexcept {
             const Sequence next  = block.receive.next();
             const bool slot_free = context_.slot_free(block);
-            if (!slot_free && block.reassembly.segments() == 0) {
+            // A direct offer starts with both queues empty. Only a one-slot cap can fill while
+            // the handler is still deciding how much of the borrowed packet to keep.
+            if ((!slot_free && block.reassembly.segments() == 0) ||
+                (context_.config.receive_segments == 1 && block.receive.has_offer())) {
                 return ReceiveWindow::Offer{.edge = next};
             }
             if (edge == Edge::Restate) {

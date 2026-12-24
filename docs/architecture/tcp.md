@@ -270,8 +270,11 @@ previously consumed data, and the stack may call the handler several times in on
   through [`stream.receive(handler)`](runtime.md#direct-receive).
 
 The callback runs synchronously on the shard and must be nonthrowing. It can send a reply on the
-connection. The reply acknowledges the accepted segment, with the offered bytes charged to the receive
-window until the callback returns. The normal window update rule then applies to the consumed prefix.
+connection. While the callback runs, TCP charges the offered bytes and one packet slot against
+the receive window. The slot covers a possible unread suffix without taking a receive node.
+With `receive_segments = 1`, a reply from the callback therefore advertises zero even when
+the byte budget has room. Consuming the whole span frees the slot and lets the next flush
+reopen the window. A retained suffix keeps the slot until the application drains it.
 The borrowed span is separate from `c.unread()`. Do not pass its length to `c.consume()`. Do not
 reenter packet processing, flush the stack, advance timers or retain the span. Release invalidates
 the handle and the offer immediately. A new connect can reuse the slot before the callback
