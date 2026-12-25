@@ -118,9 +118,10 @@ for any count whose result fits 64 bits.
 **Refuse, never fall back.** A build that chose the TSC and lands on a machine that fails either check stops
 with an exception that names the option, rather than quietly reading `steady_clock`: a silent fallback
 would hide the cost the clock exists to remove. Virtual machines, CI runners among them, usually fail the
-clocksource check, so the `ci` preset builds with `USE_TSC_CLOCK=OFF`. The option sets `ALOE_USE_TSC_CLOCK`
-for every target in `cmake/features.cmake`, so every translation unit reads the same clock; `clock.hpp`
-tests it and defines no macro of its own. `TscClock`'s stamps count from the counter's zero, not
+clocksource check, so the `ci` preset builds with `USE_TSC_CLOCK=OFF`. When enabled, the clock library
+publishes `ALOE_USE_TSC_CLOCK` through `Aloe::Common::Core`. This keeps `TimePoint` consistent
+between compiled libraries and applications that add Aloe as a subdirectory.
+`TscClock`'s stamps count from the counter's zero, not
 from `steady_clock`'s epoch, and the two time point types do not convert: a stamp from the wrong clock does
 not compile where the stack expects one.
 

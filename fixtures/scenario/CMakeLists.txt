@@ -85,7 +85,7 @@ add_library(Aloe::Fixtures::Scenario ALIAS ${SCENARIO})
 
 # Compile the runner and observer together so all TCP instantiations in the reference
 # executable use the general ACK and queue-retirement paths. Never link both into one process.
-if (USE_TESTS)
+if (PROJECT_IS_TOP_LEVEL AND USE_TESTS)
     get_target_property(SCENARIO_RUN_SOURCES ${SCENARIO}.Run SOURCES)
     add_library(${SCENARIO}.AckReference STATIC ${SCENARIO_RUN_SOURCES} capture/capture.cpp)
     target_compile_definitions(${SCENARIO}.AckReference PUBLIC ALOE_TEST_GENERAL_ACKS)

@@ -10,7 +10,7 @@ The toolchain observed during this guide's verification build (Fedora 44):
 
 - clang / clang++ 22.1.8
 - GCC 16.1.1, which also provides libstdc++ 16 for clang
-- CMake 4.3.0 (`cmakeMinimumRequired` in `CMakePresets.json` is 3.29)
+- CMake 4.3.0 (the project requires 3.30.5 or newer)
 - Ninja (the generator every preset uses)
 - ccache 4.12.3 (wired in as `CMAKE_CXX_COMPILER_LAUNCHER`/`CMAKE_C_COMPILER_LAUNCHER`)
 - mold (`CMAKE_EXE_LINKER_FLAGS`/`CMAKE_SHARED_LINKER_FLAGS` pass `-fuse-ld=mold`)
@@ -37,6 +37,74 @@ bash <(curl -fsSL https://raw.githubusercontent.com/MindSpectre/Aloe/main/script
 `debug`, `--no-build` stops after configuring, and `--deps-only` installs the system
 packages and nothing else. Run from inside an existing checkout the script installs the
 dependencies and stops, leaving the configure to you.
+
+## Use Aloe in a CMake project
+
+Start in an empty application directory with the [prerequisites](#prerequisites)
+installed. Clone Aloe and run its configure step once to provision the dependencies.
+The `ci` preset skips the benchmark dependency. There is no need to build Aloe
+separately.
+
+```bash
+git clone https://github.com/MindSpectre/Aloe.git Aloe
+cmake -S Aloe --preset ci -DUSE_TESTS=OFF
+```
+
+Save this as `CMakeLists.txt` next to the `Aloe/` directory.
+
+```cmake
+cmake_minimum_required(VERSION 3.30.5)
+project(Desk LANGUAGES CXX)
+
+add_subdirectory(Aloe EXCLUDE_FROM_ALL)
+add_executable(desk main.cpp)
+set_property(TARGET desk PROPERTY CXX_SCAN_FOR_MODULES OFF)
+target_link_libraries(desk PRIVATE Aloe::Common::Runtime Aloe::Devices::Ethdev)
+```
+
+Save this as `main.cpp`. The program links the runtime and DPDK backend and constructs
+a timer wheel without opening a port. It runs as an ordinary user without hugepages.
+
+```cpp
+#include <aloe/core>
+#include <aloe/ethdev>
+#include <aloe/loop>
+#include <aloe/net>
+#include <aloe/runtime>
+#include <chrono>
+#include <print>
+
+int main() {
+    aloe::loop::TimerWheel wheel{std::chrono::milliseconds{1}, aloe::core::TimePoint{}};
+    std::println("Aloe {}. Static neighbours {}", aloe::core::version_string, !aloe::net::Neighbours::learns);
+}
+```
+
+Configure and build the application from that same directory.
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_PREFIX_PATH="$PWD/Aloe/build/ci/vcpkg_installed/x64-linux-clang"
+cmake --build build
+./build/desk
+```
+
+Expect the Aloe version and `Static neighbours true`. If the application already
+provides compatible dependencies, use its existing search paths and skip the Aloe
+configure step. The parent needs CMake to find stdexec and quill and pkg-config
+to find a static DPDK build.
+
+The application owns the build settings. The preset above only supplies dependencies.
+Pass [options](#options) such as `-DUSE_TSC_CLOCK=OFF` on a VM or
+`-DUSE_STATIC_ARP=OFF` for learned neighbours to the **application** configure command.
+The linked targets propagate the choices and C++26 to dependent code. Leave module
+scanning off on targets that include the runtime with GCC 16.
+
+For a hand-written loop, link `Aloe::Common::Tcp` in place of `Aloe::Common::Runtime`.
+For an in-memory device, replace `Aloe::Devices::Ethdev` with `Aloe::Fixtures::Fabric`
+and include `<aloe/fabric>`. With `EXCLUDE_FROM_ALL` only the linked libraries build.
+Aloe leaves the parent's Git hooks and developer tools alone and omits its own tests,
+examples, benchmarks and documentation targets.
 
 ## vcpkg setup
 
@@ -332,8 +400,9 @@ check's own tests, `Aloe.Tests.Functional.Design.CheckTraces`, over trees they b
 
 ## Options
 
-Set the options in `cmake/features.cmake` with `-D<NAME>=<VALUE>` on the `cmake --preset`
-invocation or override them per preset in `CMakePresets.json`. Boolean options take `ON` or `OFF`.
+Set options with `-D<NAME>=<VALUE>` on the configure command or override them per preset
+in `CMakePresets.json`. Boolean options take `ON` or `OFF`. The stack options live in
+`cmake/features.cmake`. The top-level build also loads `cmake/development.cmake`.
 
 - `USE_TESTS` - build the GoogleTest suites under `tests/`
 - `DO_BENCHMARKS` - build the benchmark binaries under `benchmarks/` and their tests

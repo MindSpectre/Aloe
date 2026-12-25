@@ -208,6 +208,9 @@ These exist today and shape every later module.
 
 - **C++26 on libstdc++**, with clang 22 and GCC 16. No C++ modules: with the current compilers, module units
   that include stdexec do not build, and DPDK's inline C functions cannot be used from exported templates.
+- **Source integration through CMake targets.** A [parent application](../guides/getting-started.md#use-aloe-in-a-cmake-project)
+  links the public module targets to inherit C++26 and the selected stack policies.
+  Only a top-level Aloe build sets up its developer tools and Git hooks.
 - **DPDK linked statically through one target, `Aloe::Dpdk`.** Its archives are linked whole, because DPDK
   drivers register themselves from static constructors and an ordinary static link drops them. The price is
   size: a debug executable that links DPDK is about 200 MB.

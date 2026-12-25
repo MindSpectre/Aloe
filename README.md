@@ -204,6 +204,23 @@ aloe::runtime::task<void> serve(Stack::StreamsType* streams, aloe::runtime::Sche
 - The tests need neither root, nor hugepages, nor a network card. The examples
   and the manual tap tests need root; the benchmark needs hugepages.
 
+## Use Aloe in a CMake project
+
+Clone Aloe into your application, then link the modules you use. For a runtime
+application with a DPDK port, add these lines after your `project()` call.
+
+```cmake
+add_subdirectory(Aloe EXCLUDE_FROM_ALL)
+add_executable(desk main.cpp)
+set_property(TARGET desk PROPERTY CXX_SCAN_FOR_MODULES OFF)
+target_link_libraries(desk PRIVATE Aloe::Common::Runtime Aloe::Devices::Ethdev)
+```
+
+The [clone walkthrough](docs/guides/getting-started.md#use-aloe-in-a-cmake-project)
+includes a complete program and commands to prepare dependencies and build from
+an empty directory. The linked targets carry C++26 and the clock and ARP choices
+into your application.
+
 ## Building
 
 On a machine with nothing installed yet, this installs the system dependencies,

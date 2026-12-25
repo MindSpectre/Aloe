@@ -7,6 +7,7 @@ function(add_combined_library TargetName)
     )
 
     add_library(${TargetName} INTERFACE)
+    target_compile_features(${TargetName} INTERFACE cxx_std_26)
 
     if (ARG_SOURCES)
         target_sources(${TargetName} INTERFACE
