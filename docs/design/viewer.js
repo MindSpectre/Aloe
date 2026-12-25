@@ -378,8 +378,6 @@
         net: 0.4,
         tcp: 0.4,
         runtime: 0.2, scenario: 0.68,
-        'example:hello': 0.04, 'example:ethernet_echo': 0.19, 'example:tcp_echo_tasks': 0.34,
-        'example:tcp_echo': 0.5, 'example:ping_responder': 0.65, 'benchmark:tick_to_trade': 0.8,
     };
 
     /// Rows bottom to top: third parties, then modules by their longest path down to a module with no module links,
@@ -408,8 +406,9 @@
             node.row = node.type === 'external' ? 0 : node.type === 'consumer' ? top : rank.get(node.id) + 1;
             (rows[node.row] = rows[node.row] || []).push(node);
         }
-        const width = 1120;
         const margin = 24;
+        // Leave room for every 124-unit consumer box plus a gap as examples are added.
+        const width = Math.max(1120, 2 * margin + (rows[top]?.length || 0) * 140);
         function place(row) {
             row.forEach((node, index) => {
                 node.x = margin + (index + 0.5) * ((width - 2 * margin) / row.length);

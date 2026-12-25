@@ -16,6 +16,7 @@
 // to what its siblings asked for, while static bricks each know their neighbours from their own table and forward
 // nothing. The client runs on shard 0, whose queue a card with steering off delivers to.
 
+#include <algorithm>
 #include <aloe/ethdev>
 #include <aloe/net>
 #include <aloe/runtime>
@@ -212,8 +213,10 @@ namespace {
 
     constexpr std::string_view hello = "hello from aloe\n";
 
+    enum class Result { Pending, Failed, Echoed };
+
     template <typename Streams>
-    aloe::runtime::task<void> client(Streams* streams, const aloe::tcp::Endpoint peer, std::atomic<bool>* done) {
+    aloe::runtime::task<void> client(Streams* streams, const aloe::tcp::Endpoint peer, std::atomic<Result>& result) {
         const std::span<const std::byte> bytes = std::as_bytes(std::span{hello});
         auto stream                            = co_await streams->connect(peer);
         if (!stream) {
@@ -226,14 +229,23 @@ namespace {
                     break;
                 }
                 for (const std::span<const std::byte> chunk : stream->unread()) {
+                    if (chunk.size() > bytes.size() - got ||
+                        !std::ranges::equal(chunk, bytes.subspan(got, chunk.size()))) {
+                        result.store(Result::Failed);
+                        co_return;
+                    }
                     std::fwrite(chunk.data(), 1, chunk.size(), stdout);
                     got += chunk.size();
                 }
                 stream->consume(stream->unread().size_bytes());
             }
-            std::ignore = co_await stream->close();
+            const auto closed = co_await stream->close();
+            if (closed && got == bytes.size()) {
+                result.store(Result::Echoed);
+                co_return;
+            }
         }
-        done->store(true);
+        result.store(Result::Failed);
     }
 
     /// Blocks SIGINT and SIGTERM on this thread, before any other exists, so every shard inherits the mask and
@@ -276,6 +288,8 @@ namespace {
             return EXIT_FAILURE;
         }
         Runtime& runtime = *built;
+        // The task may still be running when a signal breaks the wait. Keep this alive through join().
+        std::atomic<Result> result{Result::Pending};
         runtime.start();
         if (arguments.listen) {
             for (std::uint16_t index = 0; index < runtime.shard_count(); ++index) {
@@ -286,10 +300,9 @@ namespace {
             int signal = 0;
             sigwait(&signals, &signal);
         } else {
-            std::atomic<bool> done{false};
-            runtime.spawn(0, client(&runtime.shard(0).stack().streams(), *arguments.connect, &done));
+            runtime.spawn(0, client(&runtime.shard(0).stack().streams(), *arguments.connect, result));
             constexpr timespec poll_interval{.tv_sec = 0, .tv_nsec = 1'000'000};
-            while (!done.load() && sigtimedwait(&signals, nullptr, &poll_interval) < 0) {
+            while (result.load() == Result::Pending && sigtimedwait(&signals, nullptr, &poll_interval) < 0) {
                 // over a learning brick a next hop that never answers ARP ends the connect as NeighbourUnresolved after
                 // `unresolved_polls` polls, about three seconds by default; an interrupt ends the wait sooner
             }
@@ -317,6 +330,10 @@ namespace {
                     "; ARP forwards: {} dropped, {} rejected", stack.forwards_dropped(), stack.forwards_rejected());
             }
             std::println("");
+        }
+        if (arguments.connect && result.load() != Result::Echoed) {
+            std::println(stderr, "echo failed");
+            return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
     }

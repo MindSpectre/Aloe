@@ -294,10 +294,22 @@ Aloe.map({
             "page": "examples/hello/hello.cpp"
         },
         {
+            "id": "example:http_get",
+            "label": "http_get",
+            "kind": "example",
+            "page": "examples/http_get/http_get.cpp"
+        },
+        {
             "id": "example:ping_responder",
             "label": "ping_responder",
             "kind": "example",
             "page": "examples/ping_responder/ping_responder.cpp"
+        },
+        {
+            "id": "example:reconnecting_client",
+            "label": "reconnect",
+            "kind": "example",
+            "page": "examples/reconnecting_client/reconnecting_client.cpp"
         },
         {
             "id": "example:tcp_echo",
@@ -310,6 +322,12 @@ Aloe.map({
             "label": "tcp_echo_tasks",
             "kind": "example",
             "page": "examples/tcp_echo_tasks/tcp_echo_tasks.cpp"
+        },
+        {
+            "id": "example:tick_to_order",
+            "label": "tick_to_order",
+            "kind": "example",
+            "page": "examples/tick_to_order/tick_to_order.cpp"
         },
         {
             "id": "benchmark:tick_to_trade",
@@ -439,6 +457,21 @@ Aloe.map({
             "via": []
         },
         {
+            "from": "example:http_get",
+            "to": "ethdev",
+            "via": []
+        },
+        {
+            "from": "example:http_get",
+            "to": "fabric",
+            "via": []
+        },
+        {
+            "from": "example:http_get",
+            "to": "runtime",
+            "via": []
+        },
+        {
             "from": "example:ping_responder",
             "to": "ethdev",
             "via": []
@@ -451,6 +484,16 @@ Aloe.map({
         {
             "from": "example:ping_responder",
             "to": "net",
+            "via": []
+        },
+        {
+            "from": "example:reconnecting_client",
+            "to": "fabric",
+            "via": []
+        },
+        {
+            "from": "example:reconnecting_client",
+            "to": "runtime",
             "via": []
         },
         {
@@ -491,6 +534,16 @@ Aloe.map({
         {
             "from": "example:tcp_echo_tasks",
             "to": "tcp",
+            "via": []
+        },
+        {
+            "from": "example:tick_to_order",
+            "to": "fabric",
+            "via": []
+        },
+        {
+            "from": "example:tick_to_order",
+            "to": "runtime",
             "via": []
         },
         {

@@ -1,0 +1,82 @@
+// Retry only the open. Once application bytes are committed, retrying the whole
+// transaction could perform the same action twice.
+#include <algorithm>
+#include <aloe/execution>
+#include <aloe/runtime>
+#include <aloe/stream>
+#include <chrono>
+#include <cstdlib>
+#include <print>
+#include <ranges>
+#include <stdexcept>
+#include <string_view>
+
+#include <demo_network.hpp>
+
+namespace {
+    using namespace std::chrono_literals;
+
+    constexpr std::string_view greeting = "welcome";
+
+    aloe::runtime::task<void> serve(demo::Stack::StreamsType& streams) {
+        auto stream = co_await streams.accept(demo::peer.port);
+        if (!stream || !(co_await stream->send(demo::bytes(greeting))) || !(co_await stream->close())) {
+            throw std::runtime_error{"greeting failed"};
+        }
+    }
+
+    aloe::runtime::task<void> connect_with_retry(demo::Stack::StreamsType& streams,
+                                                 const aloe::runtime::Scheduler scheduler) {
+        constexpr int attempts = 3;
+        for (int attempt = 1; attempt <= attempts; ++attempt) {
+            // An expired deadline completes stopped. Convert it to an empty
+            // optional here so the task can decide whether to try again.
+            auto opened =
+                co_await aloe::execution::ex::stopped_as_optional(streams.connect(demo::peer, scheduler.now() + 100ms));
+            if (scheduler.context().stop_requested()) {
+                co_return;  // Shard shutdown also stops an outstanding connect.
+            }
+            if (opened && *opened) {
+                auto& stream = **opened;
+                stream.deadline(scheduler.now() + 1s);
+                if (!(co_await stream.readable(greeting.size()))) {
+                    throw std::runtime_error{"incomplete greeting"};
+                }
+                if (!std::ranges::equal(stream.unread() | std::views::join, demo::bytes(greeting))) {
+                    throw std::runtime_error{"wrong greeting"};
+                }
+                stream.consume(greeting.size());
+                if (!(co_await stream.close())) {
+                    throw std::runtime_error{"close failed"};
+                }
+                std::println("attempt {} received {}", attempt, greeting);
+                co_return;
+            }
+            if (opened && opened->error() != aloe::stream::Error::Refused) {
+                throw std::runtime_error{"permanent connect failure"};
+            }
+            std::println("attempt {} {}", attempt, opened ? "refused" : "timed out");
+            if (attempt < attempts) {
+                co_await scheduler.schedule_after(attempt * 50ms);
+            }
+        }
+        throw std::runtime_error{"retry limit reached"};
+    }
+}  // namespace
+
+int main(int argc, char** argv) {
+    const bool outage = argc == 2 && std::string_view{argv[1]} == "--outage";
+    if (argc != 1 && !outage) {
+        std::println(stderr, "usage: reconnecting_client [--outage]");
+        return EXIT_FAILURE;
+    }
+    demo::Network network;
+    network.outbound.set_impairment({.script = [outage](const aloe::fabric::Egress& packet) {
+        return aloe::fabric::Verdict{.action = outage || packet.index == 0 ? aloe::fabric::Action::Drop
+                                                                           : aloe::fabric::Action::Deliver};
+    }});
+    demo::Host client{network.outbound, demo::client, demo::server};
+    network.venue.spawn(serve(network.venue.streams()));
+    client.spawn(connect_with_retry(client.streams(), client.scheduler()));
+    return network.run(client) ? EXIT_SUCCESS : EXIT_FAILURE;
+}
