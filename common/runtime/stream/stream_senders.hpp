@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 #include <scheduler.hpp>
@@ -62,18 +63,32 @@ namespace aloe::runtime::detail {
         using ReceiverCallback = execution::ex::stop_callback_for_t<StopToken, OnStop>;
         using SlotCallback     = execution::ex::inplace_stop_callback<OnStop>;
 
+        [[nodiscard]] static consteval Offer direct_offer() noexcept {
+            if constexpr (requires { &Policy::template direct<WaitOperation>; }) {
+                return &Policy::template direct<WaitOperation>;
+            }
+            return nullptr;
+        }
+
         Streams<Stack>* owner = nullptr;
+        std::uint64_t generation;
         Receiver receiver;
-        Policy policy{};
+        Policy policy;
         std::optional<ReceiverCallback> receiver_callback{};
         std::optional<SlotCallback> slot_callback{};
 
-        WaitOperation(
-            Streams<Stack>* o, Receiver r, const Policy& p, const std::uint32_t i, const std::size_t n) noexcept
-            : StreamWait{&WaitOperation::complete, &WaitOperation::drop},
+        template <typename P>
+        WaitOperation(Streams<Stack>* o,
+                      Receiver r,
+                      P&& p,
+                      const std::uint32_t i,
+                      const std::size_t n,
+                      const std::uint64_t slot_generation) noexcept(std::is_nothrow_constructible_v<Policy, P&&>)
+            : StreamWait{&WaitOperation::complete, &WaitOperation::drop, direct_offer()},
               owner{o},
+              generation{slot_generation},
               receiver{std::move(r)},
-              policy{p} {
+              policy{std::forward<P>(p)} {
             kind      = Policy::kind;
             index     = i;
             threshold = n;
@@ -86,7 +101,7 @@ namespace aloe::runtime::detail {
 
         /// A started operation lives until it completes: the slot and the run queue point at it until then.
         ~WaitOperation() {
-            assert(phase != Phase::Parked && phase != Phase::Queued &&
+            assert((phase == Phase::Idle || phase == Phase::Completed) &&
                    "a stream operation destroyed before completing");
         }
 
@@ -94,17 +109,27 @@ namespace aloe::runtime::detail {
             assert(ShardContext::current() == &owner->context() && "a stream sender starts on its own shard");
             const StopToken token = execution::ex::get_stop_token(execution::ex::get_env(receiver));
             if (token.stop_requested()) {
-                execution::ex::set_stopped(std::move(receiver));
+                outcome = WaitOutcome{.stopped = true};
+                finish();
                 return;
             }
             if constexpr (!HandsOverConnection<Policy>) {
-                if (owner->slot_token(index).stop_requested()) {  // cancelled before this operation started
-                    execution::ex::set_stopped(std::move(receiver));
+                // Release replaces the stop source. Check identity before reading a replacement's token or data.
+                if (generation != owner->slot_generation(index) || owner->slot_token(index).stop_requested()) {
+                    outcome = WaitOutcome{.stopped = true};
+                    finish();
                     return;
                 }
             }
             if (const std::optional<WaitOutcome> now = policy.begin(*this)) {
                 outcome = *now;
+                // An inline one-shot handler ran before callbacks were installed. Only
+                // read the original slot's token while release has not unlinked this wait.
+                if constexpr (Policy::kind == WaitKind::Readable) {
+                    if (active && (token.stop_requested() || owner->slot_token(index).stop_requested())) {
+                        cancel();
+                    }
+                }
                 finish();
                 return;
             }
@@ -115,38 +140,31 @@ namespace aloe::runtime::detail {
                     finish();
                     return;
                 }
-                owner->park(*this);
+            }
+            owner->park(*this);
+            if constexpr (Policy::kind != WaitKind::Accept) {
                 slot_callback.emplace(owner->slot_token(index), OnStop{this});
-            } else {
-                owner->park_accept(*this);
             }
             receiver_callback.emplace(token, OnStop{this});
+            if constexpr (requires { policy.after_park(*this); }) {
+                policy.after_park(*this);
+            }
         }
 
-        /**
-         * From either token, on the shard thread. Parked: detach from the kind pointer and queue stopped, staying
-         * on the active list until it runs, so a release before then still drops its callbacks. Queued: the saved
-         * outcome becomes stopped; the node is already in the chain and is not enqueued again. An accepted
-         * connection the queued outcome carries goes back to the brick here; a connect's own slot is released
-         * when the completion runs, never from inside a stop callback on that slot's source.
-         */
+        /// A queued accept may own a connection before the receiver takes it.
+        /// Give it back before replacing its saved result. Connect abandons in finish.
         void cancel() noexcept {
-            if (phase == Phase::Parked) {
-                owner->queue(*this, WaitOutcome{.stopped = true});
-            } else if (phase == Phase::Queued) {
-                if constexpr (std::same_as<Policy, AcceptPolicy>) {
-                    policy.abandon(*this);
-                }
-                outcome = WaitOutcome{.stopped = true};
+            if constexpr (std::same_as<Policy, AcceptPolicy>) {
+                policy.abandon(*this);
             }
+            owner->stop(*this);
         }
 
         static void complete(loop::Work& work) noexcept {
             auto& self = static_cast<WaitOperation&>(work);
-            if (!self.policy.resume(self)) {
-                return;  // parked again, under the same callbacks
+            if (self.owner->begin_resume(self) && !self.policy.resume(self)) {
+                return;  // rearmed or queued for the next turn, with both callbacks retained
             }
-            self.owner->retire(self);
             self.finish();
         }
 
@@ -158,7 +176,7 @@ namespace aloe::runtime::detail {
 
         void finish() noexcept {
             drop(*this);
-            phase = Phase::Completed;
+            owner->retire(*this);
             if (outcome.stopped) {
                 if constexpr (HandsOverConnection<Policy>) {
                     policy.abandon(*this);  // a stopped connect gives its pending connection back
@@ -210,11 +228,24 @@ namespace aloe::runtime::detail {
         Streams<Stack>* owner = nullptr;
         std::uint32_t index   = 0;
         std::size_t threshold = 0;
-        Policy policy{};
+        Policy policy;
+        // Bind at sender construction. Both connect and start can be delayed past release.
+        // Accept and connect acquire their connection later and have no slot to snapshot.
+        std::uint64_t generation = HandsOverConnection<Policy> || owner == nullptr ? 0 : owner->slot_generation(index);
 
         template <execution::ex::receiver Receiver>
-        [[nodiscard]] auto connect(Receiver receiver) const noexcept -> WaitOperation<Stack, Receiver, Policy> {
-            return WaitOperation<Stack, Receiver, Policy>{owner, std::move(receiver), policy, index, threshold};
+        [[nodiscard]] auto connect(Receiver receiver) const& noexcept(std::is_nothrow_copy_constructible_v<Policy>)
+            -> WaitOperation<Stack, Receiver, Policy>
+            requires std::copy_constructible<Policy>
+        {
+            return WaitOperation<Stack, Receiver, Policy>{
+                owner, std::move(receiver), policy, index, threshold, generation};
+        }
+
+        template <execution::ex::receiver Receiver>
+        [[nodiscard]] auto connect(Receiver receiver) && noexcept -> WaitOperation<Stack, Receiver, Policy> {
+            return WaitOperation<Stack, Receiver, Policy>{
+                owner, std::move(receiver), std::move(policy), index, threshold, generation};
         }
 
         [[nodiscard]] StreamSenderAttributes get_env() const noexcept {

@@ -608,6 +608,34 @@ TEST_P(TcpClose, ASynForAClosedConnectionsFlowOpensAnother) {
     EXPECT_EQ(tcp_->counters().dropped_no_connection, 0U);
 }
 
+TEST_P(TcpClose, APreviousFlowCannotReachASlotReusedByAnotherPeer) {
+    configure_tcp({.connections = 1});
+    auto* first = open_passive(peer_);
+    ASSERT_NE(first, nullptr);
+    const auto slot = first->index();
+    receive(peer_.ack());
+    first->release();
+    ASSERT_EQ(collect().size(), 1U);
+
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1),
+                                TcpSequence{aloe::testing::tcp_peer_isn}};
+    auto* current = open_passive(other);
+    ASSERT_NE(current, nullptr);
+    ASSERT_EQ(current->index(), slot);
+    receive(other.ack());
+    receive(peer_.data(text("old")));
+    EXPECT_EQ(tcp_->counters().dropped_no_connection, 1U);
+    EXPECT_TRUE(current->unread().empty());
+    const auto reset = collect();
+    ASSERT_EQ(reset.size(), 1U);
+    EXPECT_TRUE(reset.front().tcp->flags.has(TcpFlag::Rst));
+    EXPECT_EQ(reset.front().tcp->destination_port, aloe::testing::tcp_peer_port);
+
+    receive(other.data(text("new")));
+    EXPECT_EQ(current->unread().size_bytes(), 3U);
+    EXPECT_EQ(current->state(), State::Established);
+}
+
 TEST_P(TcpClose, ReleaseOfAClosedConnectionFreesItsSlot) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);

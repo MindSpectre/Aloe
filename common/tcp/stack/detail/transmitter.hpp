@@ -25,9 +25,11 @@
 #include <detail/retransmission_queue.hpp>
 #include <detail/sack_blocks.hpp>
 #include <detail/segment_writer.hpp>
+#include <detail/send_timer.hpp>
 #include <detail/sent_segment_pool.hpp>
 #include <detail/stack_context.hpp>
 #include <detail/tail_probe.hpp>
+#include <detail/timer_request.hpp>
 #include <detail/zero_window_probe.hpp>
 #include <tcp_config.hpp>
 
@@ -60,7 +62,7 @@ namespace aloe::tcp::detail {
      * writer, the retransmission queue's entries on the shard's send pool, the resend of any entry with the busy rule
      * and the copy fallback and the pass over those marked lost, what is in flight and the window it is held to, the
      * pure ACKs, zero-window probes and resets, the timers' arming and what an expiry marks and resends, the tail loss
-     * probe among them, the delayed ACK's timer, and the application's `writable_bytes`, `prepare` and `commit`. It
+     * probe among them, the delayed ACK's timer, and the application's write operations. It
      * owns the ACK, retry and deferred lists; the Receiver and the Lifecycle call down into it, and it calls neither.
      */
     template <typename StackT>
@@ -69,6 +71,7 @@ namespace aloe::tcp::detail {
         using Ip              = typename StackT::Ip;
         using Packet          = Ip::Packet;
         using ControlBlock    = detail::ControlBlock<StackT>;
+        using TimerKind       = SendTimer<typename ControlBlock::TimerNode>::Kind;
         using Context         = StackContext<StackT>;
         using Sequence        = wire::TcpSequence;
         using SentNode        = SentSegment<Packet, StackT::handles_icmp_errors>;
@@ -125,7 +128,7 @@ namespace aloe::tcp::detail {
                 ControlBlock* next       = DeferredList::next_of(*block);  // a resend that leaves may unlink block
                 const std::size_t before = writable_bytes(*block);
                 // A loan can come back before the local retry tick. Never bypass an ARP wait or an expired deadline.
-                if (block->timer_kind == TimerKind::TxRetry && head(*block).waiting &&
+                if (block->send_timer.kind() == TimerKind::TxRetry && head(*block).waiting &&
                     context_.now < block->send_wait.tx_deadline && !user_timed_out(*block)) {
                     std::ignore = submit_head(*block, false);
                 }
@@ -156,9 +159,10 @@ namespace aloe::tcp::detail {
         /// The FIN's entry, on the node Established set aside for it; the stack's own, so the send cap does not hold
         /// it.
         [[nodiscard]] std::optional<std::uint32_t> enqueue_fin(ControlBlock& block, const Sequence fin) noexcept {
-            return block.queue.push_fin(
-                send_pool_,
-                entry(block, Packet{}, 0, wire::TcpFlags{wire::TcpFlag::Fin, wire::TcpFlag::Ack}, fin, 1, room(block)));
+            return block.queue.emplace_fin(send_pool_, [&](SentNode& node) noexcept {
+                initialize_entry(
+                    node, block, 0, wire::TcpFlags{wire::TcpFlag::Fin, wire::TcpFlag::Ack}, fin, 1, room(block));
+            });
         }
 
         /**
@@ -308,11 +312,9 @@ namespace aloe::tcp::detail {
          *
          * A head still marked received means the peer reneged on what it reported, counted in `sack_reneging`: every
          * received mark is cleared first and everything is lost, so the expiry never resends an entry the scoreboard
-         * holds as received. A byte a block had reported, and so counted as delivered, is counted again when a
-         * cumulative ACK covers it (`RetransmissionQueue::delivered`), as Linux's `tp->delivered` counts it again once
-         * `tcp_timeout_mark_lost` cleared its mark: the peer did discard it, and delivers it again. An entry that never
-         * left, a FIN held for the peer's window, is not in flight and is not marked; entries leave in order, so none
-         * behind it left either.
+         * holds as received. Clearing the marks keeps prior delivery credit. Outstanding bytes can count again
+         * on a later ACK or SACK (`RetransmissionQueue::delivered`). A FIN still waiting for the peer's window
+         * has never left, so it stays unmarked. Entries leave in order, so none behind it left either.
          */
         void mark_timeout(ControlBlock& block) noexcept {
             const bool reneged = block.queue.head_reported(send_pool_);
@@ -381,7 +383,8 @@ namespace aloe::tcp::detail {
          * frees ends without leaving (`settle_pending_probe`). Called before SND.UNA moves.
          */
         template <std::invocable<const SentNode&> Each>
-        [[nodiscard]] Freed acknowledge(ControlBlock& block, const Sequence ack, Each&& each) noexcept {
+        [[nodiscard, gnu::always_inline]] Freed
+        acknowledge(ControlBlock& block, const Sequence ack, Each&& each) noexcept {
             const Freed freed = block.queue.acknowledge(send_pool_, ack, block.send.una, std::forward<Each>(each));
             if (block.awaiting_send() && freed.length != 0) {
                 disarm(block);  // the pending head was acknowledged, even if another entry follows it
@@ -622,22 +625,22 @@ namespace aloe::tcp::detail {
         // The timers.
         /// The RTO from now, its moment kept in `rto_at` (`rto_deadline`).
         void arm_retransmit(ControlBlock& block) noexcept {
-            arm_rto_at(block, rto_deadline(block, block.rtt.rto()));
+            restart_rto_moment(block);
+            block.send_timer.arm_rto(wheel_);
         }
 
         /// The RTO's moment from now, recorded in `rto_at` with the wheel left as it is: an ACK that moved SND.UNA
         /// restarts the RTO there, and its last step arms the wheel once, with the kind `set_timer` chooses, whose
         /// deadline that moment bounds.
         void restart_rto_moment(ControlBlock& block) noexcept {
-            block.rto_at = rto_deadline(block, block.rtt.rto());
+            block.send_timer.record_rto(rto_deadline(block, block.rtt.rto()));
         }
 
         /**
-         * The send timer after an ACK or an expiry, the last step of an acknowledgement: the reordering timer for
-         * `wait` when it is not zero, never past `rto_at`; else the tail probe when one may be scheduled
-         * (`probe_schedulable`, `arm_tail_probe`); else the RTO while something is in flight, unless it is armed at
-         * its moment already (`rto_armed`); else nothing. One place chooses the kind; after a send, `arm_after_send`
-         * chooses between the probe and the RTO the same way.
+         * Apply the timer request after an ACK or reordering expiry. Preserve leaves the current
+         * timer alone. A pending local send takes precedence over both other actions. Reorder arms
+         * RACK's wait, bounded by the saved RTO. Reschedule selects a tail probe when allowed, else
+         * the recorded RTO while data is in flight. Avoid moving an RTO already armed at that moment.
          *
          * The RTO is where the ACK, the resend pass or a send left it: restarted from now only by what restarts it, an
          * ACK that moved SND.UNA, a resend of the head, a send into an empty queue, a tail probe. An ACK that moved
@@ -651,21 +654,25 @@ namespace aloe::tcp::detail {
          * No floor under the reordering timer beyond the wheel's tick, which rounds its deadline up: Linux's
          * `tcp_rack_mark_lost` adds 2 ms (`TCP_TIMEOUT_MIN_US`) to the wait, where RFC 8985 leaves the choice.
          */
-        void set_timer(ControlBlock& block, const core::Duration wait) noexcept {
+        void set_timer(ControlBlock& block, const TimerRequest request) noexcept {
             if (block.awaiting_send()) {
                 return;
             }
-            if (wait > core::Duration::zero()) {
-                block.timer_kind = TimerKind::Reorder;
-                wheel_.arm(block.timer, std::min(context_.now + wait, block.rto_at));
-                return;
+            switch (request.action()) {
+                case TimerRequest::Action::Preserve:
+                    return;
+                case TimerRequest::Action::Reorder:
+                    block.send_timer.arm_reorder(wheel_, context_.now + request.delay());
+                    return;
+                case TimerRequest::Action::Reschedule:
+                    break;
             }
             if (probe_schedulable(block)) {
-                arm_tail_probe(block);
+                arm_tail_probe(block, one_transmitted(block));
                 return;
             }
-            if (in_flight(block) && !rto_armed(block)) {
-                arm_rto_at(block, block.rto_at);
+            if (in_flight(block) && !block.send_timer.rto_armed()) {
+                block.send_timer.arm_rto(wheel_);
             }
         }
 
@@ -674,7 +681,12 @@ namespace aloe::tcp::detail {
         /// `tcp_schedule_loss_probe` asks for SACK and the Open or CWR state, which a segment reported received has
         /// already left for Disorder (`tcp_try_keep_open`).
         [[nodiscard]] bool probe_schedulable(const ControlBlock& block) const noexcept {
-            return block.sack.in_use() && block.state != State::Closed && !handshaking(block) && in_flight(block) &&
+            return probe_allowed(block) && in_flight(block);
+        }
+
+        /// Conditions independent of the queue head. The first transmission already proves there is data in flight.
+        [[nodiscard]] static bool probe_allowed(const ControlBlock& block) noexcept {
+            return block.sack.in_use() && block.state != State::Closed && !handshaking(block) &&
                    block.recovery.state() == RecoveryState::Open && block.queue.reported_segments() == 0;
         }
 
@@ -683,7 +695,8 @@ namespace aloe::tcp::detail {
         /// mark (`mark_timeout`).
         void arm_reneging(ControlBlock& block) noexcept {
             const core::Duration half = block.rtt.srtt().value_or(core::Duration::zero()) / 2;
-            arm_rto_at(block, rto_deadline(block, std::max<core::Duration>(half, reneging_floor)));
+            block.send_timer.record_rto(rto_deadline(block, std::max<core::Duration>(half, reneging_floor)));
+            block.send_timer.arm_rto(wheel_);
         }
 
         /// The peer's window is zero with nothing in flight: the first probe one RTO away.
@@ -696,8 +709,7 @@ namespace aloe::tcp::detail {
             if (block.awaiting_send()) {
                 block.send_wait = {};
             }
-            wheel_.cancel(block.timer);
-            block.timer_kind = TimerKind::None;
+            block.send_timer.cancel(wheel_);
         }
 
         /// The delay starts with the first segment the pending ACK covers and is not extended: arms only an unarmed
@@ -734,9 +746,7 @@ namespace aloe::tcp::detail {
          * user timeout or a silent next hop gave up on, which is the Lifecycle's to carry out.
          */
         [[nodiscard]] TimerExpiry on_timer(ControlBlock& block) noexcept {
-            const TimerKind kind = std::exchange(block.timer_kind, TimerKind::None);
-            assert(kind != TimerKind::None && "the wheel fires only an armed timer");
-            switch (kind) {
+            switch (block.send_timer.take_expiry()) {
                 case TimerKind::Retransmit:
                     return on_retransmit_timeout(block);
                 case TimerKind::Reorder:
@@ -793,18 +803,10 @@ namespace aloe::tcp::detail {
             if (room == 0) {
                 return std::nullopt;  // nothing allocates when nothing is writable
             }
-            const std::size_t size       = std::min(count, room);
-            std::optional<Packet> packet = context_.ip.allocate();
-            if (!packet) {
-                ++context_.counters.allocation_failures;
-                mark_retry(block);  // the pool may have packets by the next process
-                return std::nullopt;
-            }
-            const std::optional<std::span<std::byte>> span = packet->append(size);
-            assert(span && "size is at most the MSS and a packet holds a whole frame");
+            const std::size_t size = std::min(count, room);
+            auto packet            = context_.ip.allocate();
+            const auto span        = append_payload(block, packet, size);
             if (!span) {
-                ++context_.counters.allocation_failures;  // unreachable by construction; counted in a release build
-                mark_retry(block);
                 return std::nullopt;
             }
             // The span points into the block, which does not move.
@@ -848,18 +850,89 @@ namespace aloe::tcp::detail {
                 return false;
             }
             const std::uint32_t in_flight = in_flight_bytes(block);
-            std::uint32_t window          = block.recovery.window();
+            const auto window             = block.recovery.window();
             // The preparation is released, so this is the credit the peer offers now.
-            if (count > writable_bytes(block, in_flight, window)) {
+            const auto allowed            = room(block, in_flight, window);
+            if (!takes_data(block) || count > block.payload_mss() || count > allowed) {
                 // RFC 1122: a sender copes with a shrunk window by not sending into it.
                 ++context_.counters.commits_refused;
                 mark_retry(block);
                 return false;
             }
             packet.trim_back(prepared - count);
+            return send_payload(block, std::move(packet), count, in_flight, window, allowed);
+        }
+
+        /// The writer runs synchronously and may only fill the payload. The credit stays valid until submission.
+        template <typename Writer>
+        [[nodiscard]] bool try_send(ControlBlock& block, const std::size_t count, Writer& write) noexcept {
+            if (count == 0 || count > block.payload_mss() || !takes_data(block)) {
+                return false;
+            }
+            const auto in_flight = in_flight_bytes(block);
+            const auto window    = block.recovery.window();
+            const auto allowed   = room(block, in_flight, window);
+            if (count > allowed) {
+                record_held_back(block, count, in_flight, window);
+                return false;
+            }
+            auto packet = context_.ip.allocate();
+            auto span   = append_payload(block, packet, count);
+            if (!span) {
+                return false;
+            }
+            write(*span);
+            return send_payload(block, std::move(*packet), count, in_flight, window, allowed);
+        }
+
+        /// Every ACK states zero when in-order packets occupy every slot. A packet above a gap can still give
+        /// way to one below it. Shared pool pressure alone leaves the edge intact since another flow may free a node.
+        [[nodiscard, gnu::always_inline]] ReceiveWindow::Offer offer_of(const ControlBlock& block,
+                                                                        const Edge edge) const noexcept {
+            const Sequence next  = block.receive.next();
+            const bool slot_free = context_.slot_free(block);
+            // A direct offer starts with both queues empty. Only a one-slot cap can fill while
+            // the handler is still deciding how much of the borrowed packet to keep.
+            if ((!slot_free && block.reassembly.segments() == 0) ||
+                (context_.config.receive_segments == 1 && block.receive.has_offer())) {
+                return ReceiveWindow::Offer{.edge = next};
+            }
+            if (edge == Edge::Restate) {
+                return block.window.restate(next);
+            }
+            return block.window.offer(next, block.receive.unread(), slot_free);
+        }
+
+    private:
+        [[nodiscard, gnu::always_inline]] std::optional<std::span<std::byte>>
+        append_payload(ControlBlock& block, std::optional<Packet>& packet, const std::size_t size) noexcept {
+            if (!packet) {
+                ++context_.counters.allocation_failures;
+                mark_retry(block);  // the pool may have packets by the next process
+                return std::nullopt;
+            }
+            const std::optional<std::span<std::byte>> span = packet->append(size);
+            assert(span && "size is at most the MSS and a packet holds a whole frame");
+            if (!span) {
+                ++context_.counters.allocation_failures;  // unreachable by construction; counted in a release build
+                mark_retry(block);
+                return std::nullopt;
+            }
+            return span;
+        }
+
+        /// Both write paths arrive with credit checked. Keep the full window allowance for the delivery sample,
+        /// including room beyond one MSS. An idle restart can lower it before the entry is recorded.
+        [[nodiscard, gnu::always_inline]] bool send_payload(ControlBlock& block,
+                                                            Packet&& packet,
+                                                            const std::size_t count,
+                                                            const std::uint32_t in_flight,
+                                                            std::uint32_t window,
+                                                            std::uint64_t allowed) noexcept {
             if (block.queue.idle(context_.now, block.rtt.rto())) {
                 block.recovery.on_idle(block.payload_mss());  // RFC 5681's restart after an idle RTO
-                window = block.recovery.window();             // lowered; nothing is in flight
+                window  = block.recovery.window();
+                allowed = room(block, in_flight, window);  // lowered; nothing is in flight
             }
             const auto payload                       = static_cast<std::uint16_t>(count);
             const std::uint32_t previous_tail        = block.queue.tail();
@@ -869,7 +942,7 @@ namespace aloe::tcp::detail {
                                                                wire::TcpFlags{wire::TcpFlag::Ack, wire::TcpFlag::Psh},
                                                                block.send.committed,
                                                                payload,
-                                                               room(block, in_flight, window));
+                                                               allowed);
             if (!entry) {
                 ++context_.counters.allocation_failures;  // no queue node free: the packet goes back to the pool
                 mark_retry(block);
@@ -896,21 +969,6 @@ namespace aloe::tcp::detail {
             return true;
         }
 
-        /// Every ACK states zero when in-order packets occupy every slot. A packet above a gap can still give
-        /// way to one below it. Shared pool pressure alone leaves the edge intact since another flow may free a node.
-        [[nodiscard]] ReceiveWindow::Offer offer_of(const ControlBlock& block, const Edge edge) const noexcept {
-            const Sequence next  = block.receive.next();
-            const bool slot_free = context_.slot_free(block);
-            if (!slot_free && block.reassembly.segments() == 0) {
-                return ReceiveWindow::Offer{.edge = next};
-            }
-            if (edge == Edge::Restate) {
-                return block.window.restate(next);
-            }
-            return block.window.offer(next, block.receive.unread(), slot_free);
-        }
-
-    private:
         /// A Writable hint at the next process, at most one per marked connection.
         void mark_retry(ControlBlock& block) noexcept {
             if (!retries_.contains(block)) {
@@ -1110,11 +1168,13 @@ namespace aloe::tcp::detail {
         }
 
         /// The timestamp option a segment of the connection carries now: the clock's value and TS.Recent as the echo.
-        [[nodiscard]] std::optional<TimestampOption> timestamp_option(const ControlBlock& block) const noexcept {
+        [[nodiscard]] std::optional<wire::TcpTimestampOption>
+        timestamp_option(const ControlBlock& block) const noexcept {
             if (!block.timestamps.enabled()) {
                 return std::nullopt;
             }
-            return TimestampOption{.value = block.timestamps.value(context_.now), .echo = block.timestamps.echo()};
+            return wire::TcpTimestampOption{.value = block.timestamps.value(context_.now),
+                                            .echo  = block.timestamps.echo()};
         }
 
         /**
@@ -1187,27 +1247,26 @@ namespace aloe::tcp::detail {
 
         /// A queue entry for a segment about to leave, with what a rate sample reads: the delivered count, and whether
         /// the windows allowed more than it carries, `allowed` being what they allow before it (`room`).
-        [[nodiscard]] static SentNode entry(const ControlBlock& block,
-                                            Packet&& packet,
-                                            const std::uint16_t payload,
-                                            const wire::TcpFlags flags,
-                                            const Sequence first,
-                                            const std::uint32_t length,
-                                            const std::uint64_t allowed) noexcept {
-            return SentNode{.packet            = std::move(packet),
-                            .first             = first,
-                            .length            = length,
-                            .payload           = payload,
-                            .flags             = flags,
-                            .delivered_at_send = block.queue.delivered(),
-                            .app_limited       = allowed > payload};
+        static void initialize_entry(SentNode& node,
+                                     const ControlBlock& block,
+                                     const std::uint16_t payload,
+                                     const wire::TcpFlags flags,
+                                     const Sequence first,
+                                     const std::uint32_t length,
+                                     const std::uint64_t allowed) noexcept {
+            node.first             = first;
+            node.length            = length;
+            node.payload           = payload;
+            node.flags             = flags;
+            node.delivered_at_send = block.queue.delivered();
+            node.app_limited       = allowed > payload;
         }
 
         /**
          * An entry for a segment about to leave, linked at the tail of the queue, `allowed` what the windows allow
-         * before it (`entry`). `packet` may be empty for a SYN or SYN-ACK, which `transmit_entry` gives one. Nothing,
-         * the packet back to its pool, when no node is free or a data segment would pass the send cap. The FIN's entry
-         * is `enqueue_fin`.
+         * before it (`initialize_entry`). `packet` may be empty for a SYN or SYN-ACK, which `transmit_entry` gives one.
+         * Nothing, leaving the packet with the caller, when no node is free or a data segment would pass the send cap.
+         * The FIN's entry is `enqueue_fin`.
          */
         [[nodiscard]] std::optional<std::uint32_t> enqueue(ControlBlock& block,
                                                            Packet&& packet,
@@ -1219,8 +1278,10 @@ namespace aloe::tcp::detail {
             if (payload > 0 && block.queue.size() >= context_.config.send_segments) {
                 return std::nullopt;
             }
-            return block.queue.push(send_pool_,
-                                    entry(block, std::move(packet), payload, flags, first, length, allowed));
+            return block.queue.emplace(send_pool_, [&](SentNode& node) noexcept {
+                node.packet = std::move(packet);
+                initialize_entry(node, block, payload, flags, first, length, allowed);
+            });
         }
 
         /// A transmission of the entry left, from its packet or as a copy: stamped, on the queue too when it carries
@@ -1360,30 +1421,15 @@ namespace aloe::tcp::detail {
             return deadline;
         }
 
-        /// The RTO kind at `deadline`, which becomes the RTO's moment, `rto_at`.
-        void arm_rto_at(ControlBlock& block, const core::TimePoint deadline) noexcept {
-            block.rto_at     = deadline;
-            block.timer_kind = TimerKind::Retransmit;
-            wheel_.arm(block.timer, deadline);
-        }
-
-        /// The RTO is armed at its moment: the kind, and the wheel's deadline at `rto_at`. The kind alone does not say
-        /// it once an ACK recorded a new moment without arming (`restart_rto_moment`).
-        [[nodiscard]] static bool rto_armed(const ControlBlock& block) noexcept {
-            return block.timer_kind == TimerKind::Retransmit && block.timer.armed() &&
-                   block.timer.deadline == block.rto_at;
-        }
-
         /// The RTO from now, after a resend of the head; while the reordering timer is pending it stays, and only the
         /// RTO's moment moves, which the reordering timer never passes and gives way to: Linux's
         /// `tcp_xmit_retransmit_queue` leaves a pending `ICSK_TIME_REO_TIMEOUT` alone, and its RTO, rearmed later by
         /// `tcp_rearm_rto`, counts from the head's last transmission.
         void restart_rto(ControlBlock& block) noexcept {
-            if (block.timer_kind == TimerKind::Reorder) {
-                block.rto_at = rto_deadline(block, block.rtt.rto());
-                return;
+            restart_rto_moment(block);
+            if (!block.send_timer.reordering()) {
+                block.send_timer.arm_rto(wheel_);
             }
-            arm_retransmit(block);
         }
 
         /**
@@ -1398,15 +1444,17 @@ namespace aloe::tcp::detail {
          */
         void arm_after_send(ControlBlock& block, const bool into_empty) noexcept {
             if (into_empty) {
-                block.rto_at = rto_deadline(block, block.rtt.rto());
+                restart_rto_moment(block);
             }
-            if (block.timer_kind == TimerKind::Reorder || block.awaiting_send()) {
+            if (block.send_timer.reordering() || block.awaiting_send()) {
                 return;
             }
-            if (probe_schedulable(block)) {
-                arm_tail_probe(block);
+            assert(in_flight(block) && "the first transmission was just recorded");
+            if (probe_allowed(block)) {
+                // The first send into an empty queue is the only transmitted entry.
+                arm_tail_probe(block, into_empty || one_transmitted(block));
             } else if (into_empty) {
-                arm_rto_at(block, block.rto_at);
+                block.send_timer.arm_rto(wheel_);
             }
         }
 
@@ -1415,13 +1463,10 @@ namespace aloe::tcp::detail {
          * segment is in flight, one transmitted entry in the queue; never past the RTO's moment, and a probe due then
          * is still a probe. The wheel rounds the deadline up to its tick, the only floor.
          */
-        void arm_tail_probe(ControlBlock& block) noexcept {
-            const core::Duration wait = TailProbe::wait(block.rtt.srtt(),
-                                                        one_transmitted(block),
-                                                        context_.config.tail_probe_ack_delay,
-                                                        context_.config.rto_initial);
-            block.timer_kind          = TimerKind::TailProbe;
-            wheel_.arm(block.timer, std::min(context_.now + wait, block.rto_at));
+        void arm_tail_probe(ControlBlock& block, const bool one_segment) noexcept {
+            const core::Duration wait = TailProbe::wait(
+                block.rtt.srtt(), one_segment, context_.config.tail_probe_ack_delay, context_.config.rto_initial);
+            block.send_timer.arm_tail_probe(wheel_, context_.now + wait);
         }
 
         /// Exactly one entry has been transmitted: the head left, and nothing behind it did. Entries leave in order, so
@@ -1500,14 +1545,9 @@ namespace aloe::tcp::detail {
         }
 
         /// Keep the original TX deadline across changes of wait. Pure ARP resolution has its own poll budget.
-        void arm_local(ControlBlock& block, const TimerKind kind) noexcept {
-            const bool tx = kind == TimerKind::TxRetry;
-            if (tx && block.send_wait.tx_deadline == core::TimePoint::max()) {
-                block.send_wait.tx_deadline = context_.now + context_.config.tx_timeout;
-            }
-            const core::Duration delay = tx ? context_.config.tx_retry : context_.config.unresolved_retry;
-            block.timer_kind           = kind;
-            wheel_.arm(block.timer, std::min(rto_deadline(block, delay), block.send_wait.tx_deadline));
+        [[nodiscard]] core::TimePoint local_deadline(const ControlBlock& block,
+                                                     const core::Duration delay) const noexcept {
+            return std::min(rto_deadline(block, delay), block.send_wait.tx_deadline);
         }
 
         /**
@@ -1526,11 +1566,14 @@ namespace aloe::tcp::detail {
                         if (arp_poll && ++block.send_wait.arp_polls >= context_.config.unresolved_polls) {
                             return TimerExpiry::Unresolved;
                         }
-                        arm_local(block, TimerKind::ArpPoll);
+                        block.send_timer.arm_arp_poll(wheel_, local_deadline(block, context_.config.unresolved_retry));
                         return TimerExpiry::Handled;
                     }
                 }
-                arm_local(block, TimerKind::TxRetry);
+                if (block.send_wait.tx_deadline == core::TimePoint::max()) {
+                    block.send_wait.tx_deadline = context_.now + context_.config.tx_timeout;
+                }
+                block.send_timer.arm_tx_retry(wheel_, local_deadline(block, context_.config.tx_retry));
                 return TimerExpiry::Handled;
             }
             if (retry) {
@@ -1561,8 +1604,7 @@ namespace aloe::tcp::detail {
 
         /// The next probe (`ZeroWindowProbe::deadline`).
         void arm_probe(ControlBlock& block) noexcept {
-            block.timer_kind = TimerKind::Probe;
-            wheel_.arm(block.timer, block.probe.deadline(context_.now, context_.config.user_timeout));
+            block.send_timer.arm_probe(wheel_, block.probe.deadline(context_.now, context_.config.user_timeout));
         }
 
         /**
@@ -1655,7 +1697,7 @@ namespace aloe::tcp::detail {
             }
             resend_lost(block);
             hint_if_writable_rose(block, writable_before);
-            set_timer(block, core::Duration::zero());
+            set_timer(block, TimerRequest::reschedule());
             return TimerExpiry::Handled;
         }
 
@@ -1710,10 +1752,10 @@ namespace aloe::tcp::detail {
                 }
                 // IP refused it, or it is pending: no probe yet, as Linux's `rearm_timer`.
             }
-            if (block.rto_at <= context_.now) {
+            if (block.send_timer.rto_at() <= context_.now) {
                 return on_retransmit_timeout(block);
             }
-            arm_rto_at(block, block.rto_at);
+            block.send_timer.arm_rto(wheel_);
             return TimerExpiry::Handled;
         }
 

@@ -11,6 +11,12 @@
 
 namespace aloe::wire {
 
+    /// The values of RFC 7323's option in one segment.
+    struct TcpTimestampOption {
+        std::uint32_t value = 0;  ///< TSval: the sender's clock now.
+        std::uint32_t echo  = 0;  ///< TSecr: TS.Recent.
+    };
+
     /// One SACK block (RFC 2018): the sequence of its first byte and the sequence after its last.
     struct TcpSackBlock {
         TcpSequence first{};
@@ -52,6 +58,17 @@ namespace aloe::wire {
         std::optional<std::uint8_t>
             window_scale;             ///< Kind 3 as written, above 14 included; it means something only on a SYN.
         bool sack_permitted = false;  ///< Kind 4; it means something only on a SYN.
+
+        /// Decode a complete option list containing only two NOPs and a timestamp.
+        /// On a miss, parse the whole list with parse() to check its validity and other options.
+        [[nodiscard]] static constexpr std::optional<TcpTimestampOption>
+        parse_aligned_timestamps(const std::span<const std::byte> options) noexcept {
+            if (options.size() != timestamps_size || load_be32(options) != aligned_timestamp_prefix) {
+                return std::nullopt;
+            }
+            return TcpTimestampOption{.value = load_be32(options.subspan<4, 4>()),
+                                      .echo  = load_be32(options.subspan<8, 4>())};
+        }
 
         [[nodiscard]] static constexpr std::optional<TcpOptions>
         parse(const std::span<const std::byte> options) noexcept {
@@ -130,10 +147,7 @@ namespace aloe::wire {
         static constexpr void
         write_timestamps(const std::span<std::byte> out, const std::uint32_t value, const std::uint32_t echo) noexcept {
             assert(out.size() >= timestamps_size);
-            out[0] = std::byte{1};
-            out[1] = std::byte{1};
-            out[2] = std::byte{8};
-            out[3] = std::byte{10};
+            store_be32(out, aligned_timestamp_prefix);
             store_be32(out.subspan(4, 4), value);
             store_be32(out.subspan(8, 4), echo);
         }
@@ -190,6 +204,9 @@ namespace aloe::wire {
                 at += sack_block_size;
             }
         }
+
+    private:
+        static constexpr std::uint32_t aligned_timestamp_prefix = 0x0101080AU;  ///< NOP, NOP, kind 8, length 10.
     };
 
 }  // namespace aloe::wire

@@ -1,0 +1,9 @@
+kind,mode,flows,cubic,newreno,paired_change
+time,known,1,450.0,450.0,0.0
+time,known,256,460.0,450.0,-10.0
+time,kqueue,1,510.0,505.0,-5.0
+time,kqueue,256,530.0,520.0,-10.0
+count,known,1,6451.0,6383.0,-68.0
+count,known,256,6453.0,6385.0,-68.0
+count,kqueue,1,7052.0,6984.0,-68.0
+count,kqueue,256,7157.0,7089.0,-68.0

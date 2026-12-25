@@ -181,6 +181,42 @@ TEST(TcpOptions, ParsesTimestampsAndRejectsABadLength) {
     EXPECT_FALSE(aloe::wire::TcpOptions::parse(block).has_value()) << "a timestamp option of length 8 is malformed";
 }
 
+TEST(TcpOptions, AlignedTimestampsAgreeWithTheOptionWalker) {
+    // The option layout is aligned relative to TCP even at an odd address in a packet.
+    alignas(4) std::array<std::byte, TcpOptions::timestamps_size + 1> storage{};
+    const auto options = std::span{storage}.subspan(1);
+    TcpOptions::write_timestamps(options, 0x89abcdefU, 0x01020304U);
+    const auto fast = TcpOptions::parse_aligned_timestamps(options);
+    const auto full = TcpOptions::parse(options);
+    ASSERT_TRUE(fast.has_value());
+    ASSERT_TRUE(full.has_value());
+    EXPECT_EQ(fast->value, 0x89abcdefU);
+    EXPECT_EQ(fast->echo, 0x01020304U);
+    EXPECT_EQ(full->timestamp_value, fast->value);
+    EXPECT_EQ(full->timestamp_echo, fast->echo);
+}
+
+TEST(TcpOptions, AlignedTimestampsRequireTheExactList) {
+    std::array<std::byte, TcpOptions::timestamps_size> options{};
+    TcpOptions::write_timestamps(options, 0, 0);
+    ASSERT_TRUE(TcpOptions::parse_aligned_timestamps(options).has_value());
+    for (std::size_t size = 0; size < options.size(); ++size) {
+        EXPECT_FALSE(TcpOptions::parse_aligned_timestamps(std::span{options}.first(size))) << size;
+    }
+    for (std::size_t index = 0; index < 4; ++index) {
+        auto changed    = options;
+        changed[index] ^= std::byte{1};
+        EXPECT_FALSE(TcpOptions::parse_aligned_timestamps(changed)) << index;
+    }
+
+    TcpOptions::write_sack_permitted_timestamps(options, 9, 0);
+    EXPECT_FALSE(TcpOptions::parse_aligned_timestamps(options));
+    const auto full = TcpOptions::parse(options);
+    ASSERT_TRUE(full.has_value());
+    EXPECT_TRUE(full->sack_permitted);
+    EXPECT_EQ(full->timestamp_value, 9U);
+}
+
 TEST(TcpOptions, RecordsWhereTheTimestampOptionStarts) {
     const auto linux = TcpOptions::parse(bytes({2, 4, 0x05, 0xb4, 4, 2, 8, 10, 1, 2, 3, 4, 0, 0, 0, 0, 1, 3, 3, 7, 0}));
     ASSERT_TRUE(linux.has_value());
@@ -259,8 +295,9 @@ TEST(TcpOptions, ParseRecordsASackOption) {
 }
 
 TEST(TcpOptions, ParseRecordsASackOptionAfterTimestamps) {
-    const auto parsed = TcpOptions::parse(
-        bytes({1, 1, 8, 10, 0, 0, 0, 5, 0, 0, 0, 6, 1, 1, 5, 10, 0, 0, 0x03, 0xe8, 0, 0, 0x07, 0xd0}));
+    const auto options = bytes({1, 1, 8, 10, 0, 0, 0, 5, 0, 0, 0, 6, 1, 1, 5, 10, 0, 0, 0x03, 0xe8, 0, 0, 0x07, 0xd0});
+    EXPECT_FALSE(TcpOptions::parse_aligned_timestamps(options));
+    const auto parsed = TcpOptions::parse(options);
     ASSERT_TRUE(parsed.has_value());
     EXPECT_EQ(parsed->timestamp_value, 5U);
     EXPECT_EQ(parsed->timestamp_echo, 6U);

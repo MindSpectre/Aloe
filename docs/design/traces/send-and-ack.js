@@ -90,7 +90,7 @@ Aloe.trace({
       "from": "app",
       "call": "Transmitter::commit",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "commit(988) checks the windows again, then moves the packet into a new entry at the tail of the retransmission queue: first sequence 1, PSH and ACK, a node from the shard's send pool. The entry owns the packet from here until an ACK covers it.",
+      "text": "commit(988) checks the windows again. It calls send_payload, the same helper used by the single-segment writer. The queue acquires a blank node from the shard's send pool. The transmitter moves the packet into that node and sets the first sequence to 1 with PSH and ACK. The queue links it at the tail. The entry owns the packet from here until an ACK covers it.",
       "set": {
         "packets": {
           "P1": "988 bytes · queue entry #0"
@@ -125,7 +125,7 @@ Aloe.trace({
       "from": "transmitter",
       "call": "Output::send_frame",
       "at": "common/net/ipv4/stack/detail/ipv4_output.hpp",
-      "text": "IP fills the lengths and checksums and puts a loan of the packet on the transmit ring. The entry keeps P1, lent: nothing writes into it until the device gives it back.",
+      "text": "IP fills the lengths and checksums and puts a loan of the packet on the transmit ring. When checksumming in software, the sender sums complete network words and adds an odd final byte in the high position. The entry keeps P1, lent: nothing writes into it until the device gives it back.",
       "set": {
         "packets": {
           "P1": "988 bytes · queue entry #0 · lent"
@@ -152,7 +152,7 @@ Aloe.trace({
       "from": "ipv4",
       "call": "Transmitter::arm_after_send",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "SND.NXT moves to 989. The first transmission into an empty queue arms the RTO, 200 ms from now; this peer has no SACK, so no tail probe is scheduled. WindowUse records the send: 988 in flight leaves 8892 of the window, more than a segment, so the window did not limit it.",
+      "text": "SND.NXT moves to 989. The first transmission into an empty queue arms the RTO for 200 ms. The sender knows a segment is in flight. This peer has no SACK, so no tail probe is scheduled. WindowUse records the send: 988 in flight leaves 8892 of the window, more than a segment, so the window did not limit it.",
       "set": {
         "connection": {
           "snd.nxt": 989,
@@ -172,7 +172,7 @@ Aloe.trace({
       "from": "app",
       "call": "Transmitter::commit",
       "at": "common/tcp/stack/detail/transmitter.hpp",
-      "text": "The try_send loop runs twice more, committing 988 bytes from 989 and the last 524 from 1977. The RTO is already armed for the queue's head.",
+      "text": "The copying try_send(bytes) loop runs twice more, committing 988 bytes from 989 and the last 524 from 1977. The RTO is already armed for the queue's head.",
       "set": {
         "packets": {
           "P2": "988 bytes · queue entry #1 · lent",
@@ -318,9 +318,9 @@ Aloe.trace({
     {
       "lane": "ack",
       "from": "peer",
-      "call": "AckProcessor::on_ack",
+      "call": "AckProcessor::process_ack",
       "at": "common/tcp/stack/detail/ack_processor.hpp",
-      "text": "The second and third ACKs free entries #1 and #2 the same way. With the last, nothing is in flight and the RTO stops; the queue is empty and every send node but the FIN's is back.",
+      "text": "The second ACK frees entry #1. The third covers the whole remaining flight. ControlBlock::has_ack_blockers() finds no pending work that requires the general path. AckProcessor::process_ack with FlightStatus::Drained retires entry #2, the only original segment left. The previous SND.UNA gives the reordering boundary. Rack::on_flight_acked ends the round and clears the detection flag because there is nothing left to mark. LossRecovery::on_ack uses FlightStatus::Drained to deliver the policy sample and slide the recovery point. Credit was already at one full payload MSS, so the final ACK cannot increase it. The RTO stops and the queue returns every send node but the one reserved for the FIN.",
       "wire": {
         "dir": "in",
         "segment": ". 1:1(0) ack 2501 win 65535 <nop,nop,TS val 100 ecr 0>"

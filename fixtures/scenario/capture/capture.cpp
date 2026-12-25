@@ -157,6 +157,7 @@ namespace aloe::scenario {
             json.member("unacknowledged", connection.unacknowledged);
             json.member("in_flight", connection.in_flight);
             json.member("delivered", connection.delivered);
+            json.member("writable_bytes", connection.writable_bytes);
             json.member("queued_segments", connection.queued_segments);
             json.member("reported_bytes", connection.reported_bytes);
             json.member("lost_bytes", connection.lost_bytes);
@@ -204,7 +205,10 @@ namespace aloe::scenario {
         auto& tcp = harness_.tcp();
         CapturedLine captured{.line                 = event.line,
                               .nodes_available      = tcp.nodes_available(),
-                              .send_nodes_available = tcp.send_nodes_available()};
+                              .send_nodes_available = tcp.send_nodes_available(),
+                              .pending_timers       = harness_.wheel().pending(),
+                              .rtt_samples          = tcp.counters().rtt_samples,
+                              .reordering_seen      = tcp.counters().reordering_seen};
         captured.unreachable.assign(unreachable.begin(), unreachable.end());
         const std::optional<wire::TcpSequence> isn = peer.stack_isn();
         for (const Live& bound : live) {
@@ -220,6 +224,7 @@ namespace aloe::scenario {
                                       .unacknowledged       = connection.unacknowledged(),
                                       .in_flight            = connection.in_flight(),
                                       .delivered            = connection.delivered(),
+                                      .writable_bytes       = connection.writable_bytes(),
                                       .queued_segments      = connection.queued_segments(),
                                       .reported_bytes       = connection.reported_bytes(),
                                       .lost_bytes           = connection.lost_bytes(),
@@ -286,6 +291,9 @@ namespace aloe::scenario {
             json.open('{');
             json.member("nodes_available", line.nodes_available);
             json.member("send_nodes_available", line.send_nodes_available);
+            json.member("pending_timers", line.pending_timers);
+            json.member("rtt_samples", line.rtt_samples);
+            json.member("reordering_seen", line.reordering_seen);
             json.close('}');
             json.key("connections");
             json.open('[');

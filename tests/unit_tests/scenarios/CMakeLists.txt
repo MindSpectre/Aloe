@@ -69,3 +69,13 @@ set_tests_properties(${UNIT_TESTING_TARGET}.ScenarioCapture.PassiveOpen
         ${UNIT_TESTING_TARGET}.ScenarioCapture.FailsCleanlyOnAThrow
         PROPERTIES LABELS "unit"
 )
+
+# Compare each successful scenario step against the same script with both ACK shortcuts disabled.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_executable(${UNIT_TESTING_TARGET}.AckReference scenario_main.cpp)
+target_compile_definitions(${UNIT_TESTING_TARGET}.AckReference PRIVATE ALOE_SCENARIOS_DIR="${CMAKE_SOURCE_DIR}/tests/scenarios")
+target_link_libraries(${UNIT_TESTING_TARGET}.AckReference PRIVATE Aloe::Fixtures::Scenario::AckReference GTest::gtest)
+add_test(NAME ${UNIT_TESTING_TARGET}.AckEquivalence
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/compare_acks.py
+        $<TARGET_FILE:${UNIT_TESTING_TARGET}.Scenarios> $<TARGET_FILE:${UNIT_TESTING_TARGET}.AckReference>)
+set_tests_properties(${UNIT_TESTING_TARGET}.AckEquivalence PROPERTIES LABELS "unit")

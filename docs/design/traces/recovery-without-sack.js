@@ -188,8 +188,8 @@ Aloe.trace({
     {
       "lane": "ack",
       "from": "peer",
-      "call": "AckProcessor::update_recovery",
-      "at": "common/tcp/stack/detail/ack_processor.hpp",
+      "call": "AckRecovery::update_recovery",
+      "at": "common/tcp/stack/detail/ack_recovery.hpp",
       "text": "The third duplicate. In Open, without SACK, the third is the signal (RFC 5681's fast retransmit), provided its ACK is past the last episode's point, so one loss is not repaired twice.",
       "wire": {
         "dir": "in",
@@ -427,8 +427,8 @@ Aloe.trace({
     },
     {
       "lane": "ack",
-      "call": "AckProcessor::end_on_this_ack",
-      "at": "common/tcp/stack/detail/ack_processor.hpp",
+      "call": "AckRecovery::end_on_this_ack",
+      "at": "common/tcp/stack/detail/ack_recovery.hpp",
       "text": "9881 covers the recovery point: the episode ends with the window at the target, 4940, and the connection is Open. With nothing in flight the timer stops. PRR spreading a deeper reduction over several ACKs, which this one-hole episode does not need, is what recovery/prr-spreads-the-reduction.pkt shows.",
       "set": {
         "congestion": {

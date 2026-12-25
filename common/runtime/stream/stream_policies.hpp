@@ -7,13 +7,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <utility>
 
 #include <stream_wait.hpp>
 
 namespace aloe::runtime {
+
+    /// A persistent handler consumes this prefix. Only a full span with again set keeps the reader armed.
+    struct ReceiveAction {
+        std::size_t consumed = 0;
+        bool again           = true;
+    };
 
     template <typename Stack>
     class Stream;
@@ -84,6 +92,121 @@ namespace aloe::runtime::detail {
                 return std::unexpected{*op.outcome.error};
             }
             return op.outcome.value;
+        }
+    };
+
+    /// The handler lives in the operation, never in a connection. A direct offer consumes during TCP input.
+    /// An already buffered chunk, including a reassembly result, is visited from start or from the run queue.
+    template <typename Handler, bool Persistent = false>
+    struct ReceivePolicy {
+        using Result               = ReadablePolicy::Result;
+        static constexpr auto kind = WaitKind::Readable;
+
+        Handler handler;
+
+        template <typename Op>
+        [[nodiscard]] static std::optional<WaitOutcome> begin(Op& op) noexcept {
+            if constexpr (!Persistent) {
+                if (const auto now = ReadablePolicy::begin(op)) {
+                    if (now->error) {
+                        return now;
+                    }
+                    op.owner->begin_inline(op);
+                    std::ignore = buffered(op);
+                    return op.outcome;
+                }
+            }
+            return std::nullopt;
+        }
+
+        /// Visit an existing backlog after installing both stop callbacks. A persistent operation can
+        /// outlive this visit. Give the shard a chance to run other tasks between buffered chunks.
+        template <typename Op>
+            requires Persistent
+        static void after_park(Op& op) noexcept {
+            if (op.phase == StreamWait::Phase::Parked) {
+                if (const auto now = ReadablePolicy::begin(op)) {
+                    op.owner->queue(op, *now);
+                }
+            }
+        }
+
+        template <typename Op>
+        [[nodiscard]] static bool resume(Op& op) noexcept {
+            // Only a readable wake resumes here. The level can change before this turn.
+            if (const auto now = ReadablePolicy::begin(op)) {
+                if (now->error) {
+                    op.outcome = *now;
+                    return true;
+                }
+                if (!buffered(op)) {
+                    return true;
+                }
+                if (const auto next = ReadablePolicy::begin(op)) {
+                    if (next->error) {
+                        op.outcome = *next;
+                        return true;
+                    }
+                    op.owner->queue(op, *next);
+                    return false;
+                }
+            }
+            op.owner->park(op);
+            return false;
+        }
+
+        template <typename Op>
+        [[nodiscard]] static Result result(const Op& op) noexcept {
+            return ReadablePolicy::result(op);
+        }
+
+        template <typename Op>
+        static std::size_t direct(StreamWait& wait, const std::span<const std::byte> bytes) noexcept {
+            auto& op          = static_cast<Op&>(wait);
+            const auto action = visit(op, bytes);
+            // Full persistent offers leave the wait parked without a queue push or phase write.
+            if (!action.again) {
+                op.owner->finish_direct(op, action.consumed);
+            }
+            return action.consumed;
+        }
+
+    private:
+        template <typename Op>
+        static ReceiveAction visit(Op& op, const std::span<const std::byte> bytes) noexcept {
+            auto& c = op.owner->tcp().connection(op.index);
+            ReceiveAction action;
+            if constexpr (Persistent) {
+                action = std::invoke(op.policy.handler, c, std::span{bytes});
+            } else {
+                action = {.consumed = std::invoke(op.policy.handler, c, std::span{bytes}), .again = false};
+            }
+            assert(action.consumed <= bytes.size() && "receive consumed more than offered");
+            if (action.consumed != bytes.size()) {
+                action.again = false;
+                if (action.consumed > bytes.size()) {
+                    action.consumed = 0;
+                }
+            }
+            return action;
+        }
+
+        template <typename Op>
+        static bool buffered(Op& op) noexcept {
+            auto& c           = op.owner->tcp().connection(op.index);
+            const auto action = visit(op, c.unread().front());
+            // Release unlinks this wait even for an inline offer. A plain stop keeps it
+            // linked, so the prefix still counts. Never consume on a replacement connection.
+            if (!op.active || !c.owned()) {
+                op.outcome = {.stopped = true};
+                return false;
+            }
+            // A stop cannot undo a committed reply or the handler's consumption.
+            if (action.consumed != 0) {
+                c.consume(action.consumed);
+            }
+            op.outcome.value = action.consumed;
+            return action.again && !op.outcome.stopped;
         }
     };
 
@@ -320,7 +443,7 @@ namespace aloe::runtime::detail {
         template <typename Op>
         void abandon(Op& op) noexcept {
             core::force_non_static(this);
-            if (op.phase == StreamWait::Phase::Queued && !op.outcome.error && !op.outcome.stopped) {
+            if (op.phase == StreamWait::Phase::ResumeQueued && !op.outcome.error && !op.outcome.stopped) {
                 op.owner->release(static_cast<std::uint32_t>(op.outcome.value));
             }
         }

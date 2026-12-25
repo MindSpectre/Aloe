@@ -522,6 +522,32 @@ TEST_P(TcpUndoBrick, APartialAckThatAnswersAnOriginalRecordsReorderingAndWaitsFo
     EXPECT_EQ(counters().recoveries, 1U);
 }
 
+TEST_P(TcpUndoBrick, APartialAckWaitingForAResendRestartsTheRetransmissionTimer) {
+    auto* c = open_passive(peer_, 10ms);
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(send(*c, 8, sent));
+    advance(10ms);
+    receive(peer_.sack(at(0), Blocks{range(400, 700)}));
+    ASSERT_EQ(collect().size(), 3U);
+
+    // At 24 ms the ACK answers the original, with two resends still out. The ACK holds
+    // detection and resends but moves SND.UNA, so the remaining flight gets a fresh RTO.
+    advance(4ms);
+    peer_.see(sent[0]);
+    receive(ack_of(at(100)));
+    ASSERT_EQ(c->recovery_state(), RecoveryState::Recovery);
+    ASSERT_EQ(counters().undos_original_ack, 0U);
+    ASSERT_TRUE(collect().empty());
+    ASSERT_EQ(c->rto(), 210500us);
+    advance(210ms);
+    EXPECT_TRUE(collect().empty()) << "past the old deadline at 230 ms";
+    advance(1ms);
+    const auto expired = collect();
+    ASSERT_EQ(expired.size(), 1U) << "235 ms, the first tick after 24 + 210.5";
+    EXPECT_EQ(expired.front().tcp->sequence, at(100));
+    EXPECT_EQ(c->recovery_state(), RecoveryState::Loss);
+}
+
 // The ACK that undoes moves none of RACK's state (both resends it frees are skipped, their echo being older), so it is
 // the undo that makes RACK look at the queue again.
 TEST_P(TcpUndoBrick, ALossBehindAReorderingStartsANewEpisodeAfterTheUndo) {

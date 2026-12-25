@@ -101,7 +101,7 @@ Aloe.trace({
       "from": "peer",
       "call": "Receiver::receive_synchronized",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "Bytes 2001 to 3001 arrive; 1001 to 2001 are missing. The sequence check finds the payload above RCV.NXT and inside the edge: above a gap. Its ACK is checked as any other, then receive_above_gap.",
+      "text": "Bytes 2001 to 3001 arrive while 1001 to 2001 are missing. The sequence number differs from RCV.NXT, so the receiver uses the general sequence check. The payload fits inside the edge above a gap. Its ACK is checked as any other, then receive_above_gap.",
       "wire": {
         "dir": "in",
         "segment": "P. 2001:3001(1000) ack 1 win 512 <nop,nop,TS val 100 ecr 0>"

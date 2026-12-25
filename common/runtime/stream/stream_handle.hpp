@@ -3,10 +3,12 @@
 #include <aloe/core>
 #include <aloe/stream>
 #include <aloe/tcp>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 #include <stream_policies.hpp>
@@ -47,7 +49,6 @@ namespace aloe::runtime {
         Stream(Streams<Stack>& owner, const std::uint32_t slot) noexcept
             : owner_{&owner},
               index_{slot} {
-            owner.own(slot);
         }
 
         Stream(Stream&& other) noexcept
@@ -102,6 +103,11 @@ namespace aloe::runtime {
         [[nodiscard]] bool commit(const std::size_t count) noexcept {
             return connection().commit(count);
         }
+        /// Write one complete segment in place on this shard. The span expires on return from the writer.
+        template <tcp::IsPayloadWriter Writer>
+        [[nodiscard]] bool try_send(const std::size_t count, Writer&& write) noexcept {
+            return connection().try_send(count, std::forward<Writer>(write));
+        }
         [[nodiscard]] Sequence committed() const noexcept {
             return connection().committed();
         }
@@ -136,6 +142,35 @@ namespace aloe::runtime {
         [[nodiscard]] detail::StreamSender<Stack, detail::ReadablePolicy> readable(const std::size_t count) noexcept {
             return {owner_, index_, count, {}};
         }
+        /// Run handler(connection, bytes) once on the next contiguous span. It may reply synchronously
+        /// and returns the consumed prefix length. Only the count crosses the suspension point.
+        /// Shares the read slot with readable(). The span expires when the handler returns.
+        template <typename Handler>
+            requires std::is_nothrow_invocable_v<std::decay_t<Handler>&, ConnectionType&, std::span<const std::byte>> &&
+                     std::same_as<
+                         std::invoke_result_t<std::decay_t<Handler>&, ConnectionType&, std::span<const std::byte>>,
+                         std::size_t> &&
+                     std::is_nothrow_move_constructible_v<std::decay_t<Handler>>
+        [[nodiscard]] auto
+        receive(Handler&& handler) noexcept(std::is_nothrow_constructible_v<std::decay_t<Handler>, Handler&&>) {
+            using Policy = detail::ReceivePolicy<std::decay_t<Handler>>;
+            return detail::StreamSender<Stack, Policy>{owner_, index_, 1, Policy{std::forward<Handler>(handler)}};
+        }
+
+        /// Stay armed across full spans until the handler stops or leaves a suffix. Returns the final
+        /// offer's consumed count. Shares one read slot with receive() and readable().
+        template <typename Handler>
+            requires std::is_nothrow_invocable_v<std::decay_t<Handler>&, ConnectionType&, std::span<const std::byte>> &&
+                     std::same_as<
+                         std::invoke_result_t<std::decay_t<Handler>&, ConnectionType&, std::span<const std::byte>>,
+                         ReceiveAction> &&
+                     std::is_nothrow_move_constructible_v<std::decay_t<Handler>>
+        [[nodiscard]] auto
+        receive_each(Handler&& handler) noexcept(std::is_nothrow_constructible_v<std::decay_t<Handler>, Handler&&>) {
+            using Policy = detail::ReceivePolicy<std::decay_t<Handler>, true>;
+            return detail::StreamSender<Stack, Policy>{owner_, index_, 1, Policy{std::forward<Handler>(handler)}};
+        }
+
         /// Wait for at least `count` bytes of credit. The threshold must fit in `payload_mss()`.
         [[nodiscard]] detail::StreamSender<Stack, detail::WritablePolicy> writable(const std::size_t count) noexcept {
             return {owner_, index_, count, {}};

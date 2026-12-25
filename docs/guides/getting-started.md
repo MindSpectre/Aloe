@@ -349,6 +349,12 @@ invocation or override them per preset in `CMakePresets.json`. Boolean options t
   their type names none, is `net::StaticNeighbours`; ON by default. OFF makes it `net::LearnedNeighbours`. It moves
   that alias and nothing else: every test, fixture, example and the benchmark names its policy, so both bricks are
   built and tested either way, and a build with it off passes the same tests
+- `USE_TCP_LAST_FLOW_CACHE` is OFF by default. If a shard often receives several consecutive
+  segments for the same connection, configure with
+  `cmake --preset release -DUSE_TCP_LAST_FLOW_CACHE=ON` and rebuild. This enables one cached
+  flow per TCP receiver in both the brick and the runtime. Alternating connections pay for a
+  cache check on every miss. [Compare the traffic patterns](../benchmarks/tick-to-trade.md#reusing-the-last-indexed-flow-on-2026-12-22)
+  before enabling it. Set the option back to `OFF` and rebuild to remove the check and cached pointer.
 - `DEFAULT_ICMP_ERROR_POLICY` accepts `FAIL_FAST` (the default) or `IGNORE`. Configure with
   `cmake --preset release -DDEFAULT_ICMP_ERROR_POLICY=IGNORE` and rebuild to omit ICMP error
   collection, TCP correlation and runtime forwarding in stacks that use the defaults. ICMP echo

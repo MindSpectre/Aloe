@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -80,4 +81,39 @@ TEST(Checksum, CompletesAnL4ChecksumFromThePseudoHeaderSumLikeACard) {
     const std::uint32_t pseudo =
         aloe::wire::ipv4_pseudo_header_sum(source, destination, aloe::wire::Ipv4Protocol::Udp, 12);
     EXPECT_EQ(aloe::wire::checksum_finish(aloe::wire::checksum_add(pseudo, segment)), 0);
+}
+
+namespace {
+    // Compute the unfolded sum independently of wire's byte loads, including an odd last byte.
+    constexpr std::uint32_t reference_sum(std::uint32_t seed, const std::span<const std::byte> bytes) {
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            seed += std::to_integer<std::uint32_t>(bytes[i]) << (i % 2 == 0 ? 8U : 0U);
+        }
+        return seed;
+    }
+
+    static_assert(aloe::wire::checksum_add(37, ipv4_header) == reference_sum(37, ipv4_header));
+}  // namespace
+
+TEST(Checksum, UnalignedLengthsAndSeedsMatchTheUnfoldedByteSum) {
+    std::array<std::byte, 320> data{};
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<std::byte>((i * 73U + i / 5U) & 0xffU);
+    }
+    for (std::size_t offset = 0; offset < 32; ++offset) {
+        for (std::size_t length = 0; length <= 257; ++length) {
+            const auto bytes         = std::span{data}.subspan(offset, length);
+            const std::uint32_t seed = 0xffff1234U;
+            EXPECT_EQ(aloe::wire::checksum_add(seed, bytes), reference_sum(seed, bytes))
+                << "offset " << offset << " length " << length;
+        }
+    }
+}
+
+TEST(Checksum, LargeSumsMatchModulo32BitsIncludingCarryAndOddTails) {
+    std::vector<std::byte> data(262147, std::byte{0xff});
+    for (const auto size : {1447U, 1448U, 1500U, 9001U, 65535U, 65536U, 131075U, 262145U}) {
+        const auto bytes = std::span{data}.subspan(1, size);
+        EXPECT_EQ(aloe::wire::checksum_add(0x12345678U, bytes), reference_sum(0x12345678U, bytes)) << size;
+    }
 }

@@ -86,21 +86,21 @@ Aloe.trace({
       "from": "ipv4",
       "call": "Stack::process",
       "at": "common/tcp/stack/tcp_stack.hpp",
-      "text": "The TCP brick takes the list and records the stamp."
+      "text": "This trace uses queued delivery. The TCP brick takes the list and records the stamp. TcpOptions::parse_aligned_timestamps returns the timestamp value and echo to the receiver. After PAWS, it recognizes PSH and ACK at RCV.NXT with 1000 bytes inside the window and skips the general sequence check. The optional third argument to process offers eligible in-order bytes directly to a callback."
     },
     {
       "lane": "receiver",
       "from": "stack",
       "call": "Receiver::receive_synchronized",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "The flow table finds the connection, Established. PAWS passes (TS 100 is not older than TS.Recent), and the sequence check finds the payload at RCV.NXT and inside the edge: in order. Its ACK of 1 is acceptable and moves nothing on the send side, where nothing is in flight.",
+      "text": "The receiver finds the established connection. It can reuse its last slot when that slot is indexed and the remote address and both ports match. PAWS passes (TS 100 is not older than TS.Recent), and the sequence check finds the payload at RCV.NXT and inside the edge: in order. Its ACK of 1 is acceptable and moves nothing on the send side, where nothing is in flight.",
       "see": "docs/architecture/tcp.md#design-notes"
     },
     {
       "lane": "receiver",
       "call": "ReceiveQueue::hold",
       "at": "common/tcp/connection/detail/receive_queue.hpp",
-      "text": "receive_payload checks that the peer has not closed, that nothing waits above a gap and that the connection holds fewer than receive_segments packets. The first packet uses the connection's reserved node. hold() records its payload length and offset of 66 bytes, leaving the shared pool untouched. RCV.NXT and the unread count move by 1000. Nothing was copied.",
+      "text": "receive_payload checks that the peer has not closed, that nothing waits above a gap and that the connection holds fewer than receive_segments packets. With queued delivery, hold() moves the packet handle into the connection's reserved node and records the payload length and offset of 66 bytes. A direct handler consuming all the bytes would leave the reserve untouched. RCV.NXT and the unread count move by 1000. Nothing was copied.",
       "set": {
         "packets": {
           "P1": "1000 bytes · receive queue, held at offset 66"

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace aloe::runtime::detail {
 
@@ -20,22 +21,25 @@ namespace aloe::runtime::detail {
         bool stopped      = false;
     };
 
-    /**
-     * @brief A parked or queued stream operation: a loop::Work the shard runs, with what the owner
-     * needs to complete it from a wake pass without calling into the receiver.
-     *
-     * The derived operation state sets `run` (its completion) and `drop_callbacks` (resetting the
-     * stop callbacks it registered). Phases: Parked on a slot's kind pointer and the slot's active
-     * list; Queued once detached from the kind pointer and pushed onto the run queue, still on the
-     * active list so a release can turn the outcome into stopped; Completed when run.
-     */
+    /// A stream operation is caller-owned. Phase describes what runs next. Active
+    /// membership separately tells release which waits still belong to the slot.
     struct StreamWait : loop::Work {
-        enum class Phase : std::uint8_t { Idle, Parked, Queued, Completed };
+        enum class Phase : std::uint8_t {
+            Idle,
+            Parked,            ///< Installed in the slot or listener. Direct offers run while parked.
+            ResumeQueued,      ///< The ready pass must recheck the level or retry the operation.
+            Running,           ///< Inline buffered visit or executing a queued resume.
+            CompletionQueued,  ///< Only the final outcome remains. Stop can still replace it.
+            Completed,
+        };
         using Drop = void (*)(StreamWait&) noexcept;
 
-        StreamWait(const loop::Work::Function complete, const Drop drop) noexcept
+        using Offer = std::size_t (*)(StreamWait&, std::span<const std::byte>) noexcept;
+
+        StreamWait(const loop::Work::Function complete, const Drop drop, const Offer direct) noexcept
             : loop::Work{complete},
-              drop_callbacks{drop} {
+              drop_callbacks{drop},
+              offer{direct} {
         }
 
         Phase phase           = Phase::Idle;
@@ -43,7 +47,8 @@ namespace aloe::runtime::detail {
         std::uint32_t index   = 0;  ///< The connection slot; for Accept, the listener's port.
         std::size_t threshold = 0;  ///< Bytes for Readable and Writable, the sequence value for Acked.
         WaitOutcome outcome{};
-        Drop drop_callbacks     = nullptr;
+        Drop drop_callbacks = nullptr;
+        const Offer offer;  ///< A capability of the operation, fixed even during detachment.
         StreamWait* next_active = nullptr;
         StreamWait* prev_active = nullptr;
         bool active             = false;  ///< On a slot's active list.

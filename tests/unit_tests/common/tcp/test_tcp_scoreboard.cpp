@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <random>
 #include <span>
@@ -347,6 +348,149 @@ namespace {
 
 }  // namespace
 
+TEST_F(TcpScoreboard, EmplaceSpendsOnlySharedNodesAndDoesNotTouchThePacketOnRefusal) {
+    Pool slots{2};
+    ASSERT_TRUE(queue.reserve_fin(slots));
+    auto packet      = framed(40);
+    const auto first = queue.emplace(slots, [](Entry& node) noexcept {
+        node.first   = TcpSequence{1000};
+        node.payload = 20;
+        node.length  = 20;
+    });
+    ASSERT_TRUE(first);
+    EXPECT_FALSE(queue.emplace(slots, [&](Entry& node) noexcept { node.packet = std::move(packet); }));
+    EXPECT_FALSE(packet.empty());
+    EXPECT_EQ(queue.size(), 1U);
+    EXPECT_EQ(slots.reserved(), 1U);
+    queue.drop(slots);
+    EXPECT_EQ(slots.available(), 2U);
+}
+
+TEST_F(TcpScoreboard, ARecycledNodeIsBlankEvenWhenTheDeviceStillHoldsBothLoans) {
+    Pool slots{1};
+    const auto initial = buffers.available();
+    auto original      = framed(20);
+    auto copy          = framed(20);
+    auto first_loan    = original.lend();
+    auto copy_loan     = copy.lend();
+    const auto first   = queue.emplace(slots, [&](Entry& node) noexcept {
+        node.packet            = std::move(original);
+        node.copy              = std::move(copy);
+        node.first             = TcpSequence{1000};
+        node.payload           = 20;
+        node.length            = 20;
+        node.transmits         = 2;
+        node.framed            = true;
+        node.submitted.length  = 60;
+        node.copy_payload      = 20;
+        node.delivered_at_send = 5;
+        node.app_limited       = true;
+        node.mark_resent       = true;
+    });
+    ASSERT_TRUE(first);
+    queue.pop_back(slots, no_node);
+    EXPECT_EQ(buffers.available(), initial - 2);
+    ASSERT_TRUE(queue.reserve_fin(slots));
+    const auto fin = queue.emplace_fin(slots, [](Entry& node) noexcept {
+        EXPECT_TRUE(node.packet.empty());
+        EXPECT_TRUE(node.copy.empty());
+        EXPECT_EQ(node.next, no_node);
+        EXPECT_EQ(node.length, 0U);
+        EXPECT_EQ(node.payload, 0U);
+        EXPECT_EQ(node.transmits, 0U);
+        EXPECT_FALSE(node.framed);
+        EXPECT_EQ(node.submitted.length, 0U);
+        EXPECT_EQ(node.copy_payload, 0U);
+        EXPECT_EQ(node.delivered_at_send, 0U);
+        EXPECT_FALSE(node.app_limited);
+        EXPECT_FALSE(node.mark_resent);
+        node.length = 1;
+        node.flags  = aloe::wire::TcpFlags{aloe::wire::TcpFlag::Fin};
+    });
+    EXPECT_EQ(fin, first);
+    EXPECT_EQ(buffers.available(), initial - 2);
+    first_loan = aloe::fabric::Packet{};
+    EXPECT_EQ(buffers.available(), initial - 1);
+    copy_loan = aloe::fabric::Packet{};
+    EXPECT_EQ(buffers.available(), initial);
+    EXPECT_EQ(slots.reserved(), 0U);
+    EXPECT_EQ(queue.size(), 1U);
+    queue.drop(slots);
+    EXPECT_EQ(slots.available(), 1U);
+}
+
+TEST_F(TcpScoreboard, OneObserverSurvivesSingleAndCumulativeRetirement) {
+    auto visit = [this, index = std::make_unique<unsigned>(0)](const Entry& node) noexcept {
+        EXPECT_EQ(node.first.value, 1000U + 100U * *index);
+        ++*index;
+        called.push_back(node.first.value);
+    };
+    now                                += std::chrono::milliseconds{1};
+    const auto first                    = push(1000, 100);
+    pool.node(first).delivered_at_send  = 37;
+    pool.node(first).app_limited        = true;
+    const auto one                      = queue.acknowledge(pool, TcpSequence{1100}, TcpSequence{1000}, visit);
+    EXPECT_EQ(one.length, 100U);
+    EXPECT_FALSE(one.resent);
+    EXPECT_EQ(one.sent, now);
+    EXPECT_EQ(one.newest_sent, now);
+    EXPECT_EQ(one.delivered_at_send, 37U);
+    EXPECT_TRUE(one.app_limited);
+    EXPECT_EQ(queue.delivered(), 100U);
+    std::ignore    = push(1100, 100);
+    std::ignore    = push(1200, 100);
+    const auto two = queue.acknowledge(pool, TcpSequence{1300}, TcpSequence{1100}, visit);
+    EXPECT_EQ(two.length, 200U);
+    EXPECT_EQ(queue.delivered(), 300U);
+    EXPECT_EQ(called, (std::vector<std::uint32_t>{1000, 1100, 1200}));
+    EXPECT_TRUE(queue.empty());
+    EXPECT_EQ(pool.available(), pool.capacity());
+}
+
+TEST_F(TcpScoreboard, CumulativeRetirementSamplesTheFirstAndLastEntriesInSequenceOrder) {
+    now                               += std::chrono::milliseconds{1};
+    const auto oldest                  = now;
+    std::ignore                        = push(1000, 100);
+    now                               += std::chrono::milliseconds{1};
+    const auto middle                  = push(1100, 100);
+    now                               += std::chrono::milliseconds{1};
+    const auto newest                  = now;
+    const auto last                    = push(1200, 100);
+    pool.node(last).delivered_at_send  = 73;
+    pool.node(last).app_limited        = true;
+
+    std::ignore  = report(B(1200, 1300));
+    now         += std::chrono::milliseconds{1};
+    resend(middle);  // The last transmission in time belongs to the middle entry.
+    const auto freed = acknowledge(1300, 1000);
+    EXPECT_EQ(freed.length, 300U);
+    EXPECT_TRUE(freed.resent);
+    EXPECT_EQ(freed.sent, oldest);
+    EXPECT_EQ(freed.newest_sent, newest);
+    EXPECT_EQ(freed.delivered_at_send, 73U);
+    EXPECT_TRUE(freed.app_limited);
+    EXPECT_EQ(called, (std::vector<std::uint32_t>{1200, 1000, 1100})) << "the SACK already observed the last entry";
+    EXPECT_EQ(queue.delivered(), 300U);
+    EXPECT_TRUE(queue.empty());
+    EXPECT_EQ(pool.available(), pool.capacity());
+}
+
+TEST_F(TcpScoreboard, APartialAckDeliversThePrefixBeforeRetiringTheWholeEntry) {
+    std::ignore       = push(1000, 100);
+    const auto prefix = acknowledge(1040, 1000);
+    EXPECT_EQ(prefix.length, 0U);
+    EXPECT_EQ(queue.delivered(), 40U);
+    EXPECT_EQ(queue.size(), 1U);
+    EXPECT_TRUE(called.empty());
+
+    const auto rest = acknowledge(1100, 1040);
+    EXPECT_EQ(rest.length, 100U);
+    EXPECT_EQ(queue.delivered(), 100U) << "only the remaining 60 bytes were newly delivered";
+    EXPECT_EQ(called, (std::vector<std::uint32_t>{1000}));
+    EXPECT_TRUE(queue.empty());
+    EXPECT_EQ(pool.available(), pool.capacity());
+}
+
 TEST_F(TcpScoreboard, ABlockMarksTheEntriesItCoversWhole) {
     push_five();
     const Queue::Reported reported = report(B(1100, 1300));
@@ -660,6 +804,17 @@ TEST_F(TcpScoreboard, LastSentSkipsAFinThatNeverLeft) {
     EXPECT_EQ(queue.last_sent(pool), fin);
 }
 
+TEST_F(TcpScoreboard, SingleEntryRetirementCountsPayloadAcrossSequenceZero) {
+    std::ignore      = push(0xfffffff0U, 32);
+    const auto freed = acknowledge(0x10U, 0xfffffff0U);
+    EXPECT_EQ(freed.length, 32U);
+    EXPECT_EQ(queue.delivered(), 32U);
+    EXPECT_EQ(queue.highest_reported(), TcpSequence{0x10U});
+    EXPECT_EQ(called, (std::vector<std::uint32_t>{0xfffffff0U}));
+    EXPECT_TRUE(queue.empty());
+    EXPECT_EQ(pool.available(), pool.capacity());
+}
+
 TEST_F(TcpScoreboard, WrapsAcrossTheTopOfTheSequenceSpace) {
     for (std::uint32_t position = 0; position < 5; ++position) {
         nodes[position] = push(0xffffff80U + (position * 0x40U), 0x40);
@@ -797,13 +952,16 @@ TEST_P(TcpScoreboardBrick, AReportedHeadAcknowledgedInPartAndResentKeepsTheTotal
     auto* c = open_and_send();
     ASSERT_NE(c, nullptr);
     receive(peer_.sack(at(0), Blocks{range(100, 200)}));
+    EXPECT_EQ(c->delivered(), 100U);
     receive(ack_of(at(150)));  // inside the reported entry, which the ACK leaves at the head
     ASSERT_TRUE(tcp_->sent_segment(*c, 0).reported);
+    EXPECT_EQ(c->delivered(), 200U) << "the cumulative ACK adds only the first 100 bytes";
     EXPECT_EQ(c->reported_bytes(), 50U) << "what no cumulative ACK has covered";
     EXPECT_EQ(c->in_flight(), 300U) << "350 outstanding, 50 of them reported";
     advance(std::chrono::milliseconds{200});  // the short RTO of reneging resends the head, trimmed to what it lacks
     const auto resent = collect();
     ASSERT_EQ(resent.size(), 1U);
+    EXPECT_EQ(c->delivered(), 200U) << "clearing SACK marks preserves the delivery count";
     EXPECT_EQ(resent[0].tcp->sequence, at(150));
     EXPECT_EQ(tcp_->sent_segment(*c, 0).first, at(150));
     EXPECT_EQ(c->reported_bytes(), 0U) << "a reported head at the RTO is reneging: the received marks are cleared";
@@ -812,6 +970,7 @@ TEST_P(TcpScoreboardBrick, AReportedHeadAcknowledgedInPartAndResentKeepsTheTotal
     // The peer got the resend: its ACK echoes the resend's timestamp, not the SYN-ACK's, so it answers no original.
     peer_.see(resent[0]);
     receive(ack_of(at(500)));
+    EXPECT_EQ(c->delivered(), 550U) << "the final 350 bytes include 50 credited again after reneging";
     EXPECT_EQ(c->queued_segments(), 0U);
     EXPECT_EQ(c->reported_bytes(), 0U) << "nothing left in the totals once every entry is freed";
     EXPECT_EQ(c->in_flight(), 0U);

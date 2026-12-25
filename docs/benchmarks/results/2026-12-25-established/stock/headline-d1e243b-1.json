@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "machine": {"cpu": "AMD Ryzen 5 7600X 6-Core Processor", "cpus": 12, "smt": "on", "governor": "performance", "clocksource": "tsc", "kernel": "7.3.10-200.fc44.x86_64", "hugepages_free": 63},
+  "run": {"command": "./tick_to_trade-d1e243b --topology both --hop --out headline-d1e243b-1.json", "revision": "d1e243b", "build": "Release", "timestamp": "2026-12-25T12:07:13Z", "tsc_ghz": 4.700, "rounds": 100000, "warmup": 10000, "gap_ns": 0, "stack_core": "2", "peer_core": "3", "no_huge": false},
+  "rows": [
+    {"round": "tick", "level": "floor", "topology": "cross-core", "payload": 64, "metric": "round", "count": 100000, "min": 179, "p50": 239, "p90": 269, "p99": 299, "p999": 529, "max": 21339},
+    {"round": "tick", "level": "floor", "topology": "cross-core", "payload": 256, "metric": "round", "count": 100000, "min": 329, "p50": 399, "p90": 419, "p99": 459, "p999": 739, "max": 22269},
+    {"round": "tick", "level": "floor", "topology": "cross-core", "payload": 1024, "metric": "round", "count": 100000, "min": 889, "p50": 999, "p90": 1019, "p99": 1199, "p999": 3149, "max": 7069},
+    {"round": "tick", "level": "floor", "topology": "cross-core", "payload": 1448, "metric": "round", "count": 100000, "min": 1209, "p50": 1269, "p90": 1339, "p99": 1559, "p999": 3719, "max": 14829},
+    {"round": "tick", "level": "floor", "topology": "same-core", "payload": 64, "metric": "round", "count": 100000, "min": 89, "p50": 99, "p90": 109, "p99": 149, "p999": 229, "max": 5019},
+    {"round": "tick", "level": "floor", "topology": "same-core", "payload": 256, "metric": "round", "count": 100000, "min": 229, "p50": 239, "p90": 249, "p99": 319, "p999": 479, "max": 4199},
+    {"round": "tick", "level": "floor", "topology": "same-core", "payload": 1024, "metric": "round", "count": 100000, "min": 789, "p50": 799, "p90": 809, "p99": 899, "p999": 1799, "max": 13869},
+    {"round": "tick", "level": "floor", "topology": "same-core", "payload": 1448, "metric": "round", "count": 100000, "min": 1109, "p50": 1119, "p90": 1139, "p99": 1229, "p999": 3509, "max": 15189},
+    {"round": "tick", "level": "level0", "topology": "cross-core", "payload": 64, "metric": "round", "count": 100000, "min": 339, "p50": 399, "p90": 479, "p99": 619, "p999": 1089, "max": 15769},
+    {"round": "tick", "level": "level0", "topology": "cross-core", "payload": 256, "metric": "round", "count": 100000, "min": 489, "p50": 559, "p90": 709, "p99": 859, "p999": 1499, "max": 14569},
+    {"round": "tick", "level": "level0", "topology": "cross-core", "payload": 1024, "metric": "round", "count": 100000, "min": 1079, "p50": 1209, "p90": 1409, "p99": 1669, "p999": 4069, "max": 25839},
+    {"round": "tick", "level": "level0", "topology": "cross-core", "payload": 1448, "metric": "round", "count": 100000, "min": 1399, "p50": 1519, "p90": 1659, "p99": 1949, "p999": 4719, "max": 17469},
+    {"round": "tick", "level": "level0", "topology": "same-core", "payload": 64, "metric": "round", "count": 100000, "min": 239, "p50": 269, "p90": 289, "p99": 519, "p999": 609, "max": 5679},
+    {"round": "tick", "level": "level0", "topology": "same-core", "payload": 256, "metric": "round", "count": 100000, "min": 389, "p50": 419, "p90": 439, "p99": 689, "p999": 1069, "max": 15529},
+    {"round": "tick", "level": "level0", "topology": "same-core", "payload": 1024, "metric": "round", "count": 100000, "min": 979, "p50": 1009, "p90": 1039, "p99": 1329, "p999": 3119, "max": 14079},
+    {"round": "tick", "level": "level0", "topology": "same-core", "payload": 1448, "metric": "round", "count": 100000, "min": 1299, "p50": 1329, "p90": 1349, "p99": 1649, "p999": 3939, "max": 8589},
+    {"round": "tick", "level": "level1", "topology": "cross-core", "payload": 64, "metric": "round", "count": 100000, "min": 369, "p50": 439, "p90": 469, "p99": 689, "p999": 1279, "max": 13499},
+    {"round": "tick", "level": "level1", "topology": "cross-core", "payload": 256, "metric": "round", "count": 100000, "min": 519, "p50": 589, "p90": 619, "p99": 829, "p999": 1679, "max": 15339},
+    {"round": "tick", "level": "level1", "topology": "cross-core", "payload": 1024, "metric": "round", "count": 100000, "min": 1109, "p50": 1239, "p90": 1409, "p99": 1649, "p999": 4239, "max": 28969},
+    {"round": "tick", "level": "level1", "topology": "cross-core", "payload": 1448, "metric": "round", "count": 100000, "min": 1439, "p50": 1569, "p90": 1729, "p99": 1989, "p999": 4719, "max": 34999},
+    {"round": "gateway", "level": "floor", "topology": "cross-core", "payload": 128, "metric": "round", "count": 100000, "min": 59, "p50": 59, "p90": 69, "p99": 79, "p999": 119, "max": 8659},
+    {"round": "gateway", "level": "floor", "topology": "same-core", "payload": 128, "metric": "round", "count": 100000, "min": 19, "p50": 29, "p90": 39, "p99": 49, "p999": 79, "max": 2929},
+    {"round": "gateway", "level": "level0", "topology": "cross-core", "payload": 128, "metric": "round", "count": 100000, "min": 119, "p50": 129, "p90": 159, "p99": 209, "p999": 269, "max": 13809},
+    {"round": "gateway", "level": "level0", "topology": "same-core", "payload": 128, "metric": "round", "count": 100000, "min": 89, "p50": 109, "p90": 119, "p99": 169, "p999": 239, "max": 4749},
+    {"round": "gateway", "level": "level1", "topology": "cross-core", "payload": 128, "metric": "round", "count": 100000, "min": 129, "p50": 139, "p90": 149, "p99": 249, "p999": 319, "max": 5759},
+    {"round": "hop", "level": "-", "topology": "cross-core", "payload": 0, "metric": "hop", "count": 100000, "min": 29, "p50": 34, "p90": 49, "p99": 54, "p999": 69, "max": 10709}
+  ]
+}

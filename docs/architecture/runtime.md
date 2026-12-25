@@ -101,9 +101,10 @@ per packet.
   backlog connection is released, which resets it, the record is free for another port, and a handshake still
   in flight is released when it completes. `tcp()` and `context()` reach what it was built over.
 - **`aloe::runtime::Stream<Stack>`** -- a move-only owner of one connection. The synchronous members
-  (`unread`, `consume`, `peer_closed`, `writable_bytes()`, `prepare`, `commit`, `committed`, `acknowledged`,
+  (`unread`, `consume`, `peer_closed`, `writable_bytes()`, `prepare`, `commit`, `try_send(n, writer)`, `committed`, `acknowledged`,
   `unacknowledged`, `events`, `state`, `local`, `remote`, `payload_mss`, `shutdown_write`) forward to the brick's connection. The
-  senders are `readable(n)`, `writable(n)`, `acked(sequence)`, `closed()`, `send(bytes)` and `close()`.
+  senders are `readable(n)`, [`receive(handler)`](#direct-receive), [`receive_each(handler)`](#persistent-receive), `writable(n)`, `acked(sequence)`, `closed()`,
+  `send(bytes)` and `close()`.
   `cancel()`, `deadline(when)` and `release()` go through the owner, and the destructor releases, so a task
   that returns for any reason lets its connection go. The release is the brick's (see the [TCP page](tcp.md)): a task
   that awaited `close()` leaves its connection in `TimeWait` until the wait ends, or `Closed` when the peer closed
@@ -299,12 +300,20 @@ is pushed onto the run queue, so its completion runs on the next step, whether o
 
 ## Stream senders and wait slots
 
-Each sender is a concrete operation state over one wait node, with no allocation and no type erasure. A
-connection's slot holds one parked operation per kind (readable, writable, acked, connected, closed; debug
-builds assert it), a list of its active waits, a stop source, the terminal error once one is seen, and the
-deadline timer. A listener holds one parked accept. `send(bytes)` parks on the writable kind, so a
+Each sender stores its concrete operation state in one wait node. The runtime allocates no callback
+storage separately. A connection's slot holds one parked operation per kind (readable, writable,
+acked, connected, closed), a list of active waits, a generation, a stop source, the terminal error
+once one is seen, and the deadline timer. A listener holds one parked accept. `send(bytes)` parks on the writable kind, so a
 `send(bytes)` and a `writable(n)` do not wait on one connection at once, and `close()` and `closed()` share
-the closed kind the same way.
+the closed kind the same way. `receive(handler)`, `receive_each(handler)` and `readable(n)` share the readable slot.
+Use one reader at a time, including while a completion is queued.
+
+A sender created from a stream records the slot generation immediately. Moving the stream preserves
+that generation. Releasing it advances the generation, even if TCP keeps the underlying connection
+during close. If the sender or its connected operation starts later, it completes stopped inline
+before touching the new connection or invoking a handler. Only `start` checks the generation.
+Once started, a wait uses the active list, including across repeated `receive_each` callbacks.
+`accept` and `connect` acquire a connection of their own and skip this check.
 
 A sender checks the level when it starts: data already unread, credit already open or a terminal state
 already seen completes it inline, without parking and without a run-queue push. Otherwise it parks. `wake`
@@ -325,13 +334,27 @@ An ICMP error that TCP accepts completes a pending `connect()` or an unsatisfied
 release. A failed connect releases its slot before completion, so the caller receives only the error.
 
 Values travel in the value channel as `std::expected<T, stream::Error>`. Cancellation, deadlines and scope
-shutdown use the stopped channel. An operation registers two stop callbacks: one on its receiver's token,
+shutdown use the stopped channel. A parked connection wait registers two stop callbacks, one on its receiver's token,
 which is how scope shutdown reaches it, and one on its slot's stop source, which is how `cancel` and the
 deadline reach every wait of the connection. An operation started after `cancel` completes stopped at once.
 
-The lifetime rules that keep a slot safe to reuse:
+The phase of a stream wait tells the shard what to do next. The slot's active list separately
+tracks which waits still belong to that connection. A queued wait can outlive its slot.
 
-- A wait is parked on its slot's kind pointer and linked on the slot's active list.
+| Phase | What happens next | On stop |
+| --- | --- | --- |
+| `Idle` | Start can finish immediately, run inline or park. | A pre-cancelled start finishes stopped. |
+| `Parked` | A wake detaches the reader. A full direct offer can leave it parked. | Detach and queue one stopped completion. |
+| `ResumeQueued` | The ready pass enters `Running` and calls the policy. | Switch to `CompletionQueued` in the same queue entry. |
+| `Running` | Finish, park again or queue the next buffered chunk. | Finish stopped on the current call stack. |
+| `CompletionQueued` | The ready pass delivers the saved outcome without resuming the policy. | Replace the outcome in place. |
+| `Completed` | The receiver can destroy the operation. | No callbacks remain. |
+
+These rules keep a slot safe to reuse.
+
+- A parked wait occupies its slot's kind pointer and is linked on the slot's active list.
+- A one-shot receive with buffered data joins the active list only for the inline handler.
+  Release can unlink it there. It still completes inline and never occupies the parked pointer.
 - A wake, or a stop request, detaches the parked pointer before queueing, so a second wake cannot queue it
   twice.
 - A queued completion stays on the active list until it runs, so `release` can turn its saved outcome into
@@ -344,6 +367,111 @@ The lifetime rules that keep a slot safe to reuse:
 A `connect` operation owns its pending connection until it hands it over: a refused, timed-out or stopped
 open releases the slot before it completes. An accept that was queued with a connection and then stopped
 gives that connection back to the brick. A reset before `Connected` reports `Refused`; after it, `Reset`.
+
+### Direct receive
+
+Use `co_await stream.receive(handler)` when one contiguous span is enough to make progress. The
+result is `std::expected<std::size_t, aloe::stream::Error>`. The value counts the bytes the handler
+consumed, including zero. `readable(n)` remains the option for a threshold across several chunks.
+
+```cpp
+aloe::runtime::task<void> echo_one_connection(auto stream, aloe::runtime::Scheduler scheduler) {
+    for (;;) {
+        auto read = co_await stream.receive(
+            [](auto& connection, std::span<const std::byte> bytes) noexcept {
+                return connection.try_send(bytes);
+            });
+        if (!read) {
+            if (read.error() == aloe::stream::Error::PeerClosed) {
+                std::ignore = co_await stream.close();
+            }
+            co_return;
+        }
+        if (*read == 0) {
+            if (!(co_await stream.writable(1))) {
+                co_return;
+            }
+            co_await scheduler.schedule();  // allow a later step to reclaim buffers
+        }
+    }
+}
+```
+
+The sender owns the handler, including a move-only handler connected as an rvalue. Each operation
+offers at most one nonempty span. Return a `std::size_t` in `[0, bytes.size()]` from the nonthrowing
+handler. The unconsumed suffix remains available to the next read. TCP segments need not coincide
+with message boundaries. The callback can use the connection's immediate send operations. Never
+retain the span or suspend the handler, call `consume` on these bytes, release the underlying brick
+directly, reenter the loop or drive timers. The example copies the echoed bytes on transmit.
+For a fixed-size reply, use [`connection.try_send(n, writer)`](tcp.md#sending-one-segment-in-place)
+inside the handler. The stream also exposes this synchronous overload. Use `prepare` and `commit`
+when the final length is known only after encoding.
+
+- If bytes are already queued, the handler sees the first chunk and the operation completes inline
+  from start. Returning zero keeps that chunk intact. Arrange progress before retrying.
+- Otherwise the operation parks. `TcpStack::on_receive` calls `Streams::process` on the shard thread.
+  While a receive is parked, this uses [direct TCP delivery](tcp.md#direct-application-delivery).
+  A matching handler can process the packet and commit a reply before the shard's early flush.
+  The operation queues the consumed count. The execution receiver and coroutine run later in
+  `run_once`. The handler itself is synchronous application code, never a scheduler hop.
+- The brick queues data that cannot be offered directly, including reassembly and data with FIN.
+  The wake pass schedules the operation. Its handler then sees the first queued span on the run queue.
+  After the first offer, later packets in the same burst queue until the coroutine reads again.
+  Other connections' ordinary reads retain their threshold semantics.
+
+A stop before an offer prevents the call. A stop requested inside a handler wins over its
+return value, including a one-shot handler that runs inline before callbacks are installed.
+An inline read checks both tokens on return while it still belongs to the original slot.
+A stop can also replace a queued result until completion. The consumed prefix and a committed
+reply remain effective. As with other waits, use the stream handle for cancellation and release.
+Releasing inside either receive handler stops the old read once, even if a new connect
+immediately reuses the slot. Finish reading the borrowed bytes before release. The old
+handler's count and any suffix cannot be applied to the new connection.
+A custom composition should pass its TCP input to `streams.process(segments, now)` for direct offers,
+then process errors and wake as usual. Using the original two-argument TCP process alone still
+supports the sender through the queued path.
+
+### Persistent receive
+
+`co_await stream.receive_each(handler)` keeps one reader armed across fully consumed spans. Use
+it when the handler can process several inputs without resuming its task. The handler has the
+same borrowing and threading rules as [direct receive](#direct-receive). It returns a
+`runtime::ReceiveAction` with the consumed byte count and an optional `again` flag.
+
+```cpp
+aloe::runtime::task<void> echo_connection(auto stream, aloe::runtime::Scheduler scheduler) {
+    for (;;) {
+        auto last = co_await stream.receive_each(
+            [](auto& connection, std::span<const std::byte> bytes) noexcept {
+                return aloe::runtime::ReceiveAction{.consumed = connection.try_send(bytes)};
+            });
+        if (!last) {
+            if (last.error() == aloe::stream::Error::PeerClosed) {
+                std::ignore = co_await stream.close();
+            }
+            co_return;
+        }
+        // The writer accepted only a prefix. Give buffers a chance to return before retrying.
+        if (!(co_await stream.writable(1))) {
+            co_return;
+        }
+        co_await scheduler.schedule();
+    }
+}
+```
+
+- With full consumption and `again` true (the default), a direct offer leaves the operation
+  parked. More offers can arrive in this burst. No completion or new operation is needed.
+- Set `again = false` to finish after consuming the entire span. Any short return, including
+  zero, also finishes and leaves the suffix unread. The successful result counts bytes consumed
+  from the **last** span. Keep any running total in the handler.
+- The shard delivers buffered data one chunk per ready pass, including data present at start,
+  reassembled packets and data with FIN. It checks for more buffered data before parking again.
+  EOF after draining yields `PeerClosed`. A reset or other terminal error propagates through
+  the same result type as `receive`.
+- Stop and release use the ordinary stream wait rules. A handler may already have committed a
+  reply when cancellation wins. Never keep the borrowed span or start another reader while
+  this one is active.
 
 ## Design notes
 

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -130,20 +131,22 @@ namespace aloe::tcp {
         /// Records the stamp, publishes deferred retry hints, then processes each datagram. Every packet is moved
         /// out or released. An empty span is valid.
         void process(const std::span<net::Ipv4Datagram<Packet>> segments, const core::TimePoint now) noexcept {
-            context_.now = now;
-            for (ControlBlock* block = transmitter_.pop_retry(); block != nullptr; block = transmitter_.pop_retry()) {
-                // The deferred retry hint, at most one per marked connection.
-                lifecycle_.raise(*block, stream::Event::Writable);
-            }
-            for (Datagram& datagram : segments) {
-                if (datagram.packet.empty()) {
-                    continue;
-                }
-                receiver_.on_datagram(datagram);
-                if (!datagram.packet.empty()) {
-                    datagram.packet = Packet{};  // not held: back to the pool now, not at IP's next process
-                }
-            }
+            process_batch<std::nullptr_t>(segments, now, nullptr);
+        }
+
+        /// Offer new in-order data once the opening event is drained and no older data waits. The handler
+        /// borrows the span until it returns. Return a consumed prefix length in [0, bytes.size()]. Any suffix
+        /// becomes unread and raises Readable. Return the count even when sending a reply through the handle.
+        /// Do not call process, flush, advance the wheel or consume the offered bytes through the handle inside
+        /// the handler. Drain events as usual, including Readable for queued data, reassembly and FIN.
+        template <typename Handler>
+            requires std::is_nothrow_invocable_v<Handler&, ConnectionType&, std::span<const std::byte>> &&
+                     std::same_as<std::invoke_result_t<Handler&, ConnectionType&, std::span<const std::byte>>,
+                                  std::size_t>
+        void process(const std::span<net::Ipv4Datagram<Packet>> segments,
+                     const core::TimePoint now,
+                     Handler&& handler) noexcept {
+            process_batch(segments, now, std::addressof(handler));
         }
 
         /// The queue of the quoted flow, or no prediction when RSS readback is incomplete.
@@ -309,6 +312,24 @@ namespace aloe::tcp {
         using Datagram     = net::Ipv4Datagram<Packet>;
         using Transmitter  = detail::Transmitter<Stack>;
 
+        template <typename Handler>
+        void process_batch(const std::span<Datagram> segments, const core::TimePoint now, Handler* handler) noexcept {
+            context_.now = now;
+            for (ControlBlock* block = transmitter_.pop_retry(); block != nullptr; block = transmitter_.pop_retry()) {
+                // The deferred retry hint, at most one per marked connection.
+                lifecycle_.raise(*block, stream::Event::Writable);
+            }
+            for (Datagram& datagram : segments) {
+                if (datagram.packet.empty()) {
+                    continue;
+                }
+                receiver_.on_datagram(datagram, handler);
+                if (!datagram.packet.empty()) {
+                    datagram.packet = Packet{};  // not held: back to the pool now, not at IP's next process
+                }
+            }
+        }
+
         /// The wheel's callback: the node's block, then the Lifecycle's timer handling.
         static void on_timer_fired(loop::Timer& timer) noexcept {
             ControlBlock& block = static_cast<ControlBlock::TimerNode&>(timer).block;
@@ -347,6 +368,10 @@ namespace aloe::tcp {
         [[nodiscard]] std::optional<std::span<std::byte>> prepare(ControlBlock& block,
                                                                   const std::size_t count) noexcept {
             return transmitter_.prepare(block, count);
+        }
+        template <typename Writer>
+        [[nodiscard]] bool try_send(ControlBlock& block, const std::size_t count, Writer& write) noexcept {
+            return transmitter_.try_send(block, count, write);
         }
         [[nodiscard]] bool commit(ControlBlock& block, const std::size_t count) noexcept {
             return transmitter_.commit(block, count);

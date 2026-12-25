@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -96,10 +97,11 @@ namespace aloe::tcp::detail {
 
         /// Blanks the node, which drops what it held, and puts it back on the free list.
         void release(const std::uint32_t index) noexcept {
-            Node& node = nodes_[index];
-            node       = Node{};
-            node.next  = free_head_;
-            free_head_ = index;
+            // Drop any owned handles here and restore every default member without assigning a temporary node.
+            Node* slot = std::addressof(nodes_[index]);
+            std::destroy_at(slot);
+            std::construct_at(slot)->next = free_head_;
+            free_head_                    = index;
             ++available_;
         }
 

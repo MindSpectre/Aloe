@@ -45,6 +45,7 @@ add_library(${TCP}.Stack INTERFACE
         connection/detail/rtt_estimator.hpp
         connection/detail/sack_blocks.hpp
         connection/detail/send_sequence.hpp
+        connection/detail/send_timer.hpp
         connection/detail/tail_probe.hpp
         connection/detail/tcp_timestamps.hpp
         connection/detail/window_use.hpp
@@ -55,6 +56,7 @@ add_library(${TCP}.Stack INTERFACE
         pool/detail/node_pool.hpp
         pool/detail/sent_segment_pool.hpp
         stack/detail/ack_processor.hpp
+        stack/detail/ack_recovery.hpp
         stack/detail/connection_table.hpp
         stack/detail/error_processor.hpp
         stack/detail/isn_generator.hpp
@@ -62,10 +64,14 @@ add_library(${TCP}.Stack INTERFACE
         stack/detail/receiver.hpp
         stack/detail/segment_writer.hpp
         stack/detail/stack_context.hpp
+        stack/detail/timer_request.hpp
         stack/detail/transmitter.hpp
         stack/tcp_fwd.hpp
         stack/tcp_stack.hpp
 )
+if (USE_TCP_LAST_FLOW_CACHE)
+    target_compile_definitions(${TCP}.Stack INTERFACE ALOE_TCP_LAST_FLOW_CACHE)
+endif ()
 target_include_directories(${TCP}.Stack INTERFACE
         config/
         congestion/

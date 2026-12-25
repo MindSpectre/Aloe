@@ -264,3 +264,36 @@ TEST_F(TimerWheelTest, RandomisedArmsAndCancelsFireOnTheFirstAdvanceThatReachesT
     }
     EXPECT_EQ(wheel_.pending(), 0);
 }
+
+TEST_F(TimerWheelTest, SameTickRearmGoesToTheBackAndAnOverdueTimerStillRuns) {
+    Probe a{record_, &now_, 1};
+    Probe b{record_, &now_, 2};
+    Probe due{record_, &now_, 3};
+    EXPECT_EQ(advance(at(1050us)), 0U);
+    wheel_.arm(a, at(1100us));
+    wheel_.arm(b, at(1800us));
+    wheel_.arm(a, at(1500us));
+    EXPECT_EQ(advance(at(1900us)), 0U);
+    wheel_.arm(due, at(1ms));
+    EXPECT_EQ(advance(at(1700us)), 1U) << "a backwards stamp must still drain the due list";
+    EXPECT_EQ(advance(at(1999999ns)), 0U);
+    EXPECT_EQ(advance(at(2ms)), 2U);
+    EXPECT_EQ(fired_ids(), (std::vector<int>{3, 2, 1}));
+    EXPECT_EQ(wheel_.pending(), 0U);
+}
+
+TEST_F(TimerWheelTest, SubTickPollingUsesTheOriginalGridAfterALargeJump) {
+    const auto origin = at(113ns);
+    aloe::loop::TimerWheel wheel{7ns, origin};
+    Probe a{record_, &now_, 1};
+    Probe b{record_, &now_, 2};
+    const auto boundary = origin + 7ns * 513;
+    wheel.arm(a, boundary);
+    wheel.arm(b, boundary + 1ns);
+    EXPECT_EQ(wheel.advance(boundary - 1ns), 0U);
+    EXPECT_EQ(wheel.advance(boundary), 1U);
+    EXPECT_TRUE(b.armed());
+    EXPECT_EQ(wheel.advance(boundary + 6ns), 0U);
+    EXPECT_EQ(wheel.advance(boundary + 7ns), 1U);
+    EXPECT_EQ(fired_ids(), (std::vector<int>{1, 2}));
+}

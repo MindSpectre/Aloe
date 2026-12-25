@@ -25,6 +25,7 @@
 #include <detail/rtt_estimator.hpp>
 #include <detail/sack_blocks.hpp>
 #include <detail/send_sequence.hpp>
+#include <detail/send_timer.hpp>
 #include <detail/tail_probe.hpp>
 #include <detail/tcp_timestamps.hpp>
 #include <detail/window_use.hpp>
@@ -34,17 +35,6 @@
 #include <tcp_fwd.hpp>
 
 namespace aloe::tcp::detail {
-
-    /// What the connection's timer for its sends, `timer`, does when it fires.
-    enum class TimerKind : std::uint8_t {
-        None,        ///< Not armed.
-        Retransmit,  ///< The RTO: what is out is marked lost and the head of the retransmission queue goes again.
-        ArpPoll,     ///< The queue head awaits a next hop on a brick that learns neighbours.
-        TxRetry,     ///< The queue head awaits a packet, loan return or TX ring space.
-        Probe,       ///< The peer's window is zero and nothing is in flight: a zero-window probe goes.
-        Reorder,     ///< RACK left entries waiting: detection runs again, and what it marks is resent (RFC 8985).
-        TailProbe,   ///< The tail of what is out may be lost: the last segment sent goes again (RFC 8985 7.3).
-    };
 
     /// What the connection's third timer, `life_timer`, is armed for; one use at a time.
     enum class LifeTimerKind : std::uint8_t {
@@ -96,7 +86,7 @@ namespace aloe::tcp::detail {
             : stack{owner},
               index{slot},
               local_mss{stack_mss},
-              timer{fire, *this},
+              send_timer{fire, *this},
               ack_timer{fire_ack, *this},
               life_timer{fire_life, *this} {
         }
@@ -123,11 +113,11 @@ namespace aloe::tcp::detail {
         }
         /// The peer's window is zero with nothing in flight: the timer sends zero-window probes until it opens.
         [[nodiscard]] bool probing() const noexcept {
-            return timer_kind == TimerKind::Probe;
+            return send_timer.probing();
         }
         /// A first control send or one RTO resend of the current head is pending.
         [[nodiscard]] bool awaiting_send() const noexcept {
-            return timer_kind == TimerKind::TxRetry || timer_kind == TimerKind::ArpPoll;
+            return send_timer.awaiting_send();
         }
         /// RACK's reordering window as the connection stands (`Rack::window`): in recovery or the loss state or not,
         /// the segments reported received, and the smoothed round trip.
@@ -139,7 +129,8 @@ namespace aloe::tcp::detail {
         /// cancels the three timers, unlinks the block from its lists, returns the held packets and drops the queue
         /// first.
         void clear() noexcept {
-            assert(!timer.armed() && !ack_timer.armed() && !life_timer.armed());
+            assert(!ack_timer.armed() && !life_timer.armed());
+            send_timer.reset();
             assert(!event_link.linked && !ack_link.linked && !retry_link.linked && !deferred_link.linked &&
                    !wait_link.linked);
             assert(receive.segments() == 0 && !reassembly.holds() && queue.empty() &&
@@ -175,11 +166,27 @@ namespace aloe::tcp::detail {
             window_use       = {};
             sack             = {};
             answers          = {};
-            timer_kind       = TimerKind::None;
-            rto_at           = {};
             retransmit_count = 0;
             send_wait        = {};
             life_kind        = LifeTimerKind::None;
+        }
+
+        /// Read the connection at ACK entry. A timer or a deferred send can change
+        /// these conditions between packets.
+        [[nodiscard]] bool has_ack_blockers() const noexcept {
+            if (send.wnd == 0) {
+                return true;
+            }
+            // Recovery can be open while an undo or a tail probe still needs an ACK.
+            if (recovery.state() != RecoveryState::Open || recovery.undo_open() || probe_state.verdict_open() ||
+                probe_state.pending()) {
+                return true;
+            }
+            // Detection and scoreboard marks require the full resend pass.
+            if (rack.advanced() || queue.reported_segments() != 0 || queue.lost_bytes() != 0) {
+                return true;
+            }
+            return send.fin_queued || awaiting_send() || probing();
         }
 
         // Identity and ownership.
@@ -231,9 +238,7 @@ namespace aloe::tcp::detail {
         AnswerLimiter answers{};  ///< Read and written only by the answers to an unacceptable segment.
 
         // One wheel timer for the network and local waits.
-        TimerNode timer;
-        TimerKind timer_kind = TimerKind::None;  ///< What `timer` does when it fires.
-        core::TimePoint rto_at{};                ///< The moment the RTO would fire, set wherever it is armed.
+        SendTimer<TimerNode> send_timer;
         /// Submitted RTO retries since the last ACK of new data. A released connection counts probe expiries too.
         std::uint8_t retransmit_count = 0;
         /// Local budgets follow the same head across ARP and TX waits. Only a TX stall starts the deadline.

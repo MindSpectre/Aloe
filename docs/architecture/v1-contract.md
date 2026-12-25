@@ -35,8 +35,11 @@ bounded forwarding to siblings on a miss. The runtime handles this on a best-eff
   starts at `Accepted`. Event flags can accumulate. Recheck the current levels after polling.
 - `unread().size_bytes()` counts unread bytes. Discard the borrowed view on `consume`, the next TCP `process` or
   release. Keep one `prepare` outstanding at most. Its span expires at `commit` or release. A zero commit
-  discards it. A refused commit accepts no bytes. Synchronous `try_send` copies and returns the accepted byte count.
-  Use `acknowledged()` to track peer acknowledgement separately.
+  discards it. A refused commit accepts no bytes. `try_send(bytes)` copies and returns the accepted byte count.
+  TCP also supports [`try_send(count, writer)`](tcp.md#sending-one-segment-in-place) for an exact-size
+  segment. The writer can run before a refusal. Use `acknowledged()` to track peer acknowledgement separately.
+- An optional [handler passed to TCP `process`](tcp.md#direct-application-delivery) borrows one in-order
+  span per offer. Return the consumed prefix length. Keep draining events for queued data and terminal reports.
 - `shutdown_write()` ends sending and leaves reads open. `PeerClosed` leaves earlier bytes readable.
   `abort` ends the connection immediately.
   `release` invalidates the handle even if the stack keeps the slot to finish a close or TIME-WAIT.
@@ -48,11 +51,15 @@ The [task echo example](../../examples/tcp_echo_tasks/tcp_echo_tasks.cpp) uses t
 work between `start` and `stop`, then `join`. Keep tasks, streams and their waits on the owning shard.
 The move-only `Stream` releases on destruction. Use its owner for cancellation, deadlines and release.
 
-`accept`, `connect`, `readable`, `writable(n)`, `acked`, `send`, `close` and `closed` return senders.
+`accept`, `connect`, `readable`, `receive`, `receive_each`, `writable(n)`, `acked`, `send`,
+`close` and `closed` return senders.
 They can complete inline and deliver `std::expected<T, stream::Error>`. Cancellation and deadlines use
 the stopped channel. A selected connect result wins over a deadline that has yet to fire. Park one wait
 per kind and one accept per listener. `send` shares the writable wait and borrows its input through
 completion. Success means all bytes were committed. `close` shares the closed wait.
+The [receive handlers](runtime.md#direct-receive) share the readable wait. A fully consumed span can
+leave `receive_each` armed. Releasing the owner stops active waits and invalidates unstarted
+connection-bound senders. Cancellation preserves a committed reply and the consumed prefix.
 The synchronous `shutdown_write()` initiates a half-close. The `close()` sender also waits for completion.
 
 ## Terminal outcomes

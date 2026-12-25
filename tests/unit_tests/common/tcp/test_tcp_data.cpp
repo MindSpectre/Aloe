@@ -4,6 +4,7 @@
 #include <aloe/stream>
 #include <aloe/tcp>
 #include <aloe/wire>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,31 @@ namespace {
 
     INSTANTIATE_TEST_SUITE_P(Offloads,
                              TcpReceive,
+                             ::testing::Values(aloe::fabric::EmulatedOffloads::None,
+                                               aloe::fabric::EmulatedOffloads::Checksums),
+                             aloe::testing::offloads_name);
+
+    class TcpDirect : public aloe::testing::TcpFixture {
+    protected:
+        void inject(const std::span<const std::byte> frame) {
+            auto packet = harness_->allocate(0);
+            ASSERT_TRUE(packet);
+            ASSERT_TRUE(aloe::frames::fill(*packet, frame));
+            std::array<Packet, 1> out{std::move(*packet)};
+            ASSERT_EQ(harness_->transmit(0, out), 1U);
+        }
+
+        template <typename Handler>
+        void deliver(Handler&& handler) {
+            last_burst_ = queue_.receive(burst_);
+            ip_.process(std::span<Packet>{burst_}.first(last_burst_), now_);
+            tcp_->process(ip_.received(aloe::wire::Ipv4Protocol::Tcp), now_, handler);
+            tcp_->process_errors(ip_.errors(), now_);
+        }
+    };
+
+    INSTANTIATE_TEST_SUITE_P(Offloads,
+                             TcpDirect,
                              ::testing::Values(aloe::fabric::EmulatedOffloads::None,
                                                aloe::fabric::EmulatedOffloads::Checksums),
                              aloe::testing::offloads_name);
@@ -149,6 +175,283 @@ namespace {
     }
 
 }  // namespace
+
+TEST_P(TcpDirect, TheReplyAcknowledgesBorrowedBytesWithoutTakingAReceiveNode) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto reserve = tcp_->reserved_nodes_available();
+    const auto shared  = tcp_->nodes_available();
+    const auto tick    = text("tick");
+    const auto order   = text("reply");
+    inject(peer_.data(tick));
+    unsigned calls = 0;
+    deliver([&](auto& connection, std::span<const std::byte> bytes) noexcept {
+        ++calls;
+        EXPECT_EQ(&connection, c);
+        EXPECT_TRUE(std::ranges::equal(bytes, tick));
+        EXPECT_TRUE(connection.unread().empty());
+        EXPECT_EQ(tcp_->reserved_nodes_available(), reserve);
+        EXPECT_EQ(tcp_->nodes_available(), shared);
+        EXPECT_EQ(connection.try_send(order), order.size());
+        return bytes.size();
+    });
+    EXPECT_EQ(calls, 1U);
+    EXPECT_TRUE(c->unread().empty());
+    EXPECT_FALSE(poll());
+    const auto out = collect();
+    ASSERT_EQ(out.size(), 1U);
+    EXPECT_EQ(out.front().tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_TRUE(std::ranges::equal(aloe::frames::tcp_payload(out.front()), order));
+    EXPECT_EQ(tcp_->counters().pure_acks_sent, 0U);
+}
+
+TEST_P(TcpDirect, OneInPlaceReplyAcknowledgesTheBorrowedTick) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto sequence = c->committed();
+    inject(peer_.data(text("tick")));
+    unsigned fills = 0;
+    deliver([&](auto& connection, std::span<const std::byte> bytes) noexcept {
+        EXPECT_TRUE(connection.try_send(bytes.size() + 1, [&](std::span<std::byte> out) noexcept {
+            ++fills;
+            ASSERT_EQ(out.size(), 5U);
+            std::ranges::copy(bytes, out.begin());
+            out.back() = std::byte{'!'};
+        }));
+        return bytes.size();
+    });
+    EXPECT_EQ(fills, 1U);
+    EXPECT_EQ(c->committed(), sequence + 5U);
+    EXPECT_EQ(c->queued_segments(), 1U);
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames.front().tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_TRUE(std::ranges::equal(aloe::frames::tcp_payload(frames.front()), text("tick!")));
+    receive(peer_.ack(frames.front()));
+    EXPECT_EQ(c->queued_segments(), 0U);
+    EXPECT_EQ(c->delivered(), 5U);
+}
+
+TEST_P(TcpDirect, AShortReadQueuesOnlyTheSuffixAndPreservesOrderAcrossTheBurst) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto reserve = tcp_->reserved_nodes_available();
+    inject(peer_.data(text("abc")));
+    inject(peer_.data(text("def")));
+    unsigned calls = 0;
+    auto prefix    = [&](auto&, std::span<const std::byte>) noexcept {
+        ++calls;
+        return std::size_t{2};
+    };
+    deliver(prefix);
+    EXPECT_EQ(calls, 1U);
+    EXPECT_EQ(c->unread().size_bytes(), 4U);
+    EXPECT_EQ(unread_of(*c), text("cdef"));
+    EXPECT_EQ(tcp_->reserved_nodes_available(), reserve - 1);
+    const auto event = poll();
+    ASSERT_TRUE(event);
+    EXPECT_TRUE(event->events.readable());
+    EXPECT_FALSE(poll());
+    c->consume(4);
+    EXPECT_EQ(tcp_->reserved_nodes_available(), reserve);
+    inject(peer_.data(text("gh")));
+    deliver(prefix);
+    EXPECT_EQ(calls, 2U);
+    EXPECT_TRUE(c->unread().empty());
+    EXPECT_FALSE(poll());
+}
+
+TEST_P(TcpDirect, DirectReplyRespectsTheLastReceiveSlot) {
+    configure_tcp({.receive_segments = 1, .receive_window = 8});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    inject(peer_.data(text("ab")));
+    deliver([&](auto& connection, std::span<const std::byte> bytes) noexcept {
+        EXPECT_EQ(connection.try_send(bytes.first(1)), 1U);
+        return std::size_t{1};
+    });
+    EXPECT_EQ(unread_of(*c), text("b"));
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames.front().tcp->window, 0U);
+    c->consume(1);
+    const auto reopened = collect();
+    ASSERT_EQ(reopened.size(), 1U);
+    EXPECT_EQ(reopened.front().tcp->window, 8U);
+    peer_.see(reopened.front());
+    receive(peer_.data(text("c")));
+    EXPECT_EQ(unread_of(*c), text("c"));
+    EXPECT_EQ(tcp_->counters().dropped_no_slot, 0U);
+}
+
+TEST_P(TcpDirect, AFullReadReopensTheBorrowedSlotAtFlush) {
+    configure_tcp({.receive_segments = 1, .receive_window = 8});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto reserve = tcp_->reserved_nodes_available();
+    inject(peer_.data(text("ab")));
+    deliver([&](auto& connection, std::span<const std::byte> bytes) noexcept {
+        EXPECT_EQ(tcp_->reserved_nodes_available(), reserve);
+        EXPECT_EQ(connection.try_send(bytes), bytes.size());
+        return bytes.size();
+    });
+    EXPECT_TRUE(c->unread().empty());
+    EXPECT_EQ(tcp_->reserved_nodes_available(), reserve);
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 2U);
+    EXPECT_EQ(frames[0].tcp->window, 0U);
+    EXPECT_EQ(frames[1].tcp->window, 8U);
+    EXPECT_EQ(frames[1].tcp->acknowledgement, peer_.snd_nxt());
+}
+
+TEST_P(TcpDirect, QueuedReplyRespectsTheLastReceiveSlot) {
+    configure_tcp({.receive_segments = 1, .receive_window = 8});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    receive(peer_.data(text("ab")));
+    ASSERT_EQ(c->try_send(text("a")), 1U);
+    c->consume(1);
+    EXPECT_EQ(unread_of(*c), text("b"));
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames.front().tcp->window, 0U);
+}
+
+TEST_P(TcpDirect, ADeclinedSegmentIsReadableAndTheWindowReopensOnConsume) {
+    configure_tcp({.receive_segments = 1, .receive_window = 4});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    inject(peer_.data(text("abcd")));
+    bool called = false;
+    deliver([&](auto&, std::span<const std::byte>) noexcept {
+        called = true;
+        return std::size_t{0};
+    });
+    EXPECT_TRUE(called);
+    EXPECT_EQ(unread_of(*c), text("abcd"));
+    const auto closed = collect();
+    ASSERT_EQ(closed.size(), 1U);
+    EXPECT_EQ(closed[0].tcp->window, 0U);
+    c->consume(4);
+    const auto opened = collect();
+    ASSERT_EQ(opened.size(), 1U);
+    EXPECT_EQ(opened[0].tcp->window, 4U);
+}
+
+TEST_P(TcpDirect, ReassemblyAndFinKeepTheNormalStreamEvents) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    auto unexpected = [](auto&, std::span<const std::byte> bytes) noexcept {
+        ADD_FAILURE() << "out-of-order data, gap fills and FIN use the queue";
+        return bytes.size();
+    };
+    inject(peer_.segment({TcpFlag::Ack}, text("cd"), peer_.snd_nxt() + 2, peer_.rcv_nxt()));
+    deliver(unexpected);
+    EXPECT_EQ(c->out_of_order_segments(), 1U);
+    inject(peer_.data(text("ab")));
+    deliver(unexpected);
+    EXPECT_EQ(unread_of(*c), text("abcd"));
+    c->consume(4);
+    std::ignore = poll();
+    inject(peer_.segment({TcpFlag::Ack, TcpFlag::Fin}, text("ef"), peer_.snd_nxt() + 2, peer_.rcv_nxt()));
+    deliver(unexpected);
+    EXPECT_TRUE(c->peer_closed());
+    EXPECT_EQ(unread_of(*c), text("ef"));
+    const auto end = poll();
+    ASSERT_TRUE(end);
+    EXPECT_TRUE(end->events.readable());
+}
+
+TEST_P(TcpDirect, SetupDataWaitsForAcceptanceAndDirectReadsResumeAfterDraining) {
+    ASSERT_TRUE(tcp_->listen(aloe::testing::tcp_listen_port));
+    receive(peer_.syn());
+    const auto handshake = collect();
+    ASSERT_EQ(handshake.size(), 1U);
+    peer_.see(handshake[0]);
+    unsigned calls = 0;
+    auto read      = [&](auto&, std::span<const std::byte> bytes) noexcept {
+        ++calls;
+        return bytes.size();
+    };
+    inject(peer_.data(text("a")));
+    inject(peer_.data(text("b")));
+    deliver(read);
+    EXPECT_EQ(calls, 0U);
+    const auto opened = poll();
+    ASSERT_TRUE(opened);
+    EXPECT_TRUE(opened->events.accepted());
+    EXPECT_TRUE(opened->events.readable());
+    auto& c = *opened->connection;
+    EXPECT_EQ(unread_of(c), text("ab"));
+    c.consume(2);
+    inject(peer_.data(text("c")));
+    deliver(read);
+    EXPECT_EQ(calls, 1U);
+    EXPECT_FALSE(poll());
+}
+
+TEST_P(TcpDirect, AReplyInTheCallbackDoesNotAdvertiseUnconsumedSpace) {
+    configure_tcp({.receive_segments = 2, .receive_window = 8, .receive_reserved = 0});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto free = tcp_->nodes_available();
+    inject(peer_.data(text("abcdefgh")));
+    deliver([&](auto& connection, std::span<const std::byte> bytes) noexcept {
+        EXPECT_EQ(tcp_->nodes_available(), free);
+        EXPECT_EQ(connection.try_send(bytes.first(1)), 1U);
+        return std::size_t{2};
+    });
+    EXPECT_EQ(unread_of(*c), text("cdefgh"));
+    EXPECT_EQ(tcp_->nodes_available(), free - 1);
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_EQ(frames[0].tcp->window, 0U);
+    c->consume(6);
+    EXPECT_EQ(tcp_->nodes_available(), free);
+    const auto update = collect();
+    ASSERT_EQ(update.size(), 1U);
+    EXPECT_EQ(update[0].tcp->window, 8U);
+}
+
+TEST_P(TcpDirect, FullConsumptionKeepsTheDelayedAckAndTheNextDataAckEvent) {
+    configure_tcp({.delayed_ack = 10ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->try_send(text("prior")), 5U);
+    const auto sent = collect();
+    ASSERT_EQ(sent.size(), 1U);
+    peer_.see(sent.front());
+    inject(peer_.data(text("tick")));
+    deliver([](auto&, std::span<const std::byte> bytes) noexcept { return bytes.size(); });
+    const auto event = poll();
+    ASSERT_TRUE(event);
+    EXPECT_TRUE(event->events.acked());
+    EXPECT_FALSE(event->events.readable());
+    EXPECT_EQ(c->delivered(), 5U);
+    EXPECT_TRUE(collect().empty());
+    advance(10ms);
+    const auto ack = collect();
+    ASSERT_EQ(ack.size(), 1U);
+    EXPECT_EQ(ack[0].tcp->acknowledgement, peer_.snd_nxt());
+}
+
+TEST_P(TcpDirect, ReleaseFromTheCallbackDoesNotResurrectASuffix) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto reserve = tcp_->reserved_nodes_available();
+    inject(peer_.data(text("end")));
+    deliver([](auto& connection, std::span<const std::byte>) noexcept {
+        connection.release();
+        return std::size_t{0};
+    });
+    EXPECT_EQ(tcp_->slots_in_use(), 0U);
+    EXPECT_EQ(tcp_->reserved_nodes_available(), reserve);
+    EXPECT_FALSE(poll());
+    const auto out = collect();
+    ASSERT_EQ(out.size(), 1U);
+    EXPECT_TRUE(out[0].tcp->flags.has(TcpFlag::Rst));
+}
 
 TEST_P(TcpReceive, ThreeSegmentsGiveThreeChunksAndConsumeCrossesBoundaries) {
     auto* c = open_passive(peer_);
@@ -1008,6 +1311,47 @@ TEST_P(TcpSend, ReleaseWithAPreparationOpenLeaksNothing) {
     EXPECT_EQ(free_packets(port), initial);
 }
 
+TEST_P(TcpSend, DrainingTheFlightComparesPartialCreditWithTheAcceptedWindow) {
+    peer_.spec().window = 100;
+    auto* c             = open_active(peer_);
+    ASSERT_NE(c, nullptr);
+    for (const auto advertised : std::array<std::uint16_t, 3>{40, 41, 39}) {
+        ASSERT_EQ(c->writable_bytes(), 100U);
+        ASSERT_EQ(c->try_send(aloe::frames::pattern(60)), 60U);
+        const auto frames = collect_queued();
+        ASSERT_EQ(frames.size(), 1U);
+        ASSERT_EQ(c->writable_bytes(), 40U);
+        peer_.spec().window = advertised;
+        receive(peer_.ack(frames.front()));
+        const auto event = poll();
+        ASSERT_TRUE(event);
+        EXPECT_TRUE(event->events.acked());
+        EXPECT_EQ(c->writable_bytes(), advertised);
+        EXPECT_EQ(event->events.writable(), advertised > 40U);
+        peer_.spec().window = 100;
+        receive(peer_.ack());
+        const auto update = poll();
+        ASSERT_TRUE(update);
+        EXPECT_TRUE(update->events.writable());
+    }
+}
+
+TEST_P(TcpSend, DrainingTheFlightCannotRaiseCreditDuringAnOpenPreparation) {
+    auto* c = open_active(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(60)), 60U);
+    const auto frames = collect_queued();
+    ASSERT_EQ(frames.size(), 1U);
+    ASSERT_TRUE(c->prepare(10));
+    receive(peer_.ack(frames.front()));
+    const auto event = poll();
+    ASSERT_TRUE(event);
+    EXPECT_TRUE(event->events.acked());
+    EXPECT_FALSE(event->events.writable());
+    EXPECT_EQ(c->writable_bytes(), 0U);
+    EXPECT_TRUE(c->commit(0));
+}
+
 TEST_P(TcpSend, AckProgressRaisesWritableFromZeroAndAcrossAPositiveValue) {
     peer_.spec().window = 100;
     auto* c             = open_active(peer_);
@@ -1035,6 +1379,92 @@ TEST_P(TcpSend, AckProgressRaisesWritableFromZeroAndAcrossAPositiveValue) {
     receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt(), start + 200U));
     EXPECT_EQ(tcp_->counters().dropped_unexpected, 1U) << "acknowledges what was never sent";
     EXPECT_EQ(collect_queued().size(), 1U) << "and is answered with an ACK";
+}
+
+TEST_P(TcpSend, InPlaceRequiresFullCreditAndLeavesAnOpenPreparationAlone) {
+    peer_.spec().window = 4;
+    auto* c             = open_active(peer_);
+    ASSERT_NE(c, nullptr);
+    unsigned fills  = 0;
+    const auto fill = [&](std::span<std::byte> out) noexcept {
+        ++fills;
+        std::ranges::fill(out, std::byte{1});
+    };
+    EXPECT_FALSE(c->try_send(0, fill));
+    EXPECT_FALSE(c->try_send(5, fill));
+    auto open = c->prepare(1);
+    ASSERT_TRUE(open);
+    EXPECT_FALSE(c->try_send(1, fill));
+    open->front() = std::byte{'a'};
+    ASSERT_TRUE(c->commit(1));
+    EXPECT_FALSE(c->try_send(4, fill));
+    EXPECT_EQ(fills, 0U);
+    EXPECT_TRUE(c->try_send(3, fill));
+    EXPECT_FALSE(c->try_send(1, fill));
+    EXPECT_EQ(fills, 1U);
+    EXPECT_EQ(c->unacknowledged(), 4U);
+    EXPECT_EQ(c->queued_segments(), 2U);
+}
+
+TEST_P(TcpSendRefusing, OnlyAnOptedInReceiverSkipsLookupOnConsecutivePackets) {
+    auto* first = open_passive(peer_);
+    ASSERT_NE(first, nullptr);
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(aloe::testing::tcp_peer_port + 1),
+                                aloe::wire::TcpSequence{aloe::testing::tcp_peer_isn}};
+    auto* second = open_passive(other);
+    ASSERT_NE(second, nullptr);
+
+    // The final handshake ACK looked up the second flow. A switch must always hash again.
+    device.steering_reads = 0;
+    receive(other.data(text("b")));
+    EXPECT_EQ(device.steering_reads, ALOE_EXPECTED_LAST_FLOW_CACHE ? 0U : 1U);
+    device.steering_reads = 0;
+    receive(peer_.data(text("a")));
+    EXPECT_EQ(device.steering_reads, 1U);
+    device.steering_reads = 0;
+    receive(peer_.data(text("c")));
+    EXPECT_EQ(device.steering_reads, ALOE_EXPECTED_LAST_FLOW_CACHE ? 0U : 1U);
+    EXPECT_EQ(unread_of(*first), text("ac"));
+    EXPECT_EQ(unread_of(*second), text("b"));
+}
+
+TEST_P(TcpSendRefusing, InPlaceRefusalsNeverSpendASequenceNumber) {
+    auto* c = open_active(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto sequence = c->committed();
+    const auto nodes    = tcp_->send_nodes_available();
+    unsigned fills      = 0;
+    const auto fill     = [&](std::span<std::byte> out) noexcept {
+        ++fills;
+        std::ranges::fill(out, std::byte{1});
+    };
+    device.fail_allocations = 1;
+    EXPECT_FALSE(c->try_send(c->payload_mss() + 1U, fill));
+    EXPECT_FALSE(c->try_send(4, fill));
+    EXPECT_EQ(fills, 0U);
+    EXPECT_EQ(tcp_->counters().allocation_failures, 1U);
+    advance(0ms);
+    const auto allocation_hint = poll();
+    ASSERT_TRUE(allocation_hint);
+    EXPECT_TRUE(allocation_hint->events.writable());
+    EXPECT_FALSE(poll());
+    refuse();
+    EXPECT_FALSE(c->try_send(4, fill));
+    EXPECT_EQ(fills, 1U);
+    EXPECT_EQ(c->committed(), sequence);
+    EXPECT_EQ(c->queued_segments(), 0U);
+    EXPECT_EQ(tcp_->send_nodes_available(), nodes);
+    EXPECT_EQ(tcp_->counters().send_refused, 1U);
+    allow();
+    advance(0ms);
+    const auto hint = poll();
+    ASSERT_TRUE(hint);
+    EXPECT_TRUE(hint->events.writable());
+    EXPECT_FALSE(poll());
+    ASSERT_TRUE(c->try_send(4, fill));
+    const auto frames = collect_queued();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames.front().tcp->sequence, sequence);
 }
 
 TEST_P(TcpSendRefusing, RefusalPreservesNumbersAndRaisesOneHint) {

@@ -3,6 +3,7 @@
 #include <aloe/core>
 #include <aloe/execution>
 #include <aloe/loop>
+#include <aloe/net>
 #include <aloe/stream>
 #include <aloe/tcp>
 #include <array>
@@ -12,6 +13,7 @@
 #include <deque>
 #include <expected>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <shard_context.hpp>
@@ -45,6 +47,9 @@ namespace aloe::runtime {
      */
     template <typename Stack>
     class Streams {
+        using Wait  = detail::StreamWait;
+        using Phase = Wait::Phase;
+
     public:
         using ConnectionType = Stack::ConnectionType;
         using StreamType     = Stream<Stack>;
@@ -69,10 +74,28 @@ namespace aloe::runtime {
         Streams& operator=(Streams&&)      = delete;
 
         ~Streams() {
+            assert(direct_readers_ == 0 && "a direct reader outlived the shard");
             for (Slot& slot : slots_) {
                 context_.timers().cancel(slot.deadline);
                 assert(slot.active == nullptr && "a stream operation outlived the shard's scope");
             }
+        }
+
+        /// Process a receive batch on the owner shard. Only a parked receive can take a direct offer.
+        /// The callback consumes on this stack frame, while completion still runs from the ready queue.
+        void process(const std::span<net::Ipv4Datagram<typename Stack::Packet>> packets,
+                     const core::TimePoint now) noexcept {
+            if (direct_readers_ == 0) {
+                tcp_.process(packets, now);
+                return;
+            }
+            tcp_.process(packets, now, [this](ConnectionType& c, const std::span<const std::byte> bytes) noexcept {
+                auto* wait = slots_[c.index()].waits[kind_index(detail::WaitKind::Readable)];
+                if (wait == nullptr || wait->offer == nullptr) {
+                    return std::size_t{0};
+                }
+                return wait->offer(*wait, bytes);
+            });
         }
 
         /// Drains the brick's events; every completion goes onto the run queue, none runs here.
@@ -100,20 +123,15 @@ namespace aloe::runtime {
         /// other connection's slot is freed now.
         void release(const std::uint32_t index) noexcept {
             Slot& slot = slots_[index];
+            ++slot.generation;  // Invalidate senders that have not started, even before the slot is reused.
             context_.timers().cancel(slot.deadline);
             while (detail::StreamWait* wait = slot.active) {
                 unlink(slot, *wait);
                 wait->drop_callbacks(*wait);
-                wait->outcome = detail::WaitOutcome{.stopped = true};
-                if (wait->phase == detail::StreamWait::Phase::Parked) {
-                    slot.waits[kind_index(wait->kind)] = nullptr;
-                    wait->phase                        = detail::StreamWait::Phase::Queued;
-                    context_.ready().push(*wait);
-                }
+                stop(*wait);
             }
             slot.waits.fill(nullptr);
             slot.terminal.reset();
-            slot.owned = false;
             slot.stop.emplace();  // after every callback on the old source is gone
             tcp_.connection(index).release();
         }
@@ -164,39 +182,79 @@ namespace aloe::runtime {
 
         // The operations' side: parking, queueing and the slot's state. Not for applications.
 
-        void park(detail::StreamWait& wait) noexcept {
-            Slot& slot                  = slots_[wait.index];
-            detail::StreamWait*& parked = slot.waits[kind_index(wait.kind)];
-            assert(parked == nullptr && "one parked operation per kind per connection");
-            parked     = &wait;
-            wait.phase = detail::StreamWait::Phase::Parked;
-            if (!wait.active) {
-                link(slot, wait);  // a re-parked send is still on the list
-            }
+        /// An immediate receive needs release tracking but never takes the parked slot.
+        void begin_inline(Wait& wait) noexcept {
+            assert(wait.phase == Phase::Idle && wait.offer && !wait.active);
+            link(slots_[wait.index], wait);
+            wait.phase = Phase::Running;
         }
 
-        /// Detaches from the kind pointer and pushes onto the run queue; stays on the active list until it runs.
-        void queue(detail::StreamWait& wait, const detail::WaitOutcome& outcome) noexcept {
-            if (wait.kind == detail::WaitKind::Accept) {
-                if (Listener* listener = find_listener(static_cast<std::uint16_t>(wait.index))) {
-                    if (listener->accept == &wait) {
-                        listener->accept = nullptr;
-                    }
-                }
-            } else if (wait.phase == detail::StreamWait::Phase::Parked) {
-                slots_[wait.index].waits[kind_index(wait.kind)] = nullptr;
+        void park(Wait& wait) noexcept {
+            assert(wait.phase == Phase::Idle || wait.phase == Phase::Running);
+            attach(wait);
+            wait.phase = Phase::Parked;
+        }
+
+        /// A wake takes the parked slot. A persistent read can also queue its next
+        /// buffered chunk while running, after the previous turn detached the slot.
+        void queue(Wait& wait, const detail::WaitOutcome& outcome) noexcept {
+            assert(wait.phase == Phase::Parked || wait.phase == Phase::Running);
+            if (wait.phase == Phase::Parked) {
+                detach(wait);
             }
             wait.outcome = outcome;
-            wait.phase   = detail::StreamWait::Phase::Queued;
+            wait.phase   = outcome.error || outcome.stopped ? Phase::CompletionQueued : Phase::ResumeQueued;
             context_.ready().push(wait);
         }
 
-        /// Unlinks a wait that is about to complete; the completion itself belongs to the operation.
-        void retire(detail::StreamWait& wait) noexcept {
-            if (wait.active && wait.kind != detail::WaitKind::Accept) {
+        /// The handler can stop or release itself. In that case only its stopped completion remains.
+        void finish_direct(Wait& wait, const std::size_t consumed) noexcept {
+            if (wait.phase == Phase::CompletionQueued) {
+                assert(wait.outcome.stopped);
+                return;
+            }
+            assert(wait.phase == Phase::Parked && wait.offer);
+            detach(wait);
+            wait.outcome = {.value = consumed};
+            wait.phase   = Phase::CompletionQueued;
+            context_.ready().push(wait);
+        }
+
+        /// A running visit finishes on its current stack. Only a parked wait needs a new queue entry.
+        void stop(Wait& wait) noexcept {
+            switch (wait.phase) {
+                case Phase::Parked:
+                    queue(wait, {.stopped = true});
+                    return;
+                case Phase::ResumeQueued:
+                case Phase::CompletionQueued:
+                    wait.phase   = Phase::CompletionQueued;
+                    wait.outcome = {.stopped = true};
+                    return;
+                case Phase::Running:
+                    wait.outcome = {.stopped = true};
+                    return;
+                case Phase::Idle:
+                case Phase::Completed:
+                    return;
+            }
+        }
+
+        [[nodiscard]] bool begin_resume(Wait& wait) noexcept {
+            if (wait.phase == Phase::CompletionQueued) {
+                return false;
+            }
+            assert(wait.phase == Phase::ResumeQueued);
+            wait.phase = Phase::Running;
+            return true;
+        }
+
+        void retire(Wait& wait) noexcept {
+            assert(wait.phase == Phase::Idle || wait.phase == Phase::Running || wait.phase == Phase::CompletionQueued);
+            if (wait.active) {
                 unlink(slots_[wait.index], wait);
             }
-            wait.phase = detail::StreamWait::Phase::Completed;
+            wait.phase = Phase::Completed;
         }
 
         [[nodiscard]] execution::ex::inplace_stop_token slot_token(const std::uint32_t index) const noexcept {
@@ -207,8 +265,8 @@ namespace aloe::runtime {
             return slots_[index].terminal;
         }
 
-        void own(const std::uint32_t index) noexcept {
-            slots_[index].owned = true;
+        [[nodiscard]] std::uint64_t slot_generation(const std::uint32_t index) const noexcept {
+            return slots_[index].generation;
         }
 
         /// Reuse our listener or create one. A port held by another listener gives AddressInUse.
@@ -229,13 +287,6 @@ namespace aloe::runtime {
             listener.head      = 0;
             listener.count     = 0;
             return {};
-        }
-
-        void park_accept(detail::StreamWait& wait) noexcept {
-            Listener* listener = find_listener(static_cast<std::uint16_t>(wait.index));
-            assert(listener != nullptr && listener->accept == nullptr && "one accept per listener");
-            listener->accept = &wait;
-            wait.phase       = detail::StreamWait::Phase::Parked;
         }
 
         [[nodiscard]] std::optional<std::uint32_t> take_backlog(const std::uint16_t port) noexcept {
@@ -271,7 +322,7 @@ namespace aloe::runtime {
             std::optional<execution::ex::inplace_stop_source> stop{};
             std::optional<stream::Error> terminal{};
             DeadlineTimer deadline;
-            bool owned = false;
+            std::uint64_t generation = 0;  ///< Changes at release. Started waits use the active list.
         };
 
         struct Listener {
@@ -284,6 +335,41 @@ namespace aloe::runtime {
 
         [[nodiscard]] static constexpr std::size_t kind_index(const detail::WaitKind kind) noexcept {
             return static_cast<std::size_t>(kind);
+        }
+
+        void attach(Wait& wait) noexcept {
+            if (wait.kind == detail::WaitKind::Accept) {
+                Listener* listener = find_listener(static_cast<std::uint16_t>(wait.index));
+                assert(listener != nullptr && listener->accept == nullptr && "one accept per listener");
+                listener->accept = &wait;
+                return;
+            }
+            Slot& slot    = slots_[wait.index];
+            Wait*& parked = slot.waits[kind_index(wait.kind)];
+            assert(parked == nullptr && "one parked operation per kind per connection");
+            if (wait.offer) {
+                ++direct_readers_;
+            }
+            parked = &wait;
+            if (!wait.active) {
+                link(slot, wait);
+            }
+        }
+
+        void detach(Wait& wait) noexcept {
+            if (wait.kind == detail::WaitKind::Accept) {
+                Listener* listener = find_listener(static_cast<std::uint16_t>(wait.index));
+                assert(listener != nullptr && listener->accept == &wait);
+                listener->accept = nullptr;
+                return;
+            }
+            Wait*& parked = slots_[wait.index].waits[kind_index(wait.kind)];
+            assert(parked == &wait);
+            if (wait.offer) {
+                assert(direct_readers_ != 0);
+                --direct_readers_;
+            }
+            parked = nullptr;
         }
 
         static void on_deadline(loop::Timer& timer) noexcept {
@@ -419,6 +505,7 @@ namespace aloe::runtime {
         ShardContext& context_;
         std::deque<Slot> slots_{};           ///< A slot holds a timer: immovable, so a deque.
         std::vector<Listener> listeners_{};  ///< Sized at construction; the first `listener_count_` are in use.
+        std::size_t direct_readers_ = 0;
         std::size_t listener_count_ = 0;
     };
 

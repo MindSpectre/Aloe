@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -31,6 +32,7 @@ namespace {
 
     using namespace std::chrono_literals;
     namespace ex = aloe::execution::ex;
+    using aloe::runtime::ReceiveAction;
     using aloe::stream::Error;
     using aloe::wire::TcpFlag;
     using aloe::wire::TcpSequence;
@@ -126,7 +128,7 @@ namespace {
             ASSERT_EQ(harness_.transmit(0, out), 1U);
             const std::size_t received = queue_.receive(burst_);
             ip_.process(std::span<aloe::fabric::Packet>{burst_}.first(received), now_);
-            tcp_.process(ip_.received(aloe::wire::Ipv4Protocol::Tcp), now_);
+            streams_.process(ip_.received(aloe::wire::Ipv4Protocol::Tcp), now_);
             tcp_.process_errors(ip_.errors(), now_);
         }
 
@@ -179,6 +181,128 @@ namespace {
             return std::move(**slot.value);
         }
 
+        enum class Delivery { Direct, Buffered, WithFin };
+        enum class Reader { Once, Persistent };
+
+        enum class Stop { Receiver, CancelStream };
+
+        void stop_in_handler(const Stop stop) {
+            std::uint16_t peer_port = 40001;
+            for (const Reader reader : {Reader::Once, Reader::Persistent}) {
+                for (const Delivery delivery : {Delivery::Direct, Delivery::Buffered, Delivery::WithFin}) {
+                    SCOPED_TRACE(reader == Reader::Once ? "one-shot" : "persistent");
+                    SCOPED_TRACE(delivery == Delivery::Direct     ? "direct"
+                                 : delivery == Delivery::Buffered ? "buffered"
+                                                                  : "with FIN");
+                    aloe::frames::TcpPeer peer{aloe::testing::peer_spec(peer_port++), TcpSequence{2000U}};
+                    Stream stream = accept_one(peer);
+                    if (delivery == Delivery::Buffered) {
+                        receive(peer.data(text("abc")));
+                    }
+                    Slot<Bytes> done;
+                    unsigned calls = 0;
+                    auto handler   = [&](auto&, const std::span<const std::byte> bytes) noexcept {
+                        ++calls;
+                        EXPECT_TRUE(std::ranges::equal(bytes, text("abc")));
+                        if (stop == Stop::Receiver) {
+                            done.source.request_stop();
+                        } else {
+                            stream.cancel();
+                        }
+                        EXPECT_EQ(done.completions, 0);
+                        return std::size_t{2};
+                    };
+                    auto exercise = [&](auto sender) {
+                        auto op = ex::connect(std::move(sender), done.receiver());
+                        ex::start(op);
+                        if (delivery == Delivery::Direct) {
+                            receive(peer.data(text("abc")));
+                        } else if (delivery == Delivery::WithFin) {
+                            receive(peer.segment(
+                                {TcpFlag::Ack, TcpFlag::Fin}, text("abc"), peer.snd_nxt(), peer.rcv_nxt()));
+                        }
+                        const bool immediate = delivery == Delivery::Buffered && reader == Reader::Once;
+                        EXPECT_EQ(done.completions, immediate ? 1 : 0);
+                        EXPECT_EQ(run_step(), immediate ? 0U : 1U);
+                        EXPECT_EQ(run_step(), 0U);
+                    };
+                    if (reader == Reader::Once) {
+                        exercise(stream.receive(handler));
+                    } else {
+                        exercise(stream.receive_each([&](auto& c, const std::span<const std::byte> bytes) noexcept {
+                            return ReceiveAction{.consumed = handler(c, bytes)};
+                        }));
+                    }
+                    EXPECT_EQ(calls, 1U);
+                    EXPECT_TRUE(done.stopped);
+                    EXPECT_FALSE(done.value.has_value());
+                    EXPECT_EQ(done.completions, 1);
+                    ASSERT_EQ(stream.unread().size_bytes(), 1U);
+                    EXPECT_TRUE(std::ranges::equal(stream.unread().front(), text("c")));
+                    stream.release();
+                    std::ignore = on_the_wire();
+                }
+            }
+        }
+
+        void release_and_reconnect(const Delivery delivery, const Reader reader, const std::size_t consumed) {
+            Stream original      = accept_one(peer_);
+            const auto index     = original.index();
+            const auto available = tcp_.nodes_available();
+            if (delivery == Delivery::Buffered) {
+                receive(peer_.data(text("old")));
+            }
+            Slot<Opened> next;
+            auto connect =
+                ex::connect(streams_.connect({.address = aloe::testing::harness_ip, .port = 40001}), next.receiver());
+            Slot<Bytes> done;
+            auto replace = [&](auto&, const std::span<const std::byte> bytes) noexcept {
+                EXPECT_EQ(bytes.size(), 3U);
+                original.release();
+                ex::start(connect);
+                return consumed;
+            };
+            auto exercise = [&](auto sender) {
+                auto op = ex::connect(std::move(sender), done.receiver());
+                ex::start(op);
+                if (delivery == Delivery::Direct) {
+                    receive(peer_.data(text("old")));
+                } else if (delivery == Delivery::WithFin) {
+                    receive(peer_.segment({TcpFlag::Ack, TcpFlag::Fin}, text("old"), peer_.snd_nxt(), peer_.rcv_nxt()));
+                }
+                const bool immediate = delivery == Delivery::Buffered && reader == Reader::Once;
+                EXPECT_EQ(done.completions, immediate ? 1 : 0);
+                EXPECT_EQ(run_step(), immediate ? 0U : 1U);
+            };
+            if (reader == Reader::Once) {
+                exercise(original.receive(replace));
+            } else {
+                exercise(original.receive_each([&](auto& c, std::span<const std::byte> bytes) noexcept {
+                    return ReceiveAction{.consumed = replace(c, bytes)};
+                }));
+            }
+            EXPECT_TRUE(done.stopped);
+            EXPECT_EQ(done.completions, 1);
+            EXPECT_EQ(tcp_.connection(index).state(), aloe::tcp::State::SynSent);
+            EXPECT_TRUE(tcp_.connection(index).unread().empty());
+            EXPECT_EQ(tcp_.nodes_available(), available);
+
+            // The original completion must leave the replacement's handshake and data alone.
+            const auto frames = on_the_wire();
+            ASSERT_FALSE(frames.empty());
+            ASSERT_TRUE(frames.back().tcp->flags.has(TcpFlag::Syn));
+            aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+            receive(other.syn_ack(frames.back()));
+            EXPECT_EQ(run_step(), 1U);
+            ASSERT_TRUE(next.value && next.value->has_value());
+            auto& fresh = **next.value;
+            EXPECT_EQ(fresh.index(), index);
+            receive(other.data(text("new")));
+            ASSERT_EQ(fresh.unread().size_bytes(), 3U);
+            EXPECT_TRUE(std::ranges::equal(fresh.unread().front(), text("new")));
+            EXPECT_EQ(done.completions, 1);
+        }
+
         [[nodiscard]] static std::vector<std::byte> text(const char* s) {
             std::vector<std::byte> out;
             for (; *s != '\0'; ++s) {
@@ -199,6 +323,565 @@ namespace {
                                         aloe::execution::completion_behavior::inline_completion)>);
 
 }  // namespace
+
+TEST_F(StreamsTest, ReceiveBorrowsOnceAndCompletesLaterWithoutAReceiveNode) {
+    Stream stream = accept_one(peer_);
+    ASSERT_TRUE(stream.valid());
+    const auto reserve = tcp_.reserved_nodes_available();
+    Slot<Bytes> done;
+    unsigned calls = 0;
+    auto op        = ex::connect(stream.receive([&, id = std::make_unique<unsigned>(stream.index())](
+                                                    auto& c, std::span<const std::byte> bytes) noexcept {
+        EXPECT_EQ(c.index(), *id);
+        EXPECT_EQ(tcp_.reserved_nodes_available(), reserve);
+        EXPECT_TRUE(c.unread().empty());
+        ++calls;
+        return bytes.size();
+    }),
+                                 done.receiver());
+    ex::start(op);
+    inject(peer_.data(text("abc")));
+    EXPECT_EQ(calls, 1U);
+    EXPECT_TRUE(stream.unread().empty());
+    EXPECT_EQ(done.completions, 0);
+    inject(peer_.data(text("de")));
+    EXPECT_EQ(calls, 1U);
+    EXPECT_EQ(stream.unread().size_bytes(), 2U);
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(done.value, Bytes{3U});
+    EXPECT_EQ(done.completions, 1);
+    EXPECT_EQ(calls, 1U);
+}
+
+TEST_F(StreamsTest, ReceivePrefixLeavesTheSuffixAndQueuedReadsCompleteInline) {
+    Stream stream = accept_one(peer_);
+    Slot<Bytes> first;
+    auto a = ex::connect(stream.receive([](auto&, std::span<const std::byte>) noexcept { return std::size_t{2}; }),
+                         first.receiver());
+    ex::start(a);
+    receive(peer_.data(text("abcde")));
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(first.value, Bytes{2U});
+    EXPECT_TRUE(std::ranges::equal(stream.unread().front(), text("cde")));
+    Slot<Bytes> next;
+    auto b = ex::connect(stream.receive([](auto&, std::span<const std::byte> bytes) noexcept { return bytes.size(); }),
+                         next.receiver());
+    ex::start(b);
+    EXPECT_EQ(next.value, Bytes{3U});
+    EXPECT_TRUE(stream.unread().empty());
+    EXPECT_EQ(run_step(), 0U);
+}
+
+TEST_F(StreamsTest, DelayedStartAfterCancelAndSlotReuse) {
+    auto original    = accept_one(peer_);
+    const auto index = original.index();
+    Slot<Bytes> done;
+    unsigned calls{};
+    auto op = ex::connect(original.receive([&](auto&, std::span<const std::byte> b) noexcept {
+        ++calls;
+        return b.size();
+    }),
+                          done.receiver());
+    original.cancel();
+    original.release();
+    std::ignore = on_the_wire();
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+    auto next = accept_one(other);
+    ASSERT_EQ(next.index(), index);
+    receive(other.data(text("abc")));
+    ex::start(op);
+    EXPECT_EQ(done.completions, 1);
+    EXPECT_EQ(run_step(), 0U);
+    EXPECT_EQ(calls, 0U);
+    EXPECT_EQ(done.completions, 1);
+    EXPECT_TRUE(done.stopped);
+    EXPECT_EQ(next.unread().size_bytes(), 3U);
+}
+
+TEST_F(StreamsTest, DelayedPersistentStartAfterReleaseAndSlotReuse) {
+    auto original    = accept_one(peer_);
+    const auto index = original.index();
+    Slot<Bytes> done;
+    unsigned calls{};
+    auto read = original.receive_each([&](auto&, std::span<const std::byte> b) noexcept {
+        ++calls;
+        return ReceiveAction{.consumed = b.size(), .again = false};
+    });
+    original.release();
+    std::ignore = on_the_wire();
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+    auto next = accept_one(other);
+    ASSERT_EQ(next.index(), index);
+    auto op = ex::connect(read, done.receiver());
+    ex::start(op);
+    EXPECT_EQ(done.completions, 1);
+    receive(other.data(text("abc")));
+    EXPECT_EQ(run_step(), 0U);
+    EXPECT_EQ(calls, 0U);
+    EXPECT_EQ(done.completions, 1);
+    EXPECT_TRUE(done.stopped);
+    EXPECT_EQ(next.unread().size_bytes(), 3U);
+}
+
+TEST_F(StreamsTest, DelayedReadStopsAfterReleaseEvenBeforeReuse) {
+    Stream original = accept_one(peer_);
+    const auto read = original.readable(1);
+    original.release();
+    Slot<Bytes> done;
+    auto op = ex::connect(read, done.receiver());
+    ex::start(op);
+    EXPECT_EQ(done.completions, 1);
+    EXPECT_TRUE(done.stopped);
+    done.source.request_stop();
+    EXPECT_EQ(run_step(), 0U);
+}
+
+TEST_F(StreamsTest, DelayedSendAndCloseLeaveTheReplacementAlone) {
+    Stream original  = accept_one(peer_);
+    const auto index = original.index();
+    const auto bytes = text("old");
+    const auto send  = original.send(bytes);
+    const auto close = original.close();
+    original.release();
+    std::ignore = on_the_wire();
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+    Stream next = accept_one(other);
+    ASSERT_EQ(next.index(), index);
+    const auto committed = next.committed();
+    Slot<Bytes> sent;
+    Slot<Done> closed;
+    auto write = ex::connect(send, sent.receiver());
+    auto end   = ex::connect(close, closed.receiver());
+    ex::start(write);
+    ex::start(end);
+    EXPECT_TRUE(sent.stopped);
+    EXPECT_TRUE(closed.stopped);
+    EXPECT_EQ(sent.completions, 1);
+    EXPECT_EQ(closed.completions, 1);
+    EXPECT_EQ(next.state(), aloe::tcp::State::Established);
+    EXPECT_EQ(next.committed(), committed);
+    closed.source.request_stop();
+    EXPECT_EQ(run_step(), 0U);
+    EXPECT_TRUE(on_the_wire().empty());
+}
+
+TEST_F(StreamsTest, DelayedReceiveFollowsAMovedOwner) {
+    Stream original = accept_one(peer_);
+    const auto read = original.receive([](auto&, std::span<const std::byte> bytes) noexcept { return bytes.size(); });
+    Stream moved    = std::move(original);
+    Slot<Bytes> done;
+    auto op = ex::connect(read, done.receiver());
+    ex::start(op);
+    receive(peer_.data(text("abc")));
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(done.value, Bytes{3U});
+    EXPECT_FALSE(done.stopped);
+    EXPECT_TRUE(moved.unread().empty());
+}
+
+TEST_F(StreamsTest, StoppedReceiveCannotClaimNewDataOrOutliveItsSlot) {
+    Stream stream  = accept_one(peer_);
+    unsigned calls = 0;
+    auto count     = [&](auto&, std::span<const std::byte> bytes) noexcept {
+        ++calls;
+        return bytes.size();
+    };
+    Slot<Bytes> first;
+    auto op = ex::connect(stream.receive(count), first.receiver());
+    ex::start(op);
+    first.source.request_stop();
+    receive(peer_.data(text("x")));
+    EXPECT_EQ(calls, 0U);
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_TRUE(first.stopped);
+    EXPECT_EQ(stream.unread().size_bytes(), 1U);
+    stream.consume(1);
+    Slot<Bytes> second;
+    auto pending = ex::connect(stream.receive(count), second.receiver());
+    ex::start(pending);
+    stream.release();
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_TRUE(second.stopped);
+    EXPECT_EQ(second.completions, 1);
+    EXPECT_EQ(calls, 0U);
+}
+
+TEST_F(StreamsTest, ReceiverStopDuringAnyReceiveKeepsThePrefixAndCompletesStopped) {
+    stop_in_handler(Stop::Receiver);
+}
+
+TEST_F(StreamsTest, StreamCancelDuringAnyReceiveKeepsThePrefixAndCompletesStopped) {
+    stop_in_handler(Stop::CancelStream);
+}
+
+TEST_F(StreamsTest, StopAfterDirectOfferReplacesTheResultWithoutInvokingTheHandlerAgain) {
+    Stream stream = accept_one(peer_);
+    Slot<Bytes> done;
+    unsigned calls = 0;
+    auto op        = ex::connect(stream.receive([&](auto& c, std::span<const std::byte> bytes) noexcept {
+        ++calls;
+        EXPECT_EQ(c.try_send(bytes), bytes.size());
+        return bytes.size();
+    }),
+                                 done.receiver());
+    using Phase    = decltype(op)::Phase;
+    ex::start(op);
+    EXPECT_EQ(op.phase, Phase::Parked);
+    receive(peer_.data(text("first")));
+    EXPECT_EQ(op.phase, Phase::CompletionQueued);
+    EXPECT_EQ(calls, 1U);
+    EXPECT_EQ(done.completions, 0);
+    done.source.request_stop();
+    EXPECT_EQ(op.phase, Phase::CompletionQueued);
+    receive(peer_.data(text("next")));
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(op.phase, Phase::Completed);
+    EXPECT_TRUE(done.stopped);
+    EXPECT_EQ(done.completions, 1);
+    EXPECT_EQ(calls, 1U);
+    ASSERT_EQ(stream.unread().size_bytes(), 4U);
+    EXPECT_TRUE(std::ranges::equal(stream.unread().front(), text("next")));
+    const auto frames = on_the_wire();
+    ASSERT_FALSE(frames.empty());
+    EXPECT_TRUE(std::ranges::equal(aloe::frames::tcp_payload(frames.front()), text("first")));
+}
+
+TEST_F(StreamsTest, StopBeforeQueuedBufferedVisitLeavesTheBacklogForTheNextReader) {
+    Stream stream = accept_one(peer_);
+    receive(peer_.data(text("abc")));
+    Slot<Bytes> done;
+    auto op     = ex::connect(stream.receive_each([](auto&, std::span<const std::byte>) noexcept {
+        ADD_FAILURE() << "a queued stop must prevent the offer";
+        return ReceiveAction{};
+    }),
+                              done.receiver());
+    using Phase = decltype(op)::Phase;
+    ex::start(op);
+    EXPECT_EQ(op.phase, Phase::ResumeQueued);
+    done.source.request_stop();
+    EXPECT_EQ(op.phase, Phase::CompletionQueued);
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(op.phase, Phase::Completed);
+    EXPECT_TRUE(done.stopped);
+    EXPECT_EQ(done.completions, 1);
+    ASSERT_EQ(stream.unread().size_bytes(), 3U);
+    EXPECT_TRUE(std::ranges::equal(stream.unread().front(), text("abc")));
+}
+
+TEST_F(StreamsTest, StopFromInsideDirectHandlerDoesNotQueueTwice) {
+    Stream stream = accept_one(peer_);
+    Slot<Bytes> done;
+    auto op = ex::connect(stream.receive([&](auto&, std::span<const std::byte> bytes) noexcept {
+        done.source.request_stop();
+        return bytes.size();
+    }),
+                          done.receiver());
+    ex::start(op);
+    receive(peer_.data(text("abc")));
+    EXPECT_EQ(done.completions, 0);
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_TRUE(done.stopped);
+    EXPECT_EQ(done.completions, 1);
+    EXPECT_TRUE(stream.unread().empty());
+}
+
+TEST_F(StreamsTest, ReceiveOnFinWaitsForQueuedDataThenReportsPeerClosed) {
+    Stream stream  = accept_one(peer_);
+    unsigned calls = 0;
+    auto count     = [&](auto&, std::span<const std::byte> bytes) noexcept {
+        ++calls;
+        return bytes.size();
+    };
+    Slot<Bytes> done;
+    auto op = ex::connect(stream.receive(count), done.receiver());
+    ex::start(op);
+    receive(peer_.segment({TcpFlag::Ack, TcpFlag::Fin}, text("bye"), peer_.snd_nxt(), peer_.rcv_nxt()));
+    EXPECT_EQ(calls, 0U);
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(done.value, Bytes{3U});
+    EXPECT_EQ(calls, 1U);
+    EXPECT_TRUE(stream.unread().empty());
+    Slot<Bytes> closed;
+    auto eof = ex::connect(stream.receive(count), closed.receiver());
+    ex::start(eof);
+    EXPECT_EQ(closed.value, Bytes{std::unexpected{Error::PeerClosed}});
+    EXPECT_EQ(calls, 1U);
+}
+
+TEST_F(StreamsTest, DeadlineStopsReceiveBeforeDelivery) {
+    Stream stream = accept_one(peer_);
+    Slot<Bytes> done;
+    auto op = ex::connect(stream.receive([](auto&, std::span<const std::byte> bytes) noexcept {
+        ADD_FAILURE() << "deadline already expired";
+        return bytes.size();
+    }),
+                          done.receiver());
+    ex::start(op);
+    stream.deadline(now_ + 1ms);
+    std::ignore = run_step();
+    std::ignore = run_step();
+    EXPECT_TRUE(done.stopped);
+    EXPECT_EQ(done.completions, 1);
+}
+
+TEST_F(StreamsTest, ReceiveAndReadableCanShareAShardWithoutStealingData) {
+    Stream stream = accept_one(peer_);
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+    Stream queued = accept_one(other);
+    Slot<Bytes> direct;
+    Slot<Bytes> ready;
+    unsigned calls = 0;
+    auto op        = ex::connect(stream.receive([&](auto& c, std::span<const std::byte>) noexcept {
+        EXPECT_EQ(c.index(), stream.index());
+        ++calls;
+        return std::size_t{0};
+    }),
+                                 direct.receiver());
+    auto read      = ex::connect(queued.readable(4), ready.receiver());
+    ex::start(op);
+    ex::start(read);
+    receive(other.data(text("ab")));
+    EXPECT_EQ(run_step(), 0U);
+    EXPECT_EQ(calls, 0U);
+    receive(peer_.data(text("xy")));
+    receive(other.data(text("cd")));
+    EXPECT_EQ(run_step(), 2U);
+    EXPECT_EQ(direct.value, Bytes{0U});
+    EXPECT_EQ(ready.value, Bytes{4U});
+    EXPECT_EQ(stream.unread().size_bytes(), 2U);
+    EXPECT_EQ(queued.unread().size_bytes(), 4U);
+    EXPECT_EQ(calls, 1U);
+}
+
+TEST_F(StreamsTest, ReleasedQueuedReceiveCannotTouchReusedSlot) {
+    Stream stream    = accept_one(peer_);
+    const auto index = stream.index();
+    unsigned calls   = 0;
+    Slot<Bytes> done;
+    auto op = ex::connect(stream.receive([&](auto&, std::span<const std::byte> bytes) noexcept {
+        ++calls;
+        return bytes.size();
+    }),
+                          done.receiver());
+    ex::start(op);
+    receive(peer_.data(text("x")));
+    stream.release();
+    std::ignore = on_the_wire();
+    aloe::frames::TcpPeer next{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+    Stream fresh = accept_one(next);
+    EXPECT_EQ(fresh.index(), index);
+    EXPECT_EQ(calls, 1U);
+    EXPECT_TRUE(done.stopped);
+    EXPECT_EQ(done.completions, 1);
+    receive(next.data(text("abc")));
+    EXPECT_EQ(fresh.unread().size_bytes(), 3U);
+    EXPECT_EQ(calls, 1U);
+}
+
+TEST_F(StreamsTest, ReceiveResetCompletesWithoutCallingHandler) {
+    Stream stream = accept_one(peer_);
+    Slot<Bytes> done;
+    auto op = ex::connect(stream.receive([](auto&, std::span<const std::byte> bytes) noexcept {
+        ADD_FAILURE() << "reset carried no data";
+        return bytes.size();
+    }),
+                          done.receiver());
+    ex::start(op);
+    receive(peer_.rst());
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(done.value, Bytes{std::unexpected{Error::Reset}});
+}
+
+TEST_F(StreamsTest, StopDuringBufferedReceiveStillConsumesTheProcessedPrefix) {
+    Stream stream = accept_one(peer_);
+    Slot<Bytes> done;
+    auto op = ex::connect(stream.receive([&](auto&, std::span<const std::byte>) noexcept {
+        done.source.request_stop();
+        return std::size_t{2};
+    }),
+                          done.receiver());
+    ex::start(op);
+    receive(peer_.segment({TcpFlag::Ack, TcpFlag::Fin}, text("abc"), peer_.snd_nxt(), peer_.rcv_nxt()));
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_TRUE(done.stopped);
+    EXPECT_EQ(done.completions, 1);
+    EXPECT_EQ(stream.unread().size_bytes(), 1U);
+}
+
+TEST_F(StreamsTest, ReceiveEachStopsAtAFullBoundaryAndCompletesExactlyOnce) {
+    Stream stream = accept_one(peer_);
+    Slot<Bytes> done;
+    unsigned calls = 0;
+    auto op        = ex::connect(
+        stream.receive_each([&, left = std::make_unique<int>(3)](auto& c, std::span<const std::byte> bytes) noexcept {
+            ++calls;
+            EXPECT_TRUE(c.unread().empty());
+            return ReceiveAction{.consumed = bytes.size(), .again = --*left != 0};
+        }),
+        done.receiver());
+    ex::start(op);
+    receive(peer_.data(text("a")));
+    EXPECT_EQ(run_step(), 0U);
+    receive(peer_.data(text("bc")));
+    receive(peer_.data(text("def")));
+    receive(peer_.data(text("next")));
+    EXPECT_EQ(calls, 3U);
+    EXPECT_EQ(done.completions, 0);
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(done.value, Bytes{3U});
+    EXPECT_EQ(done.completions, 1);
+    EXPECT_TRUE(std::ranges::equal(stream.unread().front(), text("next")));
+}
+
+TEST_F(StreamsTest, ReceiveEachShortPrefixStopsEvenWhenAskedToContinue) {
+    Stream stream = accept_one(peer_);
+    Slot<Bytes> done;
+    auto op = ex::connect(
+        stream.receive_each([](auto&, std::span<const std::byte>) noexcept { return ReceiveAction{.consumed = 2}; }),
+        done.receiver());
+    ex::start(op);
+    receive(peer_.data(text("abcde")));
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(done.value, Bytes{2U});
+    EXPECT_TRUE(std::ranges::equal(stream.unread().front(), text("cde")));
+    Slot<Bytes> paused;
+    auto next =
+        ex::connect(stream.receive_each([](auto&, std::span<const std::byte>) noexcept { return ReceiveAction{}; }),
+                    paused.receiver());
+    ex::start(next);
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(paused.value, Bytes{0U});
+    EXPECT_EQ(run_step(), 0U);
+    EXPECT_EQ(stream.unread().size_bytes(), 3U);
+}
+
+TEST_F(StreamsTest, ReceiveEachDrainsOneBufferedChunkPerStepThenRearmsAndHandlesFin) {
+    Stream stream = accept_one(peer_);
+    receive(peer_.data(text("a")));
+    receive(peer_.data(text("bc")));
+    Slot<Bytes> done;
+    std::vector<std::byte> seen;
+    auto op     = ex::connect(stream.receive_each([&](auto&, std::span<const std::byte> bytes) noexcept {
+        seen.append_range(bytes);
+        return ReceiveAction{.consumed = bytes.size()};
+    }),
+                              done.receiver());
+    using Phase = decltype(op)::Phase;
+    ex::start(op);
+    EXPECT_EQ(op.phase, Phase::ResumeQueued);
+    EXPECT_TRUE(seen.empty());
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_TRUE(std::ranges::equal(seen, text("a")));
+    EXPECT_EQ(op.phase, Phase::ResumeQueued);
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_TRUE(std::ranges::equal(seen, text("abc")));
+    EXPECT_EQ(op.phase, Phase::Parked);
+    receive(peer_.data(text("d")));
+    EXPECT_EQ(op.phase, Phase::Parked);
+    EXPECT_EQ(run_step(), 0U);
+    EXPECT_TRUE(std::ranges::equal(seen, text("abcd")));
+    EXPECT_EQ(done.completions, 0);
+    receive(peer_.segment({TcpFlag::Ack, TcpFlag::Fin}, text("ef"), peer_.snd_nxt(), peer_.rcv_nxt()));
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_TRUE(std::ranges::equal(seen, text("abcdef")));
+    EXPECT_EQ(op.phase, Phase::Completed);
+    EXPECT_EQ(done.value, Bytes{std::unexpected{Error::PeerClosed}});
+    EXPECT_TRUE(stream.unread().empty());
+}
+
+TEST_F(StreamsTest, ReceiveEachHonoursStopFromDirectAndBufferedHandlers) {
+    Stream stream = accept_one(peer_);
+    for (const bool buffered : {false, true}) {
+        Slot<Bytes> done;
+        unsigned calls = 0;
+        auto op        = ex::connect(stream.receive_each([&](auto&, std::span<const std::byte> bytes) noexcept {
+            ++calls;
+            done.source.request_stop();
+            return ReceiveAction{.consumed = bytes.size()};
+        }),
+                                     done.receiver());
+        if (buffered) {
+            receive(peer_.data(text("xy")));
+        }
+        ex::start(op);
+        if (!buffered) {
+            receive(peer_.data(text("xy")));
+        }
+        EXPECT_EQ(run_step(), 1U);
+        EXPECT_EQ(calls, 1U);
+        EXPECT_TRUE(done.stopped);
+        EXPECT_EQ(done.completions, 1);
+        EXPECT_TRUE(stream.unread().empty());
+    }
+}
+
+TEST_F(StreamsTest, ReceiveEachDropsQueuedWorkOnReleaseBeforeSlotReuse) {
+    Stream stream    = accept_one(peer_);
+    const auto index = stream.index();
+    receive(peer_.data(text("a")));
+    receive(peer_.data(text("b")));
+    Slot<Bytes> done;
+    unsigned calls = 0;
+    auto op        = ex::connect(stream.receive_each([&](auto&, std::span<const std::byte> bytes) noexcept {
+        ++calls;
+        return ReceiveAction{.consumed = bytes.size()};
+    }),
+                                 done.receiver());
+    ex::start(op);
+    EXPECT_EQ(run_step(), 1U);
+    stream.release();
+    std::ignore = on_the_wire();
+    aloe::frames::TcpPeer next{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+    Stream fresh = accept_one(next);
+    EXPECT_EQ(fresh.index(), index);
+    EXPECT_TRUE(done.stopped);
+    EXPECT_EQ(done.completions, 1);
+    receive(next.data(text("xyz")));
+    EXPECT_EQ(fresh.unread().size_bytes(), 3U);
+    EXPECT_EQ(calls, 1U);
+}
+
+TEST_F(StreamsTest, BufferedHandlerCanReleaseBeforeANewConnectReusesTheSlot) {
+    release_and_reconnect(Delivery::Buffered, Reader::Persistent, 3);
+}
+
+TEST_F(StreamsTest, OneShotBufferedReleaseAndReconnect) {
+    release_and_reconnect(Delivery::Buffered, Reader::Once, 3);
+}
+
+TEST_F(StreamsTest, QueuedOneShotReleaseAndReconnect) {
+    release_and_reconnect(Delivery::WithFin, Reader::Once, 3);
+}
+
+TEST_F(StreamsTest, DirectOneShotReleaseAndReconnect) {
+    release_and_reconnect(Delivery::Direct, Reader::Once, 3);
+}
+
+TEST_F(StreamsTest, DirectPersistentReleaseAndReconnect) {
+    release_and_reconnect(Delivery::Direct, Reader::Persistent, 3);
+}
+
+TEST_F(StreamsTest, DirectReleaseDoesNotQueueASuffixOnTheReplacement) {
+    release_and_reconnect(Delivery::Direct, Reader::Persistent, 1);
+}
+
+TEST_F(StreamsTest, ZeroConsumptionOnReleaseLeavesTheReplacementClean) {
+    release_and_reconnect(Delivery::Direct, Reader::Once, 0);
+}
+
+TEST_F(StreamsTest, ReceiveEachReportsResetWhileParked) {
+    Stream stream = accept_one(peer_);
+    Slot<Bytes> done;
+    auto op = ex::connect(stream.receive_each([](auto&, std::span<const std::byte> bytes) noexcept {
+        return ReceiveAction{.consumed = bytes.size()};
+    }),
+                          done.receiver());
+    ex::start(op);
+    receive(peer_.data(text("xy")));
+    receive(peer_.rst());
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_EQ(done.value, Bytes{std::unexpected{Error::Reset}});
+}
 
 TEST_F(StreamsTest, ImmediateStateBeforeParking) {
     Stream stream = accept_one(peer_);
@@ -303,6 +986,18 @@ TEST_F(StreamsTest, EverySenderValueAndError) {
     receive(other.fin());
     EXPECT_EQ(run_step(), 1U) << "closed() completes";
     EXPECT_TRUE(parked.value.has_value() && parked.value->has_value()) << "a normal close is not an error";
+}
+
+TEST_F(StreamsTest, InPlaceSendCommitsOneSegmentSynchronously) {
+    Stream stream = accept_one(peer_);
+    ASSERT_TRUE(stream.valid());
+    const auto bytes = aloe::frames::pattern(37);
+    ASSERT_TRUE(stream.try_send(bytes.size(),
+                                [&](std::span<std::byte> out) noexcept { std::ranges::copy(bytes, out.begin()); }));
+    EXPECT_EQ(stream.unacknowledged(), 37U);
+    const auto frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_TRUE(std::ranges::equal(aloe::frames::tcp_payload(frames.front()), bytes));
 }
 
 TEST_F(StreamsTest, UnreachableEndsPendingAndLaterWaits) {

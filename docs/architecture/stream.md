@@ -86,6 +86,10 @@ pending = pending.subspan(accepted);
 On a TCP connection, `connection.try_send(pending)` offers the same operation. The count measures
 local commits. Use `connection.acknowledged()` to track what the peer has acknowledged.
 
+For a single record of known length, TCP also provides [`try_send(count, writer)`](tcp.md#sending-one-segment-in-place).
+It returns a boolean and commits either the entire record or zero bytes. The writer can run
+before a refusal, so keep it free of side effects that a retry would duplicate.
+
 ## Design notes
 
 - `unread()` is a view, invalidated by `consume` and by the next `process`. A chunk's bytes stay put until
@@ -131,6 +135,8 @@ first task of the TLS phase, when a second implementation exists to validate the
 
 | Sender            | Value                         | Completes with                                                                 |
 |-------------------|-------------------------------|--------------------------------------------------------------------------------|
+| [`receive(handler)`](runtime.md#direct-receive) | `expected<size_t, Error>` | the consumed prefix length of one contiguous span, or a read error |
+| [`receive_each(handler)`](runtime.md#persistent-receive) | `expected<size_t, Error>` | the count from the last offer when the reader stops, or a read error |
 | `readable(n)`     | `expected<size_t, Error>`     | the unread byte count once at least `n` bytes are available, `PeerClosed` if the FIN comes first with fewer, or a terminal error |
 | `writable(n)`     | `expected<size_t, Error>`     | the available credit once at least `n` bytes fit in one segment, or a terminal error. The threshold must fit the payload MSS. |
 | `acked(sequence)` | `expected<void, Error>`       | success once `acknowledged()` reaches `sequence`; the terminal error otherwise   |
@@ -140,6 +146,11 @@ first task of the TLS phase, when a second implementation exists to validate the
 | `accept(port)`    | `expected<Stream, Error>`     | the next accepted connection, taking the oldest queued one first. Listener setup can fail if the table is full or the port is already in use. |
 | `connect(peer)`   | `expected<Stream, Error>`     | the established connection, `Refused` if reset before establishment, or a setup or transport error |
 | `connect(peer, deadline)` | `expected<Stream, Error>` | the same, stopped at `deadline` unless established by then; the deadline ends with the hand-over |
+
+Use one reader per connection. The two handler senders share the readable slot with `readable(n)`.
+Each handler borrows its span until it returns. TCP keeps any suffix for a queued read.
+A connection-bound sender created before `release()` and started afterwards completes stopped,
+even if a new connection already owns the slot.
 
 If another listener owns the port, `accept` returns `AddressInUse`. A full listener table gives
 `TableFull`. A failed `connect` can report `NoRoute`, `NoPort`, `Unplaceable` or `TableFull` during

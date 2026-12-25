@@ -42,7 +42,7 @@ namespace aloe::tcp::detail {
             return unread_;
         }
 
-        /// Held packets.
+        /// Held packets. A borrowed offer is still owned by the input datagram.
         [[nodiscard]] std::uint32_t segments() const noexcept {
             return chain_.count;
         }
@@ -52,9 +52,40 @@ namespace aloe::tcp::detail {
             return closed_;
         }
 
-        /// The unconsumed payloads, in order; invalidated by `consume`, `hold` and `release`.
+        /// The unconsumed queued payloads, in order. A callback sees its offer only through its span.
         [[nodiscard]] ReadView<Packet> view(Pool& pool) const noexcept {
-            return ReadView<Packet>{pool, chain_.head, unread_};
+            // A callback's borrowed span is not a second readable copy.
+            return chain_.empty() ? ReadView<Packet>{} : ReadView<Packet>{pool, chain_.head, unread_};
+        }
+
+        /// An offer must have room to keep its suffix even if the handler takes nothing. The shard processes
+        /// one datagram at a time, so another receive cannot spend this capacity during the callback.
+        [[nodiscard]] bool can_offer(const Pool& pool) const noexcept {
+            return unread_ == 0 && (reserved_ != 0 || pool.available() != 0);
+        }
+
+        /// Only a borrowed offer charges bytes without holding a packet. Release clears
+        /// that charge, and another offer cannot start until the callback returns.
+        [[nodiscard]] bool has_offer() const noexcept {
+            return unread_ != 0 && chain_.empty();
+        }
+
+        /// Account for a complete segment while the caller still owns its packet.
+        void begin_offer(const std::uint16_t length) noexcept {
+            assert(chain_.empty() && unread_ == 0);
+            next_   = next_ + length;
+            unread_ = length;
+        }
+
+        void
+        finish_offer(Pool& pool, Packet& packet, const std::uint32_t offset, const std::uint16_t consumed) noexcept {
+            assert(chain_.empty() && consumed <= unread_);
+            unread_ -= consumed;
+            if (unread_ != 0) {
+                [[maybe_unused]] const bool held =
+                    store(pool, packet, offset + consumed, static_cast<std::uint16_t>(unread_));
+                assert(held && "can_offer checked the space for the suffix");
+            }
         }
 
         /**
@@ -65,16 +96,9 @@ namespace aloe::tcp::detail {
          */
         [[nodiscard]] bool
         hold(Pool& pool, Packet& packet, const std::uint32_t offset, const std::uint16_t length) noexcept {
-            const std::optional<std::uint32_t> index =
-                chain_.count < reserved_ ? pool.acquire_reserved() : pool.acquire();
-            if (!index) {
+            if (!store(pool, packet, offset, length)) {
                 return false;
             }
-            HeldSegment<Packet>& node = pool.node(*index);
-            node.packet               = std::move(packet);
-            node.offset               = offset;
-            node.length               = length;
-            pool.push_back(chain_, *index);
             next_    = next_ + length;
             unread_ += length;
             return true;
@@ -100,7 +124,7 @@ namespace aloe::tcp::detail {
 
         /// Advances the front by `count` bytes, at most `unread()`, freeing packets as they empty.
         void consume(Pool& pool, const std::size_t count) noexcept {
-            assert(count <= unread_ && "consume past unread()");
+            assert((count == 0 || !chain_.empty()) && count <= unread_ && "consume past unread()");
             std::size_t remaining = count;
             while (remaining > 0) {
                 HeldSegment<Packet>& node  = pool.node(chain_.head);
@@ -127,6 +151,21 @@ namespace aloe::tcp::detail {
         }
 
     private:
+        [[nodiscard]] bool
+        store(Pool& pool, Packet& packet, const std::uint32_t offset, const std::uint16_t length) noexcept {
+            const std::optional<std::uint32_t> index =
+                chain_.count < reserved_ ? pool.acquire_reserved() : pool.acquire();
+            if (!index) {
+                return false;
+            }
+            HeldSegment<Packet>& node = pool.node(*index);
+            node.packet               = std::move(packet);
+            node.offset               = offset;
+            node.length               = length;
+            pool.push_back(chain_, *index);
+            return true;
+        }
+
         static void restore_reserve(Pool& pool, const std::uint32_t count) noexcept {
             [[maybe_unused]] const bool restored = pool.reserve(count);
             assert(restored && "the reserved receive nodes just came back");

@@ -44,6 +44,7 @@ namespace aloe::scenario {
         std::size_t unacknowledged   = 0;
         std::uint32_t in_flight      = 0;
         std::uint64_t delivered      = 0;
+        std::size_t writable_bytes   = 0;
         std::size_t queued_segments  = 0;
         std::uint32_t reported_bytes = 0;
         std::uint32_t lost_bytes     = 0;
@@ -70,6 +71,9 @@ namespace aloe::scenario {
         std::size_t line                 = 0;
         std::size_t nodes_available      = 0;
         std::size_t send_nodes_available = 0;
+        std::size_t pending_timers       = 0;
+        std::uint64_t rtt_samples        = 0;
+        std::uint64_t reordering_seen    = 0;
         std::vector<CapturedConnection> connections{};
         std::vector<Unreachable> unreachable{};
     };

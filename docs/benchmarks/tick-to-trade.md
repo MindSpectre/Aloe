@@ -10,6 +10,11 @@ DPDK's ring driver. Its tests, under `tests/unit_tests/benchmarks/`, `tests/inte
 `tests/functional_tests/benchmarks/`, need neither root nor hugepages, like every other test: the integration
 tests start the EAL with `--no-huge`, and none of them pins a thread.
 
+For the path from the initial profiles to direct delivery, see
+[Established TCP performance](established-tcp.md). It separates the stock measurements on
+this page from diagnostics with a shorter timing interval. It covers the early Linux and lwIP
+controls and later comparisons with lwIP, Seastar and F-Stack.
+
 ## What it measures
 
 Two rounds, one per deployment:
@@ -1025,6 +1030,863 @@ The full matrix flagged differences on individual runs. Three median p99 changes
 
 The larger differences did not recur in the focused runs. These tests measure the ordinary path over rings.
 Phase 2 still needs a separate throughput and latency comparison against Linux under netem.
+
+### Established TCP on 2026-12-25
+
+The [stock comparison](established-tcp.md#the-shipped-benchmark) reruns the baseline commands
+at `d94e35e` and `d1e243b` on CPUs 2 and 3. The 64-byte cross-core tick improved from 499 to
+399 ns at p50 on the brick and from 554 to 439 ns on the runtime. The gateway round for a
+128-byte order improved from 159 to 124 ns on the brick and from 179 to 139 ns on the runtime.
+The measurements use queued delivery and the ordinary writer on both builds.
+
+The [separate breakdown](results/2026-12-25-established/stock/comparison.csv) put the
+64-byte brick's TCP stage at 149 and 89 ns and the application stage at 179 and 139 ns.
+The extra clock reads change the interval. Use the headline files to compare total latency.
+
+### Last-flow cache build comparison on 2026-12-24
+
+[Results](results/2026-12-24-e9112b6-last-flow-opt-in.csv) compare `USE_TCP_LAST_FLOW_CACHE=OFF` (the new default)
+and `ON` with the same sources based on `e9112b6`. In the instruction-counting build,
+the enabled executable’s `.text` matched the earlier always-on build byte for byte.
+
+On both the direct brick and the persistent runtime, enabling the cache saved 113
+instructions to TX on one flow. It added 11 when switching every tick between 2, 16
+or 256 flows. With 16 consecutive ticks on each of 16 flows it saved 114 at the median.
+The file separates the first tick after a switch from the following 15 hits.
+
+Each run used software DPDK rings, static neighbours, software checksums, one 64-byte
+tick in flight and a 128-byte reply. After 16,384 warm-ups, each case measured 65,536
+replies in each of three instruction runs and 131,072 in each of six separate timing runs
+per build. The file reports medians of run percentiles and paired changes (ON minus OFF).
+Timing uses one link layout per build on a shared host. When host load rose during the
+fourth timing round, we excluded its ten runs and repeated the whole round after the
+host was idle again.
+
+### Reusing the last indexed flow on 2026-12-22
+
+The [results](results/2026-12-22-b93f77f-last-flow.csv) compare `d9ad138` → `b93f77f` with the direct brick
+and the persistent runtime. Each 64-byte tick acknowledges the preceding 128-byte order on that
+connection. The peer rotates after the stated number of ticks. There is one request outstanding globally.
+
+| Application | Flows | Ticks per flow | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 3,943 → 3,833 | 270 → 265 | 415 → 400 |
+| Brick | 2 | 1 | 3,943 → 3,957 | 270 → 270 | 410 → 415 |
+| Brick | 8 | 1 | 3,944 → 3,958 | 265 → 260 | 425 → 420 |
+| Brick | 16 | 1 | 3,944 → 3,958 | 270 → 260 | 405 → 415 |
+| Brick | 16 | 16 | 3,944 → 3,833 | 270 → 260 | 405 → 395 |
+| Brick | 256 | 1 | 3,954 → 3,968 | 270 → 270 | 410 → 420 |
+| Runtime | 1 | 1 | 4,135 → 4,025 | 290 → 280 | 440 → 430 |
+| Runtime | 2 | 1 | 4,135 → 4,149 | 290 → 280 | 445 → 455 |
+| Runtime | 8 | 1 | 4,148 → 4,162 | 290 → 280 | 445 → 450 |
+| Runtime | 16 | 1 | 4,148 → 4,162 | 290 → 280 | 450 → 440 |
+| Runtime | 16 | 16 | 4,148 → 4,037 | 290 → 280 | 450 → 430 |
+| Runtime | 256 | 1 | 4,164 → 4,178 | 290 → 290 | 455 → 460 |
+
+The receiver checks current membership and the full key before reusing the last slot. A single hot
+connection saved 110 instructions to TX. Alternating two connections added 14 instructions. The original
+out-of-line control saved 93 on a hit and added 27 on a miss. Inlining this lookup reduced both costs.
+At 16 ticks per flow the first tick switches connections and the following 15 hit. The result file includes
+the two groups separately. The instruction break-even estimate of 14 / (110 + 14) depends on this build.
+
+The file labels the adopted control `base` and this candidate `fi`. Both use software DPDK rings,
+static neighbours, software checksums, timestamps, SACK permission and window scaling. RX return
+to TX acceptance is the main interval. Each cell is the median of three runs of 65,536 replies
+for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
+Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
+
+### Timer polling and first sends on 2026-12-22
+
+The [results](results/2026-12-22-34e8da6-timer.csv) compare `dd93d0a` (`base`) with `34e8da6` (`timer`).
+The peer rotates through active connections after the stated burst of ticks. One tick elicits
+one 128-byte order, with one request outstanding globally.
+
+| Application | Flows | Burst | Tick bytes | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 64 | 3,542 → 3,480 | 240 → 250 | 385 → 380 |
+| Brick | 2 | 1 | 64 | 3,666 → 3,604 | 250 → 260 | 395 → 405 |
+| Brick | 8 | 1 | 64 | 3,667 → 3,605 | 250 → 260 | 400 → 395 |
+| Brick | 16 | 1 | 64 | 3,667 → 3,605 | 250 → 260 | 390 → 400 |
+| Brick | 16 | 16 | 64 | 3,542 → 3,480 | 240 → 250 | 385 → 380 |
+| Brick | 256 | 1 | 64 | 3,677 → 3,615 | 250 → 260 | 415 → 400 |
+| Runtime | 1 | 1 | 64 | 3,734 → 3,709 | 280 → 280 | 425 → 425 |
+| Runtime | 2 | 1 | 64 | 3,858 → 3,833 | 290 → 280 | 440 → 435 |
+| Runtime | 8 | 1 | 64 | 3,871 → 3,846 | 285 → 280 | 450 → 440 |
+| Runtime | 16 | 1 | 64 | 3,871 → 3,846 | 285 → 270 | 455 → 445 |
+| Runtime | 16 | 16 | 64 | 3,746 → 3,721 | 280 → 270 | 445 → 420 |
+| Runtime | 256 | 1 | 64 | 3,887 → 3,862 | 290 → 280 | 460 → 450 |
+
+The wheel skips a poll inside the current tick when the due list is empty. Cancellation
+unlinks a node immediately. TCP uses the first successful send to establish that a segment is
+in flight. The timer still stops on a drained flight. Rearming still appends to the tail of the
+selected slot. The runtime advances its wheel after TX, so the full step in the
+file includes savings outside the TX interval.
+
+The one-flow timer-only brick was 10 ns slower at p50 in this build. Across eight shuffled
+link layouts with four blocks per layout, the paired median p50 change was zero for both
+applications. Timer savings in instructions did not reliably predict median latency.
+
+Each cell is the median of three run medians for instructions and eight separate run percentiles
+for time. Runs measure 65,536 or 131,072 exchanges respectively after 16,384 warm-ups. RX return
+to local TX acceptance on a software DPDK ring includes the application and software checksums.
+The Ryzen 5 7600X ran the stack on CPU 2 and the peer on CPU 3. Timestamps, SACK permission,
+scaling and static neighbours were enabled. Timing granularity is roughly 10 ns.
+
+### Ordinary ACKs on 2026-12-21
+
+On polaris we tried [#44](https://github.com/MindSpectre/Aloe/issues/44) separately. Advancing RACK
+once per plain cumulative ACK reduced the instruction count more for eight orders than for one.
+The stock 64-byte tick was 10 to 20 ns slower at p50 in each of six paired runs, so we dropped
+the extra queue counter and the batched RACK advance. The retained experiment shortens ordinary
+ACKs and the retirement of a single original segment. It keeps the existing per-entry RACK callback.
+
+The [focused runs](results/2026-12-21-ack-polaris.csv) use the release preset, CPUs 2 and 3, hugepages,
+10,000 warm-ups and 100,000 measured rounds. Order within each pair alternated. These are the
+medians of the run percentiles in ns for the 64-byte cross-core tick at level 0, with four additional
+pairs for the TCP leg from `--breakdown`.
+
+| Build | Tick p50 | Tick p99 | TCP p50 | TCP p99 |
+|---|---:|---:|---:|---:|
+| d94e35e, six pairs | 485 | 760 | 140 | 250 |
+| #44 alone | 500 | 750 | 160 | 260 |
+| d94e35e, ten pairs | 490 | 735 | 150 | 245 |
+| 6377719, ten pairs | 470 | 680 | 130 | 200 |
+
+In the ten pairs the median within-pair p50 saving was 20 ns, with a lower p50 in
+10 pairs. The p99 saving ranged from -30 to 150 ns.
+The complete stock runs for [d94e35e](results/2026-12-21-d94e35e-polaris.json) and
+[6377719](results/2026-12-21-6377719-polaris.json) have `-run2` and `-run3` siblings
+and a `-breakdown` file per run.
+
+[Instruction counts](results/2026-12-21-ack-polaris-instructions.csv) are from a separate single-flow
+diagnostic with the application fold omitted. It reads one pinned user-mode perf event with RDPMC
+around either ACK processing or the whole response from RX return through TX submission.
+The following medians include counter overhead. The peer sends a 64-byte tick for each 128-byte
+order and advances the ACK every one, two, four or eight orders.
+
+| ACK interval | d94e35e | #44 alone | 6377719 |
+|---|---:|---:|---:|
+| 1 order covered | 1204 | 1185 | 941 |
+| 2 orders covered | 1496 | 1429 | 1296 |
+| 4 orders covered | 2080 | 1917 | 1880 |
+| 8 orders covered | 3248 | 2893 | 3048 |
+| Data with unchanged ACK and window, every fourth tick advances | 495 | 490 | 180 |
+| Standalone ACK of one order, same core | 1209 | — | 941 |
+
+The whole response with one order acknowledged per tick went from 5250 to
+4987 instructions. The ring measurements include software checksums. Host scheduling
+affects the tails, and the benchmark covers clean exchanges only.
+
+The 64-byte tick also improved from 490 to 470 ns at p50 across the three full runs. Both
+versions measured 700 ns at p99 in that series. The focused p99 improvement did not repeat.
+On the same workload without the handoff or the application fold, an independent eight-run
+comparison measured 350 ns at p50 for the base, 340 ns for the experiment and 240 ns for lwIP
+2.2.1 with raw callbacks. The two stacks differ in timer behavior and buffer handling.
+
+Two batched diagnostic attempts failed the strict sequence check and passed on repeat.
+In a separate control, a 2 ms pause before tick 102 with ACKs every four orders caused both
+versions to send a tail probe repeating order 101 in all five pairs. The original two attempts
+had no probe trace, so their exact cause is unknown. The timing tables cover clean runs only.
+
+### Software checksum vectorization on 2026-12-22
+
+The [results](results/2026-12-22-61628a8-checksum.csv) compare `dd93d0a` (`base`) with `61628a8` (`checksum`).
+The peer rotates through active connections after the stated burst of ticks. One tick elicits
+one 128-byte order, with one request outstanding globally.
+
+| Application | Flows | Burst | Tick bytes | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 64 | 3,542 → 3,174 | 240 → 220 | 385 → 350 |
+| Brick | 2 | 1 | 64 | 3,666 → 3,298 | 250 → 230 | 395 → 380 |
+| Brick | 8 | 1 | 64 | 3,667 → 3,299 | 250 → 230 | 400 → 365 |
+| Brick | 16 | 1 | 64 | 3,667 → 3,299 | 250 → 230 | 390 → 370 |
+| Brick | 16 | 16 | 64 | 3,542 → 3,174 | 240 → 220 | 385 → 350 |
+| Brick | 256 | 1 | 64 | 3,677 → 3,309 | 250 → 230 | 415 → 370 |
+| Brick | 1 | 1 | 16 | 3,455 → 3,147 | 240 → 220 | 360 → 350 |
+| Brick | 1 | 1 | 65 | 3,550 → 3,181 | 240 → 220 | 380 → 350 |
+| Brick | 1 | 1 | 256 | 3,890 → 3,282 | 260 → 230 | 405 → 370 |
+| Brick | 1 | 1 | 1448 | 6,095 → 4,005 | 390 → 260 | 595 → 425 |
+| Runtime | 1 | 1 | 64 | 3,734 → 3,366 | 280 → 240 | 425 → 370 |
+| Runtime | 2 | 1 | 64 | 3,858 → 3,490 | 290 → 250 | 440 → 395 |
+| Runtime | 8 | 1 | 64 | 3,871 → 3,503 | 285 → 250 | 450 → 405 |
+| Runtime | 16 | 1 | 64 | 3,871 → 3,503 | 285 → 250 | 455 → 400 |
+| Runtime | 16 | 16 | 64 | 3,746 → 3,378 | 280 → 240 | 445 → 385 |
+| Runtime | 256 | 1 | 64 | 3,887 → 3,519 | 290 → 260 | 460 → 415 |
+| Runtime | 1 | 1 | 16 | 3,647 → 3,339 | 270 → 240 | 420 → 380 |
+| Runtime | 1 | 1 | 65 | 3,742 → 3,373 | 280 → 240 | 415 → 375 |
+| Runtime | 1 | 1 | 256 | 4,082 → 3,474 | 310 → 240 | 460 → 390 |
+| Runtime | 1 | 1 | 1448 | 6,287 → 4,197 | 420 → 280 | 635 → 455 |
+
+The checksum loop reads unaligned words with fixed-size copies and swaps the bytes on
+little-endian targets. In this Clang build the compiler generated packed shuffles and additions.
+The one-flow brick fell from 254 to 127 instructions in TCP checksum verification, and from
+437 to 216 in TX checksum completion. The original byte reader handles constant evaluation
+and other byte orders. The unfolded sum and odd trailing byte follow the same rules.
+
+Across eight shuffled link layouts with four blocks per layout on one 64-byte flow, the
+checksum loop improved p50 in 62 of 64 comparisons across the brick and runtime. This test
+exercised software checksums. NIC checksum offload can remove that work.
+
+Each cell is the median of three run medians for instructions and eight separate run percentiles
+for time. Runs measure 65,536 or 131,072 exchanges respectively after 16,384 warm-ups. RX return
+to local TX acceptance on a software DPDK ring includes the application and software checksums.
+The Ryzen 5 7600X ran the stack on CPU 2 and the peer on CPU 3. Timestamps, SACK permission,
+scaling and static neighbours were enabled. Timing granularity is roughly 10 ns.
+
+### Direct receive delivery on 2026-12-21
+
+A separate ring experiment on polaris at `fa4b1a7` compared the [direct callback](../architecture/tcp.md#direct-application-delivery)
+with the two-argument receive loop in the same executable and with lwIP 2.2.1 using its raw callbacks.
+The interval begins after the device returns a frame on CPU 2 and ends when TX accepts the response.
+CPU 3 drives the venue. Each tick carries a round number and acknowledges the preceding order on its flow.
+The application reads the number and writes a 128-byte order. This experiment omits the stock benchmark's
+venue handoff and application fold. Its absolute latency belongs to this workload only.
+
+The [matrix](results/2026-12-21-fa4b1a7-delivery.csv) below shows the median of 12 run medians
+in ns, 131,072 measured ticks per run after at least 16,384 warm-ups. The input is 64 bytes.
+There is one request in progress globally. The first four rows rotate after every response.
+Two [controls](results/2026-12-21-fa4b1a7-controls.csv) with eight runs each separate connection
+count from how often traffic changes connections.
+
+| Established flows and access order | Queued | Direct | lwIP |
+|---|---:|---:|---:|
+| 1 | 340 | 320 | 270 |
+| 16, cyclic | 320 | 300 | 280 |
+| 256, cyclic | 320 | 295 | 710 |
+| 4,096, cyclic | 330 | 310 | 9340 |
+| 4,096, one active | 310 | 300 | 240 |
+| 4,096, uniform random | 320 | 310 | 10855 |
+
+Across six runs counting instructions separately, one flow retired 4,826 instructions per response
+through the queue and 4,674 through the handler. The 24-byte receive node includes the 8-byte packet
+handle. No payload copy is involved in queueing. Probes around insertion and consumption counted 97
+and 170 instructions respectively, including packet release in the second interval. Direct delivery still
+returns the packet, measured at 52 instructions. Each interval includes about seven instructions of
+probe cost. The net 152-instruction saving comes from the two endpoints of the whole response.
+
+The ordinary loop compiled alone against `4f2eec6` and `fa4b1a7` measured 4813
+and 4826 instructions respectively, with p50 of 330 and
+330 ns. In the matrix the callback improved the 64-byte single-flow median in all
+12 pairs. Both paths measured 550 ns at p99. For a 1,448-byte input, p50 moved from 480 to 460 ns
+and p99 from 785 to 815 ns. The [paired results](results/2026-12-21-fa4b1a7-pairs.csv)
+also include 16 consecutive ticks per flow.
+
+lwIP looks up an active connection in a list and moves each match to the front. Strict rotation through
+thousands of connections is an especially costly order for that search. The comparison uses lwIP's
+internal heap, a custom receive pbuf and copied output. All paths use software checksums, static
+neighbors, timestamps, SACK permission and window scaling. The machine was shared. The results do
+not measure physical NIC latency, simultaneous requests or throughput.
+
+### ACK credit after a full drain on 2026-12-22
+
+The [results](results/2026-12-22-7e039c4-ack-credit.csv) compare `39a1f81` → `7e039c4`. A tick carries 64 bytes and
+acknowledges the previous 128-byte order on its connection. The venue rotates among established
+connections, with one request outstanding globally. The application uses direct delivery and an
+in-place writer. The runtime reader remains parked after each fully consumed tick.
+
+| Application | Flows | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|
+| Brick | 1 | 4,153 → 4,104 | 290 → 280 | 480 → 475 |
+| Brick | 8 | 4,154 → 4,105 | 280 → 280 | 480 → 480 |
+| Brick | 16 | 4,154 → 4,105 | 280 → 280 | 470 → 475 |
+| Brick | 256 | 4,164 → 4,115 | 290 → 290 | 500 → 470 |
+| Runtime | 1 | 4,345 → 4,296 | 300 → 300 | 510 → 505 |
+| Runtime | 8 | 4,358 → 4,309 | 300 → 290 | 520 → 520 |
+| Runtime | 16 | 4,358 → 4,309 | 290 → 290 | 520 → 510 |
+| Runtime | 256 | 4,374 → 4,325 | 300 → 300 | 525 → 535 |
+
+An independent control on the brick holds the acknowledgement number between full advances.
+These rows measure just the tick carrying the advancing ACK. The file also includes the
+intervening ticks and the full loop return.
+
+| Orders acknowledged | Instructions | p50 ns | p99 ns |
+|---:|---:|---:|---:|
+| 1 | 4,160 → 4,111 | 290 → 280 | 470 → 465 |
+| 2 | 4,388 → 4,339 | 300 → 300 | 510 → 505 |
+| 4 | 4,772 → 4,723 | 350 → 350 | 570 → 585 |
+| 8 | 5,540 → 5,491 | 430 → 420 | 670 → 675 |
+
+The `cap` variant skips the second writable-credit calculation when the first already offered
+one payload MSS. A smaller offer still needs both readings. The control is `base`.
+
+The Ryzen 5 7600X runs the stack on CPU 2 and the venue on CPU 3 over DPDK software rings.
+Intervals start at RX return and stop at device TX acceptance. Timing entries are medians of
+eight run percentiles in the ordinary series and six in the control, 131,072 ticks per run.
+Instruction counts are medians of four and three run medians, 65,536 ticks per run. Every run
+discards 16,384 warm-ups. The timing resolution is about 10 ns. Measurements exclude physical
+NIC latency and simultaneous load. Eight attempts across the cadence builds failed the strict
+peer sequence check and were repeated. The tables cover completed runs. In a separate diagnostic
+both the parent and the combined build reproduced the symptom when a tail probe repeated the
+previous order. Those eight attempts did not record probes, so their precise cause is unknown.
+
+### Empty packet cleanup on 2026-12-22
+
+The [measurements](results/2026-12-22-31f4ceb-packet.csv) compare `8f0f7bb` → `31f4ceb`. This branch contains
+only its own change. The direct brick and persistent runtime both encode in place. A venue on
+CPU 3 sends one 64-byte tick at a time, rotating through established flows on CPU 2. TX ends
+when the software ring accepts the 128-byte response. Step ends on loop return. Both start
+after RX returns. The host is a Ryzen 5 7600X.
+
+| Path | Flows | Instructions to TX | TX p50 ns | TX p99 ns | Step p50 ns | Faster / tied / slower at TX p50 |
+|---|---:|---:|---:|---:|---:|---:|
+| Brick | 1 | 4,455 → 4,221 | 320 → 300 | 510 → 500 | 330 → 320 | 7 / 0 / 1 |
+| Brick | 16 | 4,456 → 4,222 | 300 → 300 | 515 → 490 | 310 → 310 | 4 / 3 / 1 |
+| Brick | 256 | 4,466 → 4,232 | 290 → 300 | 530 → 500 | 310 → 310 | 0 / 3 / 5 |
+| Brick | 4,096 | 4,466 → 4,232 | 290 → 290 | 595 → 575 | 300 → 300 | 1 / 7 / 0 |
+| Runtime | 1 | 4,753 → 4,413 | 330 → 310 | 550 → 510 | 360 → 340 | 8 / 0 / 0 |
+| Runtime | 16 | 4,766 → 4,426 | 330 → 310 | 550 → 500 | 350 → 330 | 8 / 0 / 0 |
+| Runtime | 256 | 4,782 → 4,442 | 340 → 310 | 585 → 520 | 360 → 340 | 8 / 0 / 0 |
+| Runtime | 4,096 | 4,782 → 4,442 | 350 → 330 | 835 → 750 | 375 → 350 | 8 / 0 / 0 |
+
+The packet change leaves the null check at the call site and puts DPDK release behind a
+non-inlined helper. A trace of one warmed brick exchange found 11 calls on empty handles in
+the parent, plus one nonempty call. The candidate called the new helper only twice, for
+nonempty handles. The compiler also changed inlining elsewhere, including the release of the
+incoming buffer.
+
+Each timing entry is the median of eight run percentiles with 131,072 measured ticks each.
+Instruction medians use four separate runs of 65,536 ticks each. All runs discard 16,384
+warm-up ticks. The timing step is about 10 ns. A reduction in instructions alone does not
+establish lower latency. The ring pair cannot establish sustained concurrent throughput
+or physical NIC latency.
+
+### Single-operation send on 2026-12-21
+
+At `a8749e6` the [in-place writer](../architecture/tcp.md#sending-one-segment-in-place)
+encodes a 128-byte order in a single call. The adopted application at `e551c49` used
+`prepare(128)`, filled the packet and called `commit(128)`. Both receive the 64-byte tick
+directly. The runtime completes one receive and rearms it after each tick.
+
+The [series](results/2026-12-21-a8749e6-send.csv) and [paired differences](results/2026-12-21-a8749e6-send-pairs.csv)
+use one established tick at a time in round-robin order on DPDK software rings, on CPUs 2 and 3
+of the Ryzen 5 7600X. The table reads baseline → candidate. Timing starts at RX return.
+TX ends at device acceptance and step includes the remaining application and loop work.
+Each timing entry is the median of ten run percentiles over 131,072 exchanges each. Instruction
+counts are medians of five run medians over 65,536 exchanges each. Every run discards 16,384
+warm-ups. Positive paired savings favor the candidate. A difference near 10 ns is about one
+clock step. This workload excludes wire latency and measures one outstanding request globally.
+
+| Application | Flows | TX p50 ns | TX p99 ns | Step p50 ns | Step p99 ns | Step instructions |
+|---|---:|---:|---:|---:|---:|---:|
+| Brick | 1 | 320 → 320 | 510 → 505 | 340 → 340 | 525 → 525 | 4,725 → 4,507 |
+| Brick | 16 | 290 → 310 | 520 → 495 | 310 → 320 | 540 → 505 | 4,726 → 4,508 |
+| Brick | 256 | 290 → 310 | 540 → 505 | 310 → 320 | 550 → 515 | 4,736 → 4,518 |
+| Brick | 4,096 | 300 → 310 | 585 → 650 | 310 → 330 | 605 → 665 | 4,736 → 4,518 |
+| Runtime | 1 | 360 → 350 | 580 → 560 | 400 → 400 | 680 → 660 | 5,750 → 5,532 |
+| Runtime | 16 | 350 → 345 | 590 → 570 | 400 → 400 | 690 → 670 | 5,805 → 5,587 |
+| Runtime | 256 | 360 → 350 | 590 → 580 | 410 → 410 | 690 → 680 | 5,827 → 5,609 |
+| Runtime | 4,096 | 395 → 365 | 830 → 750 | 465 → 425 | 965 → 855 | 5,827 → 5,609 |
+
+At 256 connections the writer removed 218 instructions in the brick
+and 218 in the runtime over the entire step. The original two calls
+on the changed implementation saved 14 instructions in the runtime.
+This control matters because extracting the common helpers in an earlier trial added 57
+instructions to the old path. The recorded implementation keeps the packet local and inlines the
+shared helpers. The `base`, `split` and `send` rows denote the adopted implementation,
+the old calls on the candidate, and the new writer respectively. The `lwip` rows use the
+2.2.1 raw callback. Strict round-robin traffic is unfavorable to its active list.
+
+The instruction count fell in every cell. Latency depended on the build. With separate
+executables the brick step median rose from 310 to 320 ns at 256 flows and from 310 to
+330 ns at 4,096. A [same-binary control](results/2026-12-21-a8749e6-send-layout.csv) chose between the two
+calls in a single executable on this branch. It saved 195 instructions in both applications
+and reduced the brick median from 320 to 300 ns and from 310 to 300 ns respectively, winning
+eight of eight pairs at each size. Its runtime step median was unchanged at 256. This reversal
+precludes a general brick latency claim. The control used eight timing and four counter pairs
+per condition with the same sample sizes.
+
+### Runtime direct receive on 2026-12-21
+
+At `46fec15` the [receive sender](../architecture/runtime.md#direct-receive) can build a reply during
+TCP input. A parked `readable(64)` wakes the task on the ready queue before it builds that reply.
+The new handler can submit the same order at the earlier queue flush, then return the consumed count to
+the task during `run_once`. A new receive parks for the next tick.
+
+The [results](results/2026-12-21-46fec15-runtime.csv) come from one shard with one coroutine task per connection.
+All sessions are established before warm-up. The venue offers a single 64-byte tick at a time,
+rotating through the connections, and validates a 128-byte reply. Timing starts on CPU 2 when the
+device returns the tick. We record when TX accepts the order and when the shard step returns.
+The venue runs on CPU 3. These are medians of run percentiles in ns over ten blocks with
+131,072 measured ticks each. The harness omits the venue handoff and the application fold.
+
+| Flows | Readable TX p50 | Receive TX p50 | Readable TX p99 | Receive TX p99 | Readable step p50 | Receive step p50 |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 390 | 350 | 665 | 580 | 400 | 400 |
+| 16 | 380 | 345 | 670 | 590 | 390 | 400 |
+| 256 | 390 | 350 | 685 | 610 | 400 | 410 |
+| 4,096 | 405 | 370 | 905 | 770 | 420 | 435 |
+
+The [paired observations](results/2026-12-21-46fec15-runtime-paired.csv) show an earlier median reply in ten of ten
+blocks at 256 flows and eight of ten at 4,096. At 256 flows, five separate instruction runs measured
+5,754 to TX through `readable` and 5,039 through `receive`. Across the whole step they measured 5,831 and
+5,827. Completion and rearming still cost work even when the response has already left.
+The matrix includes both brick paths and the lwIP raw callback. The active list in lwIP favors repeated
+traffic on a single connection. The results also include 16 successive exchanges per flow.
+
+The [controls](results/2026-12-21-46fec15-runtime-controls.csv) compare the previous readable-only build at `28482ef`
+with the same application at `46fec15`. Their single-flow TX medians were 390
+and 390 ns. A lab-only variant left the read operation parked after every fully
+consumed span. At 256 flows the one-shot sender took 420 ns per complete step and this
+control took 370 ns. The control skips a coroutine completion per tick and cannot serve
+tasks that need that completion. It is excluded from the runtime API. These measurements on
+software DPDK rings do not measure simultaneous load, sustained throughput or physical NIC latency.
+
+### Predicting established segments on 2026-12-22
+
+The [results](results/2026-12-22-ce8ba3c-header-prediction.csv) compare `d9ad138` → `ce8ba3c` with the direct brick
+and the persistent runtime. Each 64-byte tick acknowledges the preceding 128-byte order on that
+connection. The peer rotates after the stated number of ticks. There is one request outstanding globally.
+
+| Application | Flows | Ticks per flow | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 3,943 → 3,774 | 270 → 260 | 415 → 400 |
+| Brick | 2 | 1 | 3,943 → 3,774 | 270 → 260 | 410 → 400 |
+| Brick | 8 | 1 | 3,944 → 3,775 | 265 → 260 | 425 → 400 |
+| Brick | 16 | 1 | 3,944 → 3,775 | 270 → 260 | 405 → 405 |
+| Brick | 16 | 16 | 3,944 → 3,775 | 270 → 260 | 405 → 380 |
+| Brick | 256 | 1 | 3,954 → 3,785 | 270 → 260 | 410 → 410 |
+| Runtime | 1 | 1 | 4,135 → 3,966 | 290 → 280 | 440 → 435 |
+| Runtime | 2 | 1 | 4,135 → 3,966 | 290 → 280 | 445 → 445 |
+| Runtime | 8 | 1 | 4,148 → 3,979 | 290 → 280 | 445 → 440 |
+| Runtime | 16 | 1 | 4,148 → 3,979 | 290 → 280 | 450 → 450 |
+| Runtime | 16 | 16 | 4,148 → 3,979 | 290 → 280 | 450 → 435 |
+| Runtime | 256 | 1 | 4,164 → 3,995 | 290 → 280 | 455 → 460 |
+
+The aligned timestamp shortcut, the in-order sequence shortcut and passing the parsed segment by reference
+saved 95, 62 and 10 instructions to TX in separate one-flow controls. Together the saving was 169.
+The timestamp shortcut requires an exact twelve-byte list and the sequence shortcut requires an established
+ACK or PSH+ACK starting at RCV.NXT that fits the advertised window. Checksum, PAWS and ACK checks still run.
+The cases below measure predictable input. Other layouts, control flags, gaps and trimming retain the general
+paths. Their cost can differ.
+
+The file labels the adopted control `base` and this candidate `p`. Both use software DPDK rings,
+static neighbours, software checksums, timestamps, SACK permission and window scaling. RX return
+to TX acceptance is the main interval. Each cell is the median of three runs of 65,536 replies
+for instructions or eight separate runs of 131,072 for time. Each run discards 16,384 warm-ups.
+Times are quantized to about 10 ns on this shared Ryzen 5 7600X host.
+
+### Runtime receive state machines on 2026-12-24
+
+[Measurements](results/2026-12-24-1316c17-receive-fsm.csv) compare adopted `1316c17` with sibling candidates
+`5cfbe76` (transition methods) and `0015184` (typed transition table).
+Both distinguish a scheduled policy resume from a saved completion. An inline handler
+that requests stop still consumes its prefix and now completes stopped. The operation
+checks both tokens while it still belongs to the connection. The wait node remains 96 bytes.
+
+For one established connection, each cell gives median instructions to TX acceptance /
+through the full shard step, then p50 nanoseconds to TX / through the step.
+
+| Read path | Adopted | Methods | Table |
+|---|---:|---:|---:|
+| Persistent direct | 3,344 / 3,561 · 240 / 250 | 3,344 / 3,561 · 240 / 250 | 3,345 / 3,562 · 230 / 250 |
+| One-shot direct | 3,372 / 4,098 · 240 / 285 | 3,371 / 4,079 · 240 / 285 | 3,372 / 4,115 · 230 / 280 |
+| Buffered one-shot | 4,340 / 4,417 · 290 / 300 | 4,350 / 4,427 · 280 / 295 | 4,382 / 4,459 · 290 / 300 |
+| Readable only | 4,012 / 4,089 · 260 / 280 | 4,004 / 4,081 · 260 / 280 | 4,033 / 4,110 · 270 / 280 |
+
+The persistent handler stays parked after a full direct offer. The one-shot direct
+handler queues completion and rearms after TX. The buffered case first waits on
+`readable(64)` so that `receive` visits an existing chunk inline. Readable only
+waits for the same threshold and consumes the bytes itself.
+
+The next table gives paired p50 changes in ns through the step across eight shuffled
+link layouts. Each cell gives the median change at 1 / 2 / 16 / 256 connections against
+the matching adopted build. A negative change is faster.
+
+| Read path | Methods | Table |
+|---|---:|---:|
+| Persistent direct | 0 / 0 / 0 / 0 | +5 / 0 / 0 / 0 |
+| One-shot direct | +5 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| Buffered one-shot | 0 / 0 / 0 / 0 | 0 / -5 / -5 / +5 |
+| Readable only | -10 / -5 / -10 / 0 | 0 / 0 / 0 / 0 |
+
+The explicit methods keep the persistent path at the same instruction count in
+all four cases. Through the full step they save 19 to 24 instructions on one-shot
+direct reads and 8 to 13 on ordinary readable waits. The inline buffered path
+adds 10. The table costs 36 more than methods for a one-shot direct read and
+32 to 33 more for a buffered one. Most of the direct difference occurs after TX.
+
+The table checks for ambiguous events at compile time and puts the legal edges
+together. Methods put the slot and queue effects next to each decision and
+avoid a 96-line rules header and its build entry. Neither variant changes the TCP
+connection states or the public stream calls.
+
+At 16 flows the original persistent build went from 220 to 240 ns before TX
+with methods. The paired change was zero in six shuffled layouts and negative
+in two. The one-flow direct one-shot p50 through the step had a paired median
+of +5 ns with methods. Two layouts were faster, two tied and four were slower.
+These measurements give no clear latency winner.
+
+Keep the original outliers in the comparison. On layout 8104 a one-flow
+buffered read took 480 ns through the step with methods at p50. Six additional
+runs on that build gave 300 to 310 ns. At 256 flows the table added 105 ns
+at the paired median of one-shot p99.9 changes. Three additional rounds across
+all eight layouts gave −20 ns, ranging from −340 to +120 ns. Tail latency
+varied too much to attribute that difference to the dispatch mechanism.
+The 90 follow-up runs are separate from the main comparison.
+
+Each original layout result is the median of three instruction runs of 65,536 replies
+or six separate timing runs of 131,072. The layout check adds one timing run per seed.
+Every run discards 16,384 warm-up replies. Cases rotate build order on a shared Ryzen
+5 7600X using software DPDK rings, 64-byte ticks, one tick in flight, static neighbours,
+software checksums, timestamps, SACK and window scaling. Time advances in roughly
+10 ns increments here. The 16-flow case rotates after 16 exchanges on each flow.
+The 2- and 256-flow cases rotate on every exchange.
+
+### Retransmission queue retirement on 2026-12-23
+
+[Measurements](results/2026-12-23-ceffff1-queue-retirement.csv) compare `6af38bf` with the shared
+sample `f6e5b25` and cumulative accounting `ceffff1` on top. The independent delivery contract
+`f6bb7d3` changes comments, documentation and tests. It preserves the existing counter behavior
+after SACK reneging.
+
+The shared sample cost two instructions on ordinary replies, including 3,113 to 3,115
+on the one-flow brick and 3,342 to 3,344 in the runtime. A cumulative ACK of four orders
+added six instructions and one of eight added 18. A pipelined advance saved two.
+The second refactor left the sample branch's median instruction counts unchanged across
+the separately measured cases.
+
+In the original layout, one-flow p50 stayed at 220 ns on the brick and 230 ns in the runtime
+with both changes. At 16 alternating brick connections it moved from 220 to 230 ns.
+Cumulative ACKs of four and eight orders also took 10 ns longer in that build.
+
+Across eight shuffled layouts, the paired p50 changes for the combined build were
+zero on the one-flow brick, runtime and four-order pipeline. Cumulative advances of
+four and eight orders each cost 10 ns at p50, with 15 and 18 slower pairs out of 24
+respectively. Paired p99 for those advances was unchanged. The one-flow brick and
+runtime each rose 10 ns at paired p99. Treat the cumulative cost as a trade-off when
+deciding whether to keep the shared sample. The independent contract clarification
+does not change executable behavior.
+
+The first draft updated a sample in place and added 18 instructions on the one-flow brick.
+Returning the folded sample by value left two extra instructions in the trace and kept the
+retransmission rule inside `Freed::including`. Both release builds retained the original
+control block size and the main benchmark's executable code size. A separate comparison
+found identical queue traces across 9,659 events, including sample fields, observer order,
+SACK, delivery and pool counts.
+
+Each cell gives median instructions · p50 / p99 ns. Percentiles are medians of run percentiles.
+The brick and persistent runtime use the indicated active connection count. Burst switches every
+16 ticks. A second single-connection brick fixture checks queued segments, loss, SACK and delivery
+totals after each step. Cumulative rows measure the tick that acknowledges a full group. Repeated
+rows measure the unchanged ACKs in between. Pipeline rows acknowledge one order while others
+remain outstanding. The separate rows avoid interpreting a mixed two-order median as one ACK path.
+
+| Workload | Adopted | Sample | Both |
+|---|---:|---:|---:|
+| Brick 1 | 3,113 · 220 / 360 | 3,115 · 220 / 350 | 3,115 · 220 / 350 |
+| Brick 2 | 3,237 · 220 / 365 | 3,239 · 230 / 355 | 3,239 · 225 / 370 |
+| Brick 256 | 3,248 · 230 / 370 | 3,250 · 230 / 375 | 3,250 · 230 / 380 |
+| Runtime 1 | 3,342 · 230 / 385 | 3,344 · 240 / 390 | 3,344 · 230 / 390 |
+| Runtime 256 | 3,495 · 250 / 405 | 3,497 · 250 / 405 | 3,497 · 250 / 410 |
+| Cumulative 2 | 3,438 · 240 / 400 | 3,438 · 245 / 405 | 3,438 · 245 / 405 |
+| Cumulative 4 | 3,820 · 280 / 465 | 3,826 · 295 / 480 | 3,826 · 290 / 455 |
+| Cumulative 8 | 4,584 · 360 / 560 | 4,602 · 370 / 560 | 4,602 · 370 / 570 |
+| Repeated 4 | 2,726 · 190 / 310 | 2,726 · 190 / 320 | 2,726 · 190 / 305 |
+| Pipeline 2 | 3,833 · 260 / 440 | 3,831 · 260 / 435 | 3,831 · 260 / 450 |
+| Pipeline 4 | 3,837 · 260 / 435 | 3,835 · 260 / 435 | 3,835 · 260 / 440 |
+| Pipeline 8 | 3,837 · 260 / 430 | 3,835 · 260 / 440 | 3,835 · 260 / 430 |
+
+The fixture sends a 64-byte tick for a 128-byte order on two DPDK software rings.
+Instructions and latency run from RX to local TX acceptance. Each process discarded 16,384 warm-ups.
+Each main case used three blocks of 65,536 measured replies for instructions and six blocks of
+131,072 for timing in all six build orders. The clock advances in roughly 10 ns increments.
+The strict peer rejected 17 attempts when a tail probe retransmitted the preceding order. Those cases were rerun. The archive contains the rejected logs.
+### Send timer and explicit timer requests on 2026-12-23
+
+[Measurements](results/2026-12-23-c7d11db-send-timer.csv) compare the adopted baseline
+`55b7af2`, the timer extraction `b78caff` and the explicit request `c7d11db` stacked on it.
+The control block remained 1,144 bytes in these builds. The request and the previous
+optional duration each occupied 16 bytes. Separate instrumented builds produced identical
+sequences of 10,952 timer arms, cancellations and expiries across 992 scenarios and 464
+TCP tests, including each active deadline and recorded RTO.
+
+SendTimer added one instruction to each ordinary reply on both paths. TimerRequest added
+none there. The cumulative and repeated ACKs showed the same pattern. At pipeline depths
+two, four and eight, SendTimer added two instructions per reply and TimerRequest added
+eight more, about 0.26% combined. Ordinary full drains bypass the timer request.
+
+One-flow p50 stayed at 220 ns on the brick and 230 ns on the persistent runtime.
+The pipeline p50 was 260 ns for the baseline and the combined build at each depth.
+SendTimer alone measured 5 to 10 ns lower in that fixture. Tail latency varied in both
+directions, including a runtime p99 change from 375 to 390 ns at 16 alternating connections.
+
+Across eight shuffled link layouts, the median paired p50 change was zero in all
+three comparisons on the one-flow brick, persistent runtime and four-order pipeline.
+For both changes together relative to baseline, the median paired p99 change was
++15 ns on the brick, −15 ns on the runtime and zero in the pipeline. Track the brick's
+tail in further trials. These measurements cover established traffic on software rings.
+
+Each cell gives median instructions · p50 / p99 ns, using the median of run statistics.
+Brick and runtime rows give active connection counts. The burst case switches after 16 ticks
+on a connection. The remaining rows use a second fixture on one connection with checks on
+outstanding and delivered bytes after each step. Cumulative ticks drain groups of orders.
+Repeated ticks between them carry data with an unchanged ACK. Pipelined ticks advance one
+order while the other orders stay in flight. The pipeline exercises general ACK processing
+and the timer request on every measured step.
+
+| Workload | Adopted | SendTimer | Both |
+|---|---:|---:|---:|
+| Brick 1 | 3,112 · 220 / 340 | 3,113 · 220 / 330 | 3,113 · 220 / 320 |
+| Brick 2 | 3,236 · 230 / 360 | 3,237 · 230 / 355 | 3,237 · 225 / 340 |
+| Brick 256 | 3,247 · 230 / 350 | 3,248 · 230 / 360 | 3,248 · 230 / 355 |
+| Runtime 1 | 3,341 · 230 / 355 | 3,342 · 230 / 355 | 3,342 · 230 / 360 |
+| Runtime 256 | 3,494 · 250 / 410 | 3,495 · 250 / 400 | 3,495 · 250 / 390 |
+| Cumulative 4 | 3,819 · 280 / 460 | 3,820 · 280 / 425 | 3,820 · 280 / 460 |
+| Repeated 4 | 2,725 · 190 / 300 | 2,726 · 190 / 280 | 2,726 · 190 / 310 |
+| Pipeline 2 | 3,823 · 260 / 405 | 3,825 · 250 / 430 | 3,833 · 260 / 410 |
+| Pipeline 4 | 3,827 · 260 / 430 | 3,829 · 255 / 415 | 3,837 · 260 / 425 |
+| Pipeline 8 | 3,827 · 260 / 435 | 3,829 · 250 / 395 | 3,837 · 260 / 410 |
+
+The direct brick and persistent runtime ran with software checksums on DPDK software rings.
+A 64-byte tick elicited a 128-byte order. RX through local TX acceptance excludes physical NIC
+time. The 19 cases ran in three builds. Every run discarded 16,384 warm-ups. Instructions use
+three blocks of 65,536 replies per case. Timing uses six blocks of 131,072 with all six build
+orders. The clock advances in roughly 10 ns steps.
+A tail probe interrupted one run in the layout check. The peer rejected the repeated order. We retained the log and repeated the run.
+
+### Aligned timestamp parsing on 2026-12-23
+
+[Results](results/2026-12-23-510f500-timestamp-parsing.csv) compare `987afd2` with `510f500`.
+The receiver delegates recognition of the common timestamp layout to `wire::TcpOptions`.
+
+Across all 12 workloads, all three pairs of instruction counts had identical medians.
+The executable code size also stayed the same in the counter and timing builds. Clang
+scheduled the loads of the timestamp value and echo differently.
+
+Times below run from RX to local TX acceptance on DPDK software rings. Each cell goes
+from baseline to candidate. Each run discards 16,384 warm-ups. The table gives medians
+of three runs of 65,536 exchanges for instructions and eight runs of 131,072 exchanges
+for each timing percentile. One 64-byte tick elicits one 128-byte order. Burst is the
+number of consecutive ticks on one connection before switching.
+
+| Path | Flows | Burst | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 3,112 | 220 → 220 | 335 → 310 |
+| Brick | 2 | 1 | 3,236 | 230 → 220 | 350 → 335 |
+| Brick | 8 | 1 | 3,237 | 230 → 220 | 355 → 320 |
+| Brick | 16 | 1 | 3,237 | 230 → 230 | 355 → 330 |
+| Brick | 16 | 16 | 3,112 | 220 → 220 | 320 → 330 |
+| Brick | 256 | 1 | 3,247 | 230 → 230 | 340 → 340 |
+| Runtime | 1 | 1 | 3,341 | 235 → 230 | 355 → 365 |
+| Runtime | 2 | 1 | 3,465 | 240 → 240 | 360 → 375 |
+| Runtime | 8 | 1 | 3,478 | 240 → 240 | 380 → 365 |
+| Runtime | 16 | 1 | 3,478 | 240 → 240 | 400 → 365 |
+| Runtime | 16 | 16 | 3,353 | 230 → 220 | 360 → 345 |
+| Runtime | 256 | 1 | 3,494 | 250 → 250 | 395 → 395 |
+
+The p50 differences were at most one 10 ns clock tick. Tail latency varied in both directions.
+The one-flow brick p99 moved from 335 to 310 ns, and the runtime p99 from 355 to 365 ns.
+These runs support keeping the refactor on code quality grounds.
+
+### Live ACK eligibility on 2026-12-23
+
+[Instruction counts](results/2026-12-23-d35a4b6-ack-live-guard.csv) compare `9612b3c` with the live query
+at `d35a4b6` and two other ways to read the same conditions at ACK entry. The mask here is
+computed on demand on every check. The earlier cached mask used a separate experiment.
+
+| Guard | Direct brick | Persistent runtime |
+|---|---:|---:|
+| Baseline (`base`) | 3,112 | 3,341 |
+| Compute all blocker bits (`mask`) | 3,146 | 3,375 |
+| Return the first blocking reason (`reason`) | 3,125 | 3,354 |
+| Live boolean query (`live`) | 3,112 | 3,341 |
+
+Each entry is the median number of user-mode instructions from RX to local TX acceptance.
+Three runs per cell each discarded 16,384 warm-ups and measured 65,536 replies. One active
+connection exchanged 64-byte ticks and 128-byte replies over DPDK software rings.
+
+The live query and the baseline had byte-identical `.text` sections in both the counter and
+timing builds on this host. This comparison measured instructions only.
+
+### ACK processing refactor on 2026-12-23
+
+[Results](results/2026-12-23-9aa96d7-ack-refactor.csv) compare `c54aec0` with `9aa96d7`.
+The general and full-flight ACK procedures share the same processing order. Recovery decisions
+live in `AckRecovery` for the duration of one ACK.
+
+Median instructions to TX were unchanged across all 12 ordinary workloads, including 3,112
+on the one-flow brick and 3,341 with the persistent runtime. Cumulative ACKs and repeated ACKs
+also matched when measured separately. An ACK that left data outstanding used three fewer
+instructions at each tested pipeline depth, with p50 steady at 260 ns.
+
+The one-flow brick held at 220 ns. Runtime p50 moved from 240 to 230 ns in all eight pairs.
+The two- and eight-flow brick medians moved from 230 to 220 ns. These shifts are one clock
+tick and may depend on code placement. At eight flows the brick's p99 rose from 350 to 365 ns.
+The case for this change is simpler maintenance with similar measured performance.
+
+| Workload | Instructions | p50 ns | p99 ns | Paired p50 Δ ns | Faster / tied / slower |
+|---|---:|---:|---:|---:|---:|
+| Brick, 1 | 3,112 → 3,112 | 220 → 220 | 340 → 330 | 0 | 0 / 6 / 2 |
+| Brick, 2 | 3,236 → 3,236 | 230 → 220 | 365 → 370 | -10 | 6 / 1 / 1 |
+| Brick, 8 | 3,237 → 3,237 | 230 → 220 | 350 → 365 | -10 | 6 / 2 / 0 |
+| Runtime, 1 | 3,341 → 3,341 | 240 → 230 | 385 → 370 | -10 | 8 / 0 / 0 |
+| Cumulative, 2 | 3,437 → 3,437 | 240 → 240 | 410 → 410 | 0 | 3 / 4 / 1 |
+| Cumulative, 4 | 3,819 → 3,819 | 280 → 280 | 470 → 475 | 0 | 2 / 4 / 2 |
+| Cumulative, 8 | 4,583 → 4,583 | 360 → 360 | 560 → 560 | 0 | 2 / 4 / 2 |
+| Pipeline, 2 | 3,826 → 3,823 | 260 → 260 | 430 → 430 | 0 | 0 / 8 / 0 |
+| Pipeline, 4 | 3,830 → 3,827 | 260 → 260 | 435 → 420 | 0 | 0 / 8 / 0 |
+| Pipeline, 8 | 3,830 → 3,827 | 260 → 260 | 430 → 435 | 0 | 0 / 8 / 0 |
+
+The brick and persistent runtime exchanged a 64-byte tick and a 128-byte reply on software
+DPDK rings. The interval starts after RX and ends when the device accepts the reply.
+Each cell goes from baseline to refactor. Positive paired changes mean longer latency.
+Timing uses the median of eight runs of 131,072 exchanges with roughly 10 ns resolution.
+Instructions use three runs of 65,536. Both discard 16,384 warm-ups.
+
+The first rows give the active connection count. A second fixture checks the queue after every
+step on one connection. Cumulative rows measure the ACK covering the whole group. Pipeline
+rows measure a one-order advance that leaves the rest outstanding. The CSV includes repeated
+ACKs between groups and full-step measurements. For groups of two, the combined instruction
+p50 falls on the slowest repeated tick. Complete pairs took a median of 6,162 instructions on
+both builds. The peer rejected 7 attempts when tail probes retransmitted the previous order.
+Those cases were rerun.
+
+### Drained ACK recovery template on 2026-12-22
+
+The [results](results/2026-12-22-adba4f6-ack-template.csv) compare the adopted `3f193c4` (`base`), the first drained-flight
+candidate `99f1fa1` (`previous`) and `adba4f6` (`template`). The table shows the first candidate
+and the template. The template selects `FlightStatus::Drained` on an ordinary full ACK and
+inlines the round-trip sample helper. The other ACKs retain the general recovery checks.
+
+| Application | Flows | Ticks per flow | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|---:|
+| Brick | 1 | 1 | 3,556 → 3,542 | 245 → 260 | 410 → 400 |
+| Brick | 2 | 1 | 3,680 → 3,666 | 255 → 270 | 435 → 410 |
+| Brick | 8 | 1 | 3,681 → 3,667 | 250 → 260 | 440 → 425 |
+| Brick | 16 | 1 | 3,681 → 3,667 | 250 → 260 | 430 → 420 |
+| Brick | 16 | 16 | 3,556 → 3,542 | 250 → 260 | 420 → 405 |
+| Brick | 256 | 1 | 3,691 → 3,677 | 260 → 270 | 445 → 435 |
+| Runtime | 1 | 1 | 3,748 → 3,734 | 260 → 285 | 450 → 440 |
+| Runtime | 2 | 1 | 3,872 → 3,858 | 280 → 290 | 480 → 465 |
+| Runtime | 8 | 1 | 3,885 → 3,871 | 280 → 290 | 470 → 480 |
+| Runtime | 16 | 1 | 3,885 → 3,871 | 270 → 290 | 465 → 460 |
+| Runtime | 16 | 16 | 3,760 → 3,746 | 265 → 280 | 465 → 450 |
+| Runtime | 256 | 1 | 3,901 → 3,887 | 290 → 290 | 490 → 490 |
+
+The one-flow brick executed 592, 484 and 470 instructions respectively in the ACK procedure.
+The template matched the earlier duplicated implementation byte for byte in the executable
+code section of both Clang Release builds used here, one for counters and one for time.
+The counter build grew by 1,472 code bytes over the first drained-flight candidate.
+
+Each 64-byte tick acknowledged the preceding 128-byte order on its connection. The venue
+rotated after the stated number of ticks with one request outstanding globally. Each cell
+gives the median of three runs of 65,536 exchanges for instructions or eight separate runs of
+131,072 for timing, after 16,384 warm-ups per run. The interval starts after RX and ends at
+local TX acceptance. The Ryzen 5 7600X ran software DPDK rings with static neighbours, software
+checksums, SACK permission, window scaling and timestamps. Timing granularity is about 10 ns.
+In the main one-flow series the template had a higher p50 than the first candidate. A second
+test relinked the same compiler objects with eight different section orders. The median of
+the 32 paired p50 differences was zero in both applications. The instruction reduction is
+repeatable. The effect on latency depends on the build and host conditions.
+
+### ACK dispatch, retirement and delivery samples on 2026-12-22
+
+The [results](results/2026-12-22-0d07209-ack-boundary.csv) compare `39a1f81` → `0d07209`. A tick carries 64 bytes and
+acknowledges the previous 128-byte order on its connection. The venue rotates among established
+connections, with one request outstanding globally. The application uses direct delivery and an
+in-place writer. The runtime reader remains parked after each fully consumed tick.
+
+| Application | Flows | Instructions | p50 ns | p99 ns |
+|---|---:|---:|---:|---:|
+| Brick | 1 | 4,153 → 3,985 | 290 → 280 | 480 → 455 |
+| Brick | 8 | 4,154 → 3,986 | 280 → 270 | 480 → 460 |
+| Brick | 16 | 4,154 → 3,986 | 280 → 270 | 470 → 460 |
+| Brick | 256 | 4,164 → 3,996 | 290 → 280 | 500 → 475 |
+| Runtime | 1 | 4,345 → 4,177 | 300 → 290 | 510 → 475 |
+| Runtime | 8 | 4,358 → 4,190 | 300 → 290 | 520 → 495 |
+| Runtime | 16 | 4,358 → 4,190 | 290 → 280 | 520 → 495 |
+| Runtime | 256 | 4,374 → 4,206 | 300 → 295 | 525 → 530 |
+
+An independent control on the brick holds the acknowledgement number between full advances.
+These rows measure just the tick carrying the advancing ACK. The file also includes the
+intervening ticks and the full loop return.
+
+| Orders acknowledged | Instructions | p50 ns | p99 ns |
+|---:|---:|---:|---:|
+| 1 | 4,160 → 3,992 | 290 → 280 | 470 → 450 |
+| 2 | 4,388 → 4,292 | 300 → 300 | 510 → 510 |
+| 4 | 4,772 → 4,674 | 350 → 350 | 570 → 570 |
+| 8 | 5,540 → 5,438 | 430 → 420 | 670 → 670 |
+
+The `path` variant separates the general ACK path and range retirement and inlines the
+ordinary retirement and sample construction. `bare` uses the same helper boundaries without
+branch hints. `hint` adds just the hints to `base`. The credit change is a separate experiment.
+
+The Ryzen 5 7600X runs the stack on CPU 2 and the venue on CPU 3 over DPDK software rings.
+Intervals start at RX return and stop at device TX acceptance. Timing entries are medians of
+eight run percentiles in the ordinary series and six in the control, 131,072 ticks per run.
+Instruction counts are medians of four and three run medians, 65,536 ticks per run. Every run
+discards 16,384 warm-ups. The timing resolution is about 10 ns. Measurements exclude physical
+NIC latency and simultaneous load. Eight attempts across the cadence builds failed the strict
+peer sequence check and were repeated. The tables cover completed runs. In a separate diagnostic
+both the parent and the combined build reproduced the symptom when a tail probe repeated the
+previous order. Those eight attempts did not record probes, so their precise cause is unknown.
+
+### Retransmission node reuse on 2026-12-22
+
+The [measurements](results/2026-12-22-d685869-node.csv) compare `8f0f7bb` → `d685869`. This branch contains
+only its own change. The direct brick and persistent runtime both encode in place. A venue on
+CPU 3 sends one 64-byte tick at a time, rotating through established flows on CPU 2. TX ends
+when the software ring accepts the 128-byte response. Step ends on loop return. Both start
+after RX returns. The host is a Ryzen 5 7600X.
+
+| Path | Flows | Instructions to TX | TX p50 ns | TX p99 ns | Step p50 ns | Faster / tied / slower at TX p50 |
+|---|---:|---:|---:|---:|---:|---:|
+| Brick | 1 | 4,455 → 4,269 | 320 → 290 | 510 → 480 | 330 → 310 | 8 / 0 / 0 |
+| Brick | 16 | 4,456 → 4,270 | 300 → 280 | 515 → 475 | 310 → 290 | 8 / 0 / 0 |
+| Brick | 256 | 4,466 → 4,280 | 290 → 280 | 530 → 470 | 310 → 290 | 7 / 1 / 0 |
+| Brick | 4,096 | 4,466 → 4,280 | 290 → 280 | 595 → 590 | 300 → 295 | 8 / 0 / 0 |
+| Runtime | 1 | 4,753 → 4,567 | 330 → 310 | 550 → 510 | 360 → 340 | 8 / 0 / 0 |
+| Runtime | 16 | 4,766 → 4,580 | 330 → 310 | 550 → 545 | 350 → 340 | 7 / 0 / 1 |
+| Runtime | 256 | 4,782 → 4,596 | 340 → 320 | 585 → 535 | 360 → 350 | 8 / 0 / 0 |
+| Runtime | 4,096 | 4,782 → 4,596 | 350 → 340 | 835 → 770 | 375 → 370 | 6 / 0 / 2 |
+
+The queue acquires a blank node and initializes it before linking. Release destroys and
+reconstructs the node at its original address. The `enqueue` and `recycle` controls isolate
+these two changes. At one connection they saved 121 and 65 instructions respectively
+in the brick. A warmed trace saw six empty packet resets in the candidate versus eleven in
+the parent. The remaining resets overlap the sibling packet experiment.
+
+Each timing entry is the median of eight run percentiles with 131,072 measured ticks each.
+Instruction medians use four separate runs of 65,536 ticks each. All runs discard 16,384
+warm-up ticks. The timing step is about 10 ns. A reduction in instructions alone does not
+establish lower latency. The ring pair cannot establish sustained concurrent throughput
+or physical NIC latency.
+
+### Persistent receive on 2026-12-21
+
+At `4fd9862` a [persistent reader](../architecture/runtime.md#persistent-receive)
+remains parked between fully consumed offers. The baseline at `e551c49` uses one
+`receive` per tick. Both use the same two-call send to encode a 128-byte order for a 64-byte tick.
+
+The [series](results/2026-12-21-4fd9862-persistent.csv) and [paired differences](results/2026-12-21-4fd9862-persistent-pairs.csv)
+use one established tick at a time in round-robin order on DPDK software rings, on CPUs 2 and 3
+of the Ryzen 5 7600X. The table reads baseline → candidate. Timing starts at RX return.
+TX ends at device acceptance and step includes the remaining application and loop work.
+Each timing entry is the median of ten run percentiles over 131,072 exchanges each. Instruction
+counts are medians of five run medians over 65,536 exchanges each. Every run discards 16,384
+warm-ups. Positive paired savings favor the candidate. A difference near 10 ns is about one
+clock step. This workload excludes wire latency and measures one outstanding request globally.
+
+| Application | Flows | TX p50 ns | TX p99 ns | Step p50 ns | Step p99 ns | Step instructions |
+|---|---:|---:|---:|---:|---:|---:|
+| Runtime | 1 | 360 → 350 | 590 → 545 | 410 → 370 | 685 → 585 | 5,750 → 5,219 |
+| Runtime | 16 | 350 → 340 | 600 → 570 | 400 → 360 | 700 → 610 | 5,805 → 5,232 |
+| Runtime | 256 | 360 → 350 | 595 → 585 | 410 → 370 | 705 → 630 | 5,827 → 5,248 |
+| Runtime | 4,096 | 360 → 360 | 705 → 705 | 420 → 390 | 820 → 740 | 5,827 → 5,248 |
+
+At 256 connections the reader saved 42 instructions up to TX acceptance
+and 579 over the whole step. The shard ran one accept completion per
+connection and no further task completions during full consumption. The `base` and `each`
+rows show the two readers. The `same` rows use the original one-shot reader on the candidate.
+The `send` rows apply the independent single-send experiment to the baseline. A separate
+`both` build applied both source patches in the measurement checkout. Its full-step count
+at 256 connections was 5,033 against 5,827 on the baseline.
+This combined result was measured separately and does not change either branch's parent.
+The persistent reader reduced full-step p50 in all ten paired blocks at each flow count.
+The combined trial reduced it from 410 to 360 ns at 256 connections and from 420 to 370 ns
+at 4,096. At 256 its step p99 fell from 705 to 600 ns and its TX p50 from 360 to 340 ns.
+Use the controls from this series when comparing the two experiments together.
 
 ## Tracking regressions
 

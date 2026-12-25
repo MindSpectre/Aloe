@@ -47,7 +47,7 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `IcmpPolicy` for ICMP errors and `MtuPolicy` for segment sizing. Connection and event types use the same defaults.
 - **`aloe::tcp::Connection<Ip, CongestionControl, IcmpErrors, Mtu>`** -- one connection, a slot of its stack with a stable `index()` and
   address until `release`. It models `stream::IsStream`: `unread()` and `consume(n)` on the receive side; `writable_bytes()`,
-  `prepare(n)`, `commit(n)` and the copying convenience `try_send(bytes)` on the transmit side; `shutdown_write()`, `abort()` and
+  `prepare(n)`, `commit(n)`, [`try_send(n, writer)`](#sending-one-segment-in-place) and the copying helper `try_send(bytes)` on the transmit side; `shutdown_write()`, `abort()` and
   `release()`. `shutdown_write()` queues a FIN in `Established` and `CloseWait` and does nothing elsewhere. `abort()` closes the
   connection at once, with a RST in every state but `SynSent`, and does nothing in `Closed` and `TimeWait`. `release()`
   is the owner's last call, after which the handle is invalid and no event for the connection is raised again: in
@@ -61,8 +61,8 @@ link `Aloe::Common::Tcp`. It depends on [`net`](net.md), [`stream`](stream.md), 
   `receive_budget()` (the budget the handshake settled), `receive_window()` (the bytes on offer from RCV.NXT to the edge
   already offered), `window_shift()` and `peer_window_shift()` (both scales, zero without scaling), and
   `out_of_order_segments()` and `out_of_order_bytes()` (what is held above a gap, outside `unread()`); and the send
-  side: `queued_segments()` (the retransmission queue's length), `delivered()` (payload bytes the peer acknowledged,
-  each once, when a SACK block first reported it or the cumulative ACK first covered it), `in_flight()` (what the
+  side: `queued_segments()` (the retransmission queue's length), `delivered()` (payload bytes credited by ACKs
+  and SACK, including repeat credit after reneging), `in_flight()` (what the
   congestion window is held against: submitted sequence space less what the peer acknowledged or reported received
   and less what is marked lost and not resent since), `reported_bytes()` and `lost_bytes()` (those two totals of the
   scoreboard), `srtt()` and
@@ -209,6 +209,77 @@ wheel. Every queue shares one address, so over learning bricks the ARP reply to 
 another queue: each loop sets `net::LearnedNeighboursConfig::report_unsolicited_replies` and hands what `ip.resolved()`
 reports to the other loops' `ip.apply_resolution`, as the [net page](net.md) describes. Static bricks have nothing to
 forward: each knows its neighbours from its own table.
+
+### Sending one segment in place
+
+When the encoded length is known, `try_send(count, writer)` checks credit once and lets a
+synchronous writer fill one packet. The same call is available on a runtime stream and on the
+connection passed to a receive handler. For example, this sends one eight-byte record.
+
+```cpp
+bool send_record(auto& connection, std::uint64_t id) noexcept {
+    return connection.try_send(8, [id](std::span<std::byte> out) noexcept {
+        for (unsigned i = 0; i < 8; ++i) {
+            out[i] = static_cast<std::byte>((id >> (8 * i)) & 0xffU);
+        }
+    });
+}
+```
+
+- A size of zero or above `payload_mss()`, insufficient credit, an open preparation or failure to
+  allocate a packet returns false without calling the writer. An existing preparation stays open.
+- The writer must be nonthrowing and return void. Fill all `count` bytes. Do not keep the span,
+  suspend, drive the stack or change connection state inside the writer. Its only job is encoding.
+- True means TCP accepted all the bytes. False leaves the sequence available for a retry. A device
+  refusal or an exhausted send queue can occur **after** encoding. Advance application state only
+  on success. Wait for credit or the retry hint when appropriate. A record larger than the MSS
+  needs segmentation by the application or the copying helper. The peer may also advertise less
+  than the record size indefinitely. Allow smaller writes if progress requires it.
+
+The existing `prepare` and `commit` pair still supports a shorter final encoding and a delay between
+the two calls. The commit checks the current windows again. Both paths share the same retransmission
+entry, idle restart, loss recovery, window accounting and refusal handling.
+
+### Direct application delivery
+
+The two-argument `process` keeps the queue and event interface. An application that owns the loop can
+pass a third argument to handle new in-order bytes immediately. In the loop above, replace the TCP
+receive call with this one and keep the event drain, including `echo(c)` on `Readable` or `Writable`.
+
+```cpp
+tcp.process(ip.received(aloe::wire::Ipv4Protocol::Tcp), now,
+            [](Tcp::ConnectionType& c, std::span<const std::byte> bytes) noexcept -> std::size_t {
+                return c.try_send(bytes);
+            });
+```
+
+This handler echoes the prefix it can send. The return value counts bytes the application consumed.
+The span refers to the received packet and expires when the handler returns. A TCP segment may contain
+a partial message or several messages. Parse the stream accordingly. Each offered span starts after all
+previously consumed data, and the stack may call the handler several times in one burst.
+
+- Return `bytes.size()` to consume everything. TCP returns the packet without taking a receive node
+  or raising a new `Readable` event. An ACK of earlier data can still raise `Acked` or `Writable`.
+- Return a smaller count, including zero, to leave a suffix. TCP moves the packet handle into the
+  receive queue, stores the remaining offset and length and raises `Readable`. The next payload joins
+  the queue until the application drains it. The handler does not see the same bytes a second time.
+- The offer requires an owned, established connection whose opening event has been drained, no
+  unread or reassembly backlog, no FIN on this segment and capacity to keep a possible suffix.
+  The other cases follow the ordinary receive rules. Keep polling events, including close and error
+  notifications. The runtime uses queued delivery for `readable(n)` and supports one direct offer
+  through [`stream.receive(handler)`](runtime.md#direct-receive).
+
+The callback runs synchronously on the shard and must be nonthrowing. It can send a reply on the
+connection. While the callback runs, TCP charges the offered bytes and one packet slot against
+the receive window. The slot covers a possible unread suffix without taking a receive node.
+With `receive_segments = 1`, a reply from the callback therefore advertises zero even when
+the byte budget has room. Consuming the whole span frees the slot and lets the next flush
+reopen the window. A retained suffix keeps the slot until the application drains it.
+The borrowed span is separate from `c.unread()`. Do not pass its length to `c.consume()`. Do not
+reenter packet processing, flush the stack, advance timers or retain the span. Release invalidates
+the handle and the offer immediately. A new connect can reuse the slot before the callback
+returns. Only a live offer charges unread bytes without a queued packet, so TCP can discard
+the old result without touching the replacement's receive window or raising an event on it.
 
 ### As tasks
 
@@ -388,13 +459,16 @@ run for it and its window stands through recovery, as Linux leaves the window al
 BBR, will use. The connection copies the policy's `State` as an episode begins, which is why it must be trivially
 copyable, and hands the copy back through `on_undo` when the episode's reduction turns out to have been needless.
 
-`AckInfo` carries the bytes the ACK covers, the flight before it, the MSS, the round-trip sample when one was taken and
-the stamp; whether the window was in use, `window_limited` and `largest_flight`, the connection's record of the round's
-sends (see "The window grows only while it is used" under [design notes](#design-notes)); and the fields a delivery-rate
-estimator reads: the last transmission of the newest entry the ACK freed, the connection's delivered bytes after the
-ACK, which count the bytes a SACK block reported as well as those the cumulative ACK covered, and when that entry was
-sent, and whether that send left window unused. No model reads the rate fields yet; they are there so a later model,
-BBR's, reads them without a change to the concept or the queue.
+`AckInfo::acked` gives the advance of the cumulative ACK in sequence space. `AckInfo` also records the flight
+before the ACK, the MSS, the round-trip sample when one was taken and the stamp. `window_limited` and
+`largest_flight` record how the connection used its window in this round
+(see "The window grows only while it is used" under [design notes](#design-notes)).
+
+For delivery-rate estimation, `AckInfo::delivered` is the connection's `delivered()` total after this ACK.
+When the ACK frees whole entries, `sent` is the newest freed entry's last transmission time.
+`delivered_at_send` and `app_limited` come from when that entry was queued and survive retransmission.
+An advance that frees no whole entry leaves those three sample fields at their defaults. PRR accounts for
+delivery within a recovery episode separately from this connection-wide total.
 
 - **`NewReno`**, the default: RFC 5681's slow start and congestion avoidance, while the window is in use, and RFC 6928's
   initial window, `min(10 mss, max(2 mss, 14600))`, Linux's `TCP_INIT_CWND`, with an unbounded initial target. Below the
@@ -611,11 +685,12 @@ struct with one part per concern, and one `detail::StackContext` per shard, what
 config, the held-segment pool, the counters and the stamp. The `Receiver` is what a datagram does to a connection: the
 checksum and lookup, the handshake, the first checks of a synchronized connection in Linux's order with their challenge
 ACKs and the limiter's decision, the hold of a segment above a gap and the join when the gap fills, what gives way at
-the packet cap, and `consume`; it owns nothing. The `AckProcessor` is what an acknowledgement does to the send side, in
-the order of Linux's `tcp_ack` and `tcp_fastretrans_alert`: the peer's SACK blocks into the scoreboard, the entries the
-cumulative part frees, the round-trip sample, RACK's state, the tail probe's verdict, the undo, detection, the recovery
-state and the resends it allows, the peer's window and the zero-window probes, and the send timer; it owns nothing
-either, and tells the `Receiver` what moved. The `ErrorProcessor` routes ICMP reports, checks the quoted segment
+the packet cap, and `consume`. The `Receiver` owns no state.
+
+The `AckProcessor` accounts for delivery, applies the peer's
+window and tells the `Receiver` what moved. It delegates loss handling to `AckRecovery` for the
+duration of one ACK. The connection's `LossRecovery` retains the episode and congestion state.
+The `ErrorProcessor` routes ICMP reports, checks the quoted segment
 against the `Transmitter`'s record of successful sends and passes a match to the `Lifecycle`.
 The `Lifecycle` owns the connection table, the ISN generator, the event
 list and the list of released connections in `TimeWait`: slots in and out, every change of a connection's state from
@@ -630,15 +705,17 @@ is held to, the pure ACKs with the SACK option, probes,
 keepalive's among them, and resets, the scaled window every segment states and the edge it records, `writable_bytes`,
 `prepare`, `commit`, and the send timer and the delayed ACK's, the choice and arming of the send timer's kind and what
 each expiry marks and sends, the tail probe among them, and the cap a released connection's expiries are held to; an
-expiry that gives the connection up is returned as a verdict for the `Lifecycle` to carry out. The dependency runs one
-way, read off the includes: the `Receiver` calls the `AckProcessor`, `Lifecycle` and `Transmitter`. The `Lifecycle` and the `AckProcessor` call the
-`Transmitter` and not each other, and the `Transmitter` calls none, as Linux's `tcp_input.c` and `tcp_timer.c` call into
-`tcp_output.c` and not back; the triggers from the receive side (an immediate ACK, a resend, the SYN-ACK) are direct
-calls, and state defers work only where it must wait anyway: the ordinary ACK until `flush` or its delay, the retry hint
-until the next `process`, a resend whose packet is lent until the next `flush`. The block is plain single-thread memory:
-a connection's receive and transmit run on one shard thread, and nothing in it is shared. Beneath the four: per shard
-`ConnectionTable`, `SegmentWriter`, `IsnGenerator` and one `NodePool` each for held packets and retransmission-queue
-entries; per connection `ReceiveQueue`, `ReceiveWindow`, `ReassemblyQueue`, `AckPolicy`, `SendSequence`,
+expiry that gives the connection up is returned as a verdict for the `Lifecycle` to carry out.
+
+The `Receiver` calls the `AckProcessor`, `Lifecycle` and `Transmitter`. The `AckProcessor`,
+its `AckRecovery` helper and the `Lifecycle` can each call the `Transmitter`. Calls run in
+one direction. An immediate ACK, a resend or a SYN-ACK goes out directly.
+An ordinary ACK may wait for `flush` or its delay, a retry hint for the next `process`, and a resend
+of a lent packet for the next `flush`.
+
+One shard thread handles both receive and transmit for a connection and owns its control block.
+Each shard has a `ConnectionTable`, `SegmentWriter`, `IsnGenerator` and one `NodePool` each for
+held packets and retransmission-queue entries. Each connection has its own `ReceiveQueue`, `ReceiveWindow`, `ReassemblyQueue`, `AckPolicy`, `SendSequence`,
 `RetransmissionQueue`, `LossRecovery` (over the policy's state, holding `RateReduction`), `RttEstimator`, `Rack`,
 `TailProbe`, `ZeroWindowProbe`, `Keepalive`, `Timestamps`, `WindowUse`, `SackBlocks` and `AnswerLimiter`, and three
 wheel timers, one for the sends, one for the delayed ACK and one for the life cycle, armed for one use at a time:
@@ -676,6 +753,60 @@ headers into its headroom, keeps the packet in the connection's retransmission q
 resend sends the same packet again. The data path holds no stream buffer and no copy the application did not write
 itself; the one copy the brick makes is the busy rule's fallback, below, and it is counted.
 
+**The queue fills each send node in place.** The pool gives the queue a blank slot before the
+transmitter moves the packet. If the shared pool is full, the caller still has the packet. The FIN
+uses its reserved slot. Releasing a node destroys both packet handles and constructs a blank node in
+the same storage before returning it to the free list. A device loan can outlive the node. No copy
+range, scoreboard mark, delivery sample or ICMP submission record survives reuse.
+
+The [ACK equivalence test](scenario.md#checking-ack-shortcuts) compares the ordinary dispatcher
+and single-entry retirement against the general procedures after each scenario step. A new
+ACK side effect must agree on both paths or exclude that case from the shortcuts.
+
+**ACK processing order.** The handshake uses cumulative accounting alone. On synchronized
+connections, data repeating SND.UNA and the same window can take the short path described
+below. Other ACKs go through `AckProcessor::process_ack`. Its general and drained instantiations
+share the order below. The compiler removes work that the ordinary full-flight guard rules out.
+
+1. Snapshot writable credit, recovery state, reported bytes and the highest reported sequence
+   before applying SACK. Read the blocks, distinguish a probe's duplicate report from one
+   for recovery, and classify a repeat against the old window.
+2. Retire the cumulative prefix. The presence of `Progress::info` means SND.UNA moved.
+   A repeat without payload, SYN or FIN counts as a duplicate when data is in flight.
+3. Update RACK using the reordering history from before this ACK. Only then record any
+   reordering that this ACK revealed and settle an open tail probe verdict.
+4. Apply a current ACK's window so retransmissions respect the new limit. An older ACK
+   may still report data through SACK. It cannot update the window or answer a zero-window probe.
+5. On an ordinary drain, deliver the sample to the congestion policy directly. Otherwise
+   `AckRecovery::on_ack` handles reneging, undo, episode exit, detection, PRR and resends.
+   An undo that must wait for another resend still steps PRR and restarts the RTO.
+   Detection after an episode exit uses the reopened state and can start another episode.
+6. Reconcile zero-window probing and a waiting FIN before setting the final send timer.
+   `AckRecovery` returns a `TimerRequest` for this step. `Preserve` leaves the timer as it stands,
+   including a short RTO for reneging. `Reschedule` chooses a tail probe or the recorded RTO
+   when appropriate. `Reorder` carries RACK's positive wait. A pending local retry takes
+   precedence over either scheduling request. The ordinary full drain skips this step.
+   Report credit growth only after those changes.
+
+**Queue retirement.** `RetransmissionQueue::can_retire_single` recognizes an exact ACK of
+a single unmarked original data segment. Other ACKs use `acknowledge_range` to reconcile
+copies and account for any marks. Both paths call `record_ack` once, using the advance of
+SND.UNA less control bytes and payload already covered by SACK. For a 100-byte entry,
+an ACK of the first 40 bytes adds 40 to the delivery total and frees nothing. The next
+ACK can free all 100 bytes while adding only the remaining 60.
+
+Both paths call `Freed::including` before releasing a whole entry. The oldest entry supplies
+its last transmission time for RTT sampling. If any entry was retransmitted, the estimator
+must rely on an eligible timestamp echo instead. The last entry in sequence order supplies
+the transmission time and delivery metadata for congestion control, even if SACK already
+reported it. A partial prefix can advance SND.UNA without retiring a whole entry.
+
+The compiler can inline the single-entry checks and delivery sample construction into their
+callers. The branch hints favor one outstanding order with in-order replies. They have no role
+in deciding which ACKs are accepted. One advancing ACK still produces one congestion-control
+sample. The per-entry observer runs for each newly acknowledged entry that a SACK block had
+not reported. A cumulative ACK can call it several times, so the queue borrows it as an lvalue.
+
 **Every segment that occupies sequence space is kept.** SYN, SYN-ACK, data and FIN each take an entry in the
 connection's retransmission queue, a FIFO on nodes of the shard's `send_pool`: the packet with the whole frame
 as it last left, the first sequence number and the length, the flags, the stamps of the first and the last
@@ -700,14 +831,48 @@ release / abort     every entry is dropped; a lent packet is freed when the devi
                     after shutdown_write() with nothing unread keeps them, and the stack resends them (below)
 ```
 
+On an established connection, `AckProcessor::on_ack` takes two shortcuts after the receiver's sequence
+and ACK checks. Data repeating SND.UNA with the same window cannot change send credit. It still updates
+the window ordering stamps so that an older advertisement cannot supersede it. A bare ACK at SND.UNA
+still goes through duplicate classification. An ACK advancing to SND.NXT drains the flight. It supplies
+the usual delivery and RTT samples, records reordering, updates RACK and congestion control and reports
+credit changes. With no reported entries, the previous SND.UNA is the highest sequence acknowledged
+so far. An entry that a previous ACK covered only in part can still start below that boundary.
+After retirement, `Rack::on_flight_acked` ends any reordering round because its end was an earlier
+or equal SND.NXT. The queue is empty, so it clears the pending detection flag directly. The latest
+segment, RTT history and reordering window persist into the next flight.
+
+Only this ordinary full-flight path selects `LossRecovery::on_ack<FlightStatus::Drained>`.
+The sender is in Open with no undo pending. SND.NXT covers every outstanding recovery point,
+so the guard can slide to ACK minus two immediately. Debug assertions check these assumptions.
+All other calls default to `FlightStatus::General`, which checks the state and preserves the
+guard when an early undo left it ahead of the ACK. Both paths clear the duplicate count and
+deliver the same congestion-control sample exactly once. The RTT helper is inlined and still
+applies the usual sampling and timer rules.
+
+For both shortcuts, `AckProcessor` checks that the connection is established, the incoming window
+is nonzero and the ACK carries no SACK blocks. `ControlBlock::has_ack_blockers()` reads the previous
+send window, recovery and undo state, tail probe, RACK, scoreboard, queued FIN and send timer
+directly at ACK entry. A timer expiry or a deferred send can change these between packets.
+Reading them here keeps the decision current without a cached flag to refresh.
+
+The queue can also retire a single fully covered original data segment directly
+when it has no copy or outstanding marks. This still runs the delivery callback and returns the packet
+through the normal pool.
+
 A cumulative ACK frees every entry it covers from the head and stops at the first it does not, as Linux's
 `tcp_clean_rtx_queue` does; an entry covered in part is trimmed when it is resent, as `__tcp_retransmit_skb`
 trims, so the common case, a partial ACK followed by the full one, never touches the packet. An entry a SACK block
 reported stays, with its packet, until a cumulative ACK frees it: a receiver may discard what it reported (RFC 2018),
 and Aloe's own does when it needs room for a lower sequence, so the packet may be needed again; and nothing is ever
-unlinked from the middle of the queue. `delivered()` counts each payload byte once, when a block first reports it or
-when a cumulative ACK first covers it. The MSS is fixed at the handshake, so no kept segment is ever larger than what
-may be sent. A reported MTU reduction ends the session. Pure ACKs, window updates
+unlinked from the middle of the queue.
+
+`delivered()` counts payload as a SACK block marks a whole entry or a cumulative ACK advances over unmarked
+bytes, even part of an entry. While a SACK mark stands, neither a repeated report nor a cumulative ACK
+adds those bytes again. SYN and FIN add nothing. Reneging can make the same bytes count again.
+
+The MSS is fixed at the handshake, so no kept segment is ever larger than what may be sent.
+A reported MTU reduction ends the session. Pure ACKs, window updates
 and zero-window probes occupy no sequence space: they leave in fresh packets through the same path and are
 forgotten. A commit the queue or the device refuses takes no entry: the bytes are not accepted and a retry hint
 follows. A connection keeps at most `send_segments` data entries, the send cap: `writable_bytes()` is zero while it is
@@ -768,6 +933,24 @@ against the resend, at the flush when its packet comes back or at the next ACK; 
 sends new data. A sender that writes right after a loss is found therefore sees nothing accepted until the marked
 entries have left. When the last of them leaves outside an ACK, at the flush or at a timer, `Writable` is raised at the
 next `process`, as for a refused commit's hint; when it leaves on an ACK, that ACK raises it.
+
+**One send timer per connection.** `detail::SendTimer` owns the intrusive wheel node,
+the kind currently armed and the recorded retransmission deadline. The transmitter
+selects the job and handles its expiry. The six jobs are retransmission, RACK reordering,
+a tail probe, a zero-window probe, a local TX retry and an ARP poll. The delayed ACK
+and the lifecycle keep their own wheel nodes.
+
+An ACK can move the RTO while a reordering timer remains armed. `record_rto` changes
+only the saved deadline. `arm_rto` uses that deadline, and `rto_armed` checks both kind
+and deadline. Arming a tail probe or a reordering timer caps its deadline at the saved
+RTO and keeps the requested kind even on a tie. A zero-window probe follows its own
+schedule. The wheel unlinks an expired node before calling back. `take_expiry` consumes
+the kind before the transmitter can arm that node again.
+
+Local retry state belongs to the pending head. Firing a retry keeps its original
+TX deadline and ARP poll count. Successfully submitting the head, retiring it by ACK
+or withdrawing the resend ends the wait. Reusing a connection slot resets the saved
+RTO after cancellation and retains the wheel callback.
 
 **The retransmission timer.** RFC 6298's estimator with Linux's floor. Before the first sample the RTO is
 `rto_initial`, one second. The first sample sets `srtt = R` and `rttvar = R / 2`, each later one
@@ -889,6 +1072,15 @@ once per open. One connection takes another number: the one a SYN opens on a fou
 connection's SND.NXT + 65535 + 2 (see the note on TIME_WAIT), while its timestamp offset is still the flow's, so its
 timestamps go on from the old connection's. The key is per stack, so per shard: a flow lands on one shard while the
 card's steering stays as it is.
+
+**Predicting an in-order segment.** The receiver asks `wire::TcpOptions::parse_aligned_timestamps`
+for the value and echo on an aligned timestamp-only list. Other nonempty lists, including a timestamp
+followed by SACK, go through the full wire parser. TCP still decides how to use the timestamps.
+On an established connection an ACK, with or without PSH and no other flags, that starts at
+RCV.NXT and fits the offered window goes straight to the in-order case. The checksum, PAWS,
+ACK validation, reassembly and receive budget checks still apply. A gap, overlap, control flag
+or segment beyond the edge takes the full sequence check. The receiver passes its local segment
+by reference so the sequence check can trim that same object.
 
 **The first checks of a segment, in Linux's order.** A segment on a synchronized connection meets its checks in the
 order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 5961's, and each may end it.
@@ -1083,11 +1275,17 @@ outstanding. That is where RFC 3042's limited transmit comes from: a report, or 
 flight and lets new data out, with no separate allowance and no cap of two segments, as in Linux (`tcp_cwnd_test`); the
 recovery that begins at the third report or duplicate is what bounds it.
 
-An entry reported received keeps its packet and its place until the cumulative ACK frees it. When an ACK moves
-`acknowledged()` and leaves such an entry at the head, the peer discarded what it reported: the ACK arms the RTO short
-and does nothing else, and if the head is still reported when it fires, every received mark is cleared and everything
-is lost (Linux's `tcp_timeout_mark_lost`), counted in `sack_reneging`. A byte a block had reported is then counted
-again in `delivered()` when the cumulative ACK covers it, as Linux counts it again: the peer delivers it twice.
+A SACKed entry keeps its packet and its place until a cumulative ACK frees it. If an advancing ACK leaves
+a reported entry at the head, the peer may have discarded data it previously reported. Aloe arms a short
+RTO. If the head is still marked when the timer fires, Aloe counts one `sack_reneging` event, clears all
+received marks and marks all outstanding transmissions lost (Linux's `tcp_timeout_mark_lost`). Clearing the
+marks preserves prior delivery credit. A later ACK or SACK can therefore credit still-outstanding bytes again.
+
+For example, send five 100-byte segments, with offsets starting at zero. A SACK of `[100, 200)` raises
+`delivered()` to 100. ACK 150 adds only the first 100 bytes, leaving 50 marked bytes outstanding.
+On reneging the sender clears the marks and resends those 50 bytes. The total stays at 200.
+ACK 500 then adds 350, bringing the total to 550 for a 500-byte stream. The counter measures
+delivery reports at the sender. It cannot tell how many bytes the receiving application read.
 
 **RACK marks by time.** On a connection that uses SACK, each entry an ACK newly reports, by a block or by the
 cumulative part, updates RACK: its round trip is taken, and it becomes RACK's segment, the most recently sent one the
@@ -1122,6 +1320,11 @@ that ACK is a partial ACK and records reordering, so from then on RACK waits a q
 it marks. When the late segment ended an isolated flight, with nothing sent after it, the ACK that answers it ends
 recovery and records nothing, as Linux's `tcp_try_undo_recovery` records nothing there: each such reordering costs one
 needless resend, undone, and RACK's window stays zero for the next.
+
+**Arming after a first send.** A successful first transmission proves there is a segment in
+flight. When it was the sole entry in the queue, the sender also knows to include the lone
+segment allowance in the probe delay. After an ACK the sender checks the queue again, since
+an unsent FIN can sit behind the last transmitted entry.
 
 **The tail loss probe resends a silent tail.** On a connection that uses SACK, open and with nothing reported received,
 a data segment sent and an ACK that moves `acknowledged()` and leaves data out each schedule the probe: two smoothed
@@ -1253,12 +1456,13 @@ sends an order at a time keeps ten segments until its first loss and two, or aft
 after it, and a burst larger than that then takes more than one round trip. A deployment that cannot accept that runs
 `NoCongestionControl` on a private path it owns, or writes a policy of its own.
 
-**What an in-order ACK and a send cost.** For a connection that uses SACK, with nothing lost or reordered, an ACK of an
-order frees its entry, writes RACK's fields for it and feeds its round-trip sample to RACK's minimum and to the probe; a
-pending probe, the probe's verdict, reneging and the undo's record are a branch each; detection runs, its walk stops at
-the head, and it computes no reordering window and writes no counter; the policy's growth returns at once when the
-window was not in use; the resend pass returns without a walk; and the timer is cancelled when nothing is left in
-flight, else armed once, for the probe, at a deadline the RTO's moment bounds. The send of an order makes two
+**What an in-order ACK and a send cost.** On a connection with SACK, an ACK of an order
+frees its entry, advances RACK and feeds the round-trip sample to RACK's minimum and to the
+probe. An ordinary ACK that covers the whole flight cancels the timer and skips the loss
+detection and resend passes. If data remains in flight, detection on an ordered flight of
+original segments stops at the head without computing the reordering window. The sender
+sets the next timer once, with the RTO bounding the probe deadline. In both cases, the
+policy receives the delivery sample. The send of an order makes two
 subtractions more in `writable_bytes()`, reads what is in flight and the congestion window once for its check, its entry and
 the window's use, records that use, computes the probe's deadline and arms the wheel for it in place of the RTO, with
 the RTO's moment kept beside it. No entry is walked, no block read, no state entered, nothing copied. It is not free,
@@ -1511,6 +1715,12 @@ Linux clears it on entry to `tcp_data_queue`. A Linux sender uses the report to 
 made spurious, as Aloe's own sender does (see the undo above), which keeps a venue's stream fast on a path that
 reorders.
 
+**An ACK raises Writable only when credit grows.** For an ordinary ACK that drains the flight,
+the stack compares the previous credit with the payload MSS already recorded in the delivery
+sample. With a full segment available before the ACK, credit was at its ceiling. Otherwise the
+stack checks the new credit after updating both windows. A partial offer can grow even if it
+was already positive. The ACK still updates recovery, timers and delivery statistics in either case.
+
 **The peer's window comes from current acknowledgements.** `writable_bytes()` is the MSS, within what the two windows allow
 beyond what is out: the peer's window less `unacknowledged()`, and the congestion window less `in_flight()`; it is zero
 at the send cap and while an entry is marked lost and not yet resent. The peer's window is updated by RFC 793's rule, a
@@ -1607,6 +1817,15 @@ nothing more. One that releases with bytes still unread while its close is under
 with no `shutdown_write()`, resets the connection, which is the truth: something was thrown away (RFC 1122 4.2.2.13, RFC 2525
 2.17; Linux's `__tcp_close`). Whichever row applies, the handle is invalid after `release()`, and no event for the
 connection is raised or delivered again.
+
+**Optional last-flow cache.** By default the receiver looks up each segment in the flow table.
+With `-DUSE_TCP_LAST_FLOW_CACHE=ON`, each receiver remembers a pointer to the last slot it found.
+Storage stays fixed for the shard's lifetime. The slot must still be indexed and its current
+remote address and both ports must match. On a hit the receiver uses the slot's stored base
+hash, including when a SYN replaces a connection in TIME-WAIT. A miss takes the normal hash
+and table lookup. Only a successful lookup replaces the pointer. Closing a connection clears
+membership even when its owner keeps the handle. The option changes the receiver layout, so
+rebuild all users of the stack together. Header prediction works with either setting.
 
 **The table hashes on its own; placement chooses ports.** The flow table mixes a base hash into its own
 bucket hash. When the card hashes IPv4 TCP tuples and its steering is predictable the base hash is the

@@ -1,11 +1,14 @@
+#include <algorithm>
 #include <aloe/fabric>
 #include <aloe/frames>
 #include <aloe/tcp>
 #include <aloe/wire>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <tuple>
 
 #include <gtest/gtest.h>
@@ -158,6 +161,35 @@ TEST(TcpLossRecovery, TheGuardAdmitsOnlyAnAckAboveWhatWasOutstandingWhenTheLastE
     recovery.on_timeout(Sequence{5382}, Sequence{8302}, 2920, 0, 1460, true);
     recovery.end(Sequence{9000});  // new data sent in the episode was acknowledged with it: more than recover
     EXPECT_TRUE(recovery.admits(Sequence{9000}));
+}
+
+TEST(TcpLossRecovery, ADrainedAckSlidesTheGuardAcrossWrapAndFeedsThePolicyOnce) {
+    using aloe::tcp::detail::FlightStatus;
+    using Sequence = aloe::wire::TcpSequence;
+    Recovery recovery;
+    recovery.open(Sequence{0xffffffbfU});
+    recovery.establish(1460);
+    ASSERT_EQ(recovery.count_duplicate(), 1U);
+    const aloe::tcp::AckInfo info{.acked = 64, .flight = 64, .mss = 1460};
+    auto general = recovery;
+    general.on_ack(info, Sequence{0});
+    recovery.on_ack<FlightStatus::Drained>(info, Sequence{0});
+
+    EXPECT_EQ(recovery.duplicates(), 0U);
+    EXPECT_EQ(recovery.window(), 14664U);
+    EXPECT_EQ(recovery.window(), general.window());
+    EXPECT_FALSE(recovery.admits(Sequence{0xffffffffU}));
+    EXPECT_TRUE(recovery.admits(Sequence{0}));
+}
+
+TEST(TcpLossRecovery, ADrainedAckRequiresTheWholeFlight) {
+    using aloe::tcp::detail::FlightStatus;
+    Recovery recovery;
+    recovery.open(aloe::wire::TcpSequence{1000});
+    recovery.establish(1460);
+    const aloe::tcp::AckInfo partial{.acked = 50, .flight = 100, .mss = 1460};
+    EXPECT_DEBUG_DEATH(recovery.on_ack<FlightStatus::Drained>(partial, aloe::wire::TcpSequence{1051}),
+                       "cover the whole flight");
 }
 
 TEST(TcpLossRecovery, TheGuardWrapsAcrossTheTopOfTheSequenceSpace) {
@@ -332,6 +364,26 @@ TEST_P(TcpRecovery, AnOfferTheCongestionWindowCutShortCountsAsTheWindowInUse) {
     EXPECT_EQ(c->recovery_state(), RecoveryState::Open);
     EXPECT_EQ(c->congestion_state().acked_bytes, 2460U);
     EXPECT_EQ(c->congestion_window(), 2920U) << "a window of acknowledged bytes is not reached yet";
+}
+
+TEST_P(TcpRecovery, AFullDrainAfterLimitedTransmitCreditDoesNotRaiseWritableAgain) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_FALSE(c->sack());
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(14600)), 14600U);
+    const auto sent = collect();
+    ASSERT_EQ(sent.size(), 10U);
+    receive(peer_.segment({aloe::wire::TcpFlag::Ack}, {}, peer_.snd_nxt(), c->acknowledged()));
+    const auto limited = poll();
+    ASSERT_TRUE(limited);
+    EXPECT_TRUE(limited->events.writable());
+    ASSERT_EQ(c->writable_bytes(), c->payload_mss());
+    receive(peer_.ack(sent.back()));
+    const auto event = poll();
+    ASSERT_TRUE(event);
+    EXPECT_TRUE(event->events.acked());
+    EXPECT_FALSE(event->events.writable());
+    EXPECT_EQ(c->writable_bytes(), c->payload_mss());
 }
 
 TEST_P(TcpRecovery, LimitedTransmitAllowsTwoSegmentsBeyondTheWindowThenTheThirdDuplicateResendsTheHead) {
@@ -836,6 +888,17 @@ TEST_P(TcpUnbounded, NoPolicyTargetMeansNoRateReduction) {
     EXPECT_EQ(c->congestion_window(), unbounded);
 }
 
+TEST_P(TcpRecorded, InPlaceFullSegmentStillReportsSpareWindow) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(
+        c->try_send(c->payload_mss(), [](std::span<std::byte> out) noexcept { std::ranges::fill(out, std::byte{1}); }));
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    receive(peer_.ack(frames.front()));
+    EXPECT_TRUE(c->congestion_state().last_app_limited);
+}
+
 TEST_P(TcpRecorded, TheHooksFireInOrderWithTheirValues) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
@@ -854,6 +917,35 @@ TEST_P(TcpRecorded, TheHooksFireInOrderWithTheirValues) {
     EXPECT_TRUE(s.last_app_limited) << "an unbounded window: every send left window unused";
     EXPECT_FALSE(s.last_window_limited) << "and limited none";
     EXPECT_EQ(s.last_largest_flight, 2920U) << "both segments were in flight after the second send";
+}
+
+TEST_P(TcpRecorded, EachFullDrainProducesOnePolicySampleAcrossOneOrMoreSegments) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(40)), 40U);
+    const auto first = collect();
+    ASSERT_EQ(first.size(), 1U);
+    advance(3ms);
+    receive(peer_.ack(first.front()));
+    const auto& state = c->congestion_state();
+    EXPECT_EQ(state.calls, 1U);
+    EXPECT_EQ(state.last_rtt, 3ms);
+    EXPECT_EQ(state.last_delivered, 40U);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(100)), 100U);
+    advance(2ms);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(50)), 50U);
+    const auto rest = collect();
+    ASSERT_EQ(rest.size(), 2U);
+    advance(5ms);
+    receive(peer_.ack(rest.back()));
+    EXPECT_EQ(state.calls, 2U);
+    EXPECT_EQ(state.last_acked, 150U);
+    EXPECT_EQ(state.last_flight, 150U);
+    EXPECT_EQ(state.last_rtt, 7ms);
+    EXPECT_EQ(state.last_delivered, 190U);
+    EXPECT_EQ(state.last_delivered_at_send, 40U);
+    EXPECT_TRUE(state.last_app_limited);
+    EXPECT_EQ(c->queued_segments(), 0U);
 }
 
 TEST_P(TcpRecorded, AnAckInsideAnEntryCountsItsBytesAsDeliveredAtOnce) {

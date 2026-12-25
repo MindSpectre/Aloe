@@ -28,6 +28,7 @@ namespace aloe::testing {
         bool refuse_transmit         = false;  ///< `transmit` accepts nothing while set.
         std::size_t fail_allocations = 0;      ///< That many `allocate` calls return nothing, then normal.
         std::optional<device::RssDescription> steering_override;
+        mutable std::size_t steering_reads = 0;  ///< A receive that hashes the flow asks for steering.
 
         [[nodiscard]] std::uint16_t queue_count() const noexcept {
             return port_->queue_count();
@@ -46,6 +47,7 @@ namespace aloe::testing {
         }
 
         [[nodiscard]] const device::RssDescription& steering() const noexcept {
+            ++steering_reads;
             return steering_override ? *steering_override : port_->steering();
         }
 

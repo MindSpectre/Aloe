@@ -288,7 +288,71 @@ namespace {
         }
     }
 
+    aloe::runtime::task<void> persistent_echo(Stack::StreamsType* streams) {
+        auto stream = co_await streams->accept(aloe::testing::tcp_listen_port);
+        if (stream) {
+            std::ignore = co_await stream->receive_each([](auto& c, std::span<const std::byte> bytes) noexcept {
+                const bool sent = c.try_send(bytes.size(), [bytes](std::span<std::byte> out) noexcept {
+                    std::ranges::copy(bytes, out.begin());
+                });
+                return aloe::runtime::ReceiveAction{.consumed = sent ? bytes.size() : 0U};
+            });
+        }
+    }
+
+    aloe::runtime::task<void> direct_echo(Stack::StreamsType* streams, std::size_t* echoed) {
+        auto stream = co_await streams->accept(aloe::testing::tcp_listen_port);
+        if (!stream) {
+            co_return;
+        }
+        for (;;) {
+            auto received = co_await stream->receive(
+                [](auto& c, std::span<const std::byte> data) noexcept { return c.try_send(data); });
+            if (!received || *received == 0) {
+                co_return;
+            }
+            *echoed += *received;
+        }
+    }
+
 }  // namespace
+
+TEST_F(TcpRuntime, PersistentEchoHandlesABurstWithoutResumingItsTask) {
+    spawn(persistent_echo(&shard_.stack().streams()));
+    handshake(peer_);
+    const auto before = shard_.context().counters().work_run;
+    const auto first  = aloe::frames::pattern(10, 0x12);
+    const auto second = aloe::frames::pattern(12, 0x34);
+    inject(peer_.data(first));
+    inject(peer_.data(second));
+    EXPECT_TRUE(step());
+    const auto frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 2U);
+    EXPECT_TRUE(std::ranges::equal(aloe::frames::tcp_payload(frames.front()), first));
+    EXPECT_TRUE(std::ranges::equal(aloe::frames::tcp_payload(frames.back()), second));
+    EXPECT_EQ(frames.back().tcp->acknowledgement, peer_.snd_nxt());
+    EXPECT_EQ(shard_.context().counters().work_run, before);
+    EXPECT_EQ(shard_.stack().tcp().counters().pure_acks_sent, 0U);
+}
+
+TEST_F(TcpRuntime, DirectEchoRepliesDuringReceiveAndRearmsOnTheShard) {
+    std::size_t echoed = 0;
+    spawn(direct_echo(&shard_.stack().streams(), &echoed));
+    handshake(peer_);
+    const auto reserve = shard_.stack().tcp().reserved_nodes_available();
+    for (std::size_t n = 1; n <= 3; ++n) {
+        inject(peer_.data(aloe::frames::pattern(10)));
+        EXPECT_TRUE(step());
+        const auto frames = on_the_wire();
+        ASSERT_EQ(frames.size(), 1U);
+        EXPECT_EQ(frames.front().tcp->acknowledgement, peer_.snd_nxt());
+        EXPECT_EQ(aloe::frames::tcp_payload(frames.front()).size(), 10U);
+        peer_.see(frames.front());
+        EXPECT_EQ(echoed, 10 * n);
+        EXPECT_EQ(shard_.stack().tcp().reserved_nodes_available(), reserve);
+    }
+    EXPECT_EQ(shard_.stack().tcp().counters().pure_acks_sent, 0U);
+}
 
 TEST_F(TcpRuntime, SameTickReplyPiggybacksAck) {
     int echoed = 0;

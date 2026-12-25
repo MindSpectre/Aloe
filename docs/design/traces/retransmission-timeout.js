@@ -89,8 +89,8 @@ Aloe.trace({
     {
       "lane": "wheel",
       "call": "TimerWheel::advance",
-      "at": "common/loop/timer/timer_wheel.cpp",
-      "text": "Nothing comes back. The loop advances the shard's wheel every step, a 1 ms resolution here; at 200 ms the connection's node is due. The wheel unlinks it and calls its function, Stack::on_timer_fired, which finds the block the node belongs to.",
+      "at": "common/loop/timer/timer_wheel.hpp",
+      "text": "Nothing comes back. The loop checks the wheel every step. Within the same 1 ms tick it returns immediately if the due list is empty. At 200 ms the connection's node is due. The wheel unlinks it and calls its function, Stack::on_timer_fired, which finds the block the node belongs to.",
       "see": "docs/architecture/loop.md#key-types"
     },
     {
@@ -98,7 +98,7 @@ Aloe.trace({
       "from": "wheel",
       "call": "Lifecycle::on_timer",
       "at": "common/tcp/stack/detail/lifecycle.hpp",
-      "text": "Every timer goes through the Lifecycle, since an expiry may end the connection: the Transmitter handles it by its kind, Retransmit here, and says whether the retries or the user timeout ran out."
+      "text": "The wheel has unlinked the send timer. Lifecycle calls the transmitter, which takes the Retransmit kind from SendTimer before handling the expiry. Lifecycle acts on any terminal result."
     },
     {
       "lane": "transmitter",
@@ -231,8 +231,8 @@ Aloe.trace({
     },
     {
       "lane": "ack",
-      "call": "AckProcessor::end_on_this_ack",
-      "at": "common/tcp/stack/detail/ack_processor.hpp",
+      "call": "AckRecovery::end_on_this_ack",
+      "at": "common/tcp/stack/detail/ack_recovery.hpp",
       "text": "101 covers the loss point: the state is Open again. In the loss state the policy hears the ACK first, but 100 bytes never filled the one-segment window, so slow start adds nothing and the window stays at 1448. Nothing is in flight; the timer stops. An echo older than the first resend would instead have shown the timeout needless and undone it.",
       "set": {
         "congestion": {

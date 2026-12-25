@@ -45,8 +45,15 @@ bricks read and write its formats.
   aligned four-byte blocks, `write_sack_permitted_timestamps` the twelve bytes Linux writes when it offers both, and
   `write_sack` the aligned SACK option of one to four `TcpSackBlock`s, each the sequence of a block's first byte and the
   one after its last.
+  `TcpOptions::parse_aligned_timestamps` reads a complete twelve-byte `nop, nop, TS` list into
+  a `TcpTimestampOption` with the timestamp value and echo. A miss leaves the entire list for
+  `TcpOptions::parse`, which also handles timestamps alongside other options and checks lengths.
 - **`aloe::wire::internet_checksum`** and friends -- the Internet checksum; in `ipv4/`, the IPv4 header
   checksum and the pseudo-header sum that transmit checksum offload starts from.
+  At run time on little-endian targets, `checksum_add` copies each complete 16-bit word from the
+  packet and swaps its bytes. This permits unaligned starts and lets the compiler vectorize the
+  loop for the build target. Constant evaluation and other byte orders use the byte reader.
+  The running sum stays unfolded. An odd final byte remains the high byte of a word.
 - **`aloe::wire::load_be16`**, **`store_be16`**, and the 32-bit pair -- network byte order over spans.
 
 ## Usage

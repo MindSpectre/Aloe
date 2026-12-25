@@ -12,27 +12,20 @@
 #include <tuple>
 
 #include <congestion_control.hpp>
+#include <detail/ack_recovery.hpp>
 #include <detail/control_block.hpp>
 #include <detail/loss_recovery.hpp>
-#include <detail/rack.hpp>
 #include <detail/stack_context.hpp>
 #include <detail/tail_probe.hpp>
+#include <detail/timer_request.hpp>
 #include <detail/transmitter.hpp>
 #include <tcp_config.hpp>
 
 namespace aloe::tcp::detail {
 
-    /**
-     * @brief What an acknowledgement does to the send side, in the order of Linux's `tcp_ack` and
-     * `tcp_fastretrans_alert`: the peer's blocks into the scoreboard; the entries the cumulative part frees, the
-     * round-trip sample and the retransmission timer; RACK's state, from the entries both newly report; what the ACK
-     * says of a tail probe that is out; the undo of a reduction a needless resend caused; detection, by RACK on a
-     * connection that uses SACK and by the duplicate count on one that does not; the recovery state, which begins, goes
-     * on or ends, with the window in recovery; the resends within both windows; the
-     * zero-window probes and the FIN that waited for the window; and the send timer. It owns no state; it drives the
-     * block's send side through the Transmitter, in place, and tells the Receiver what moved. It names neither the
-     * Receiver nor the Lifecycle: an ACK ends a connection only through what the Receiver does with the outcome.
-     */
+    /// Process an acceptable ACK and report the changes for the Receiver to publish. The
+    /// handshake uses cumulative accounting alone. On synchronized connections one procedure
+    /// orders delivery, RACK, the advertised window, recovery, pending sends and the timer.
     template <typename StackT>
     class AckProcessor {
     public:
@@ -66,142 +59,28 @@ namespace aloe::tcp::detail {
             assert(!transmitter_.in_flight(block) && "the handshake's ACK is of SND.NXT: no RTO is left to arm");
         }
 
-        /**
-         * An ACK on a synchronized connection, of nothing past SND.NXT and nothing before `SendSequence::ack_floor`,
-         * in the order of Linux's `tcp_ack` and `tcp_fastretrans_alert`:
-         *
-         * 1. The SACK option's blocks, `sack`, eight bytes each and empty without one, read into the scoreboard
-         *    (`read_blocks`), on an ACK below SND.UNA too; each entry they newly report advances RACK. A believed
-         *    duplicate report that matches a resend of the episode answers for that transmission once
-         *    (`LossRecovery::on_duplicate_report`). A probe's own report while its verdict is open settles that
-         *    verdict alone. A probe still in flight when an episode began has no verdict open and its range belongs
-         *    to the episode (`LossRecovery::count_probe`).
-         * 2. An ACK of new data frees what it covers, advancing RACK by each entry no block had reported, and samples
-         *    the round trip (`acknowledge_data`). A duplicate ACK, of something in flight, is judged against the
-         *    window as it stands, before this segment updates it, the field scaled by the peer's shift, and counted.
-         * 3. RACK's state: the reordering window's round with the duplicate report (`Rack::on_ack`), then reordering,
-         *    when the blocks or the cumulative part showed it. A duplicate report grows the window only when reordering
-         *    was seen before this ACK, as Linux's `tcp_dsack_seen` reads `reord_seen` before its walk records any, and
-         *    never when it is the tail probe's own (`reports_probe`), which is no sign of reordering.
-         * 4. The tail probe's ACK, while its verdict is open (`on_probe_ack`): needless, a loss it repaired, or nothing
-         *    yet, as Linux's `tcp_process_tlp_ack` runs before `tcp_fastretrans_alert`.
-         * 5. Reneging: an ACK that moved SND.UNA and left a head the peer reported received arms the RTO short
-         *    (`Transmitter::arm_reneging`), and nothing more of this ACK runs until the peer's window, as Linux's
-         *    `tcp_check_sack_reneging` returns from `tcp_fastretrans_alert`. Where this departs from Linux: `tcp_ack`
-         *    still runs `tcp_cong_control` on that ACK, a step of the rate reduction or the policy's growth, where this
-         *    takes no step of the policy or of the rate reduction.
-         * 6. The undo's checks (`try_undo`), before anything more is marked, as Linux tries its undos in
-         *    `tcp_fastretrans_alert` before `tcp_identify_packet_loss`: an undo may end the episode the ACK found, and
-         *    a partial ACK that answers an original while a resend is out holds the rest of this ACK back from marking
-         *    and resending.
-         * 7. The end of an episode: an ACK that covers `recover` in recovery or in the loss state ends it here, before
-         *    detection (`end_on_this_ack`), unless an undo ended it, as Linux's `tcp_fastretrans_alert` settles its
-         *    state's exit (its step D) before it looks for losses (step E). An episode ended either way forgets its
-         *    first resend's stamp when no resend of an episode is unacknowledged any more
-         *    (`LossRecovery::forget_first_resend`), as Linux's `tcp_try_to_open` clears `retrans_stamp` unless
-         *    `tcp_any_retrans_done`, and `tcp_try_undo_partial` the same. Detection on that ACK then reads the
-         *    reordering window of the open state it leaves, which a reordering timer it arms reads too unless a new
-         *    episode begins on that ACK, whose recovery window the timer then reads. On every other ACK detection
-         *    comes first and reads the window of the state the ACK found, which the recovery state's step then moves
-         *    on.
-         * 8. Detection: RACK's, on a connection that uses SACK, when its state moved, and after every undo, which
-         *    makes RACK look at the queue again whether or not it moved, as Linux's `tcp_undo_cwnd_reduction` sets
-         *    `rack.advanced` (`Transmitter::detect`); without SACK, the duplicate count's, in the recovery state's
-         *    step.
-         * 9. The recovery state (`update_recovery`): on an ACK that ended an episode, by covering `recover` or by an
-         *    undo, a new one when something is marked lost; on any other, by the state the ACK found. Then the resend
-         *    pass, bounded by congestion credit and the peer's window as updated after duplicate classification.
-         * 10. The zero-window probes and the FIN that waited for the window.
-         * 11. The send timer (`Transmitter::set_timer`), after an ACK that ran detection or moved SND.UNA: the
-         *    reordering timer, the tail probe or the RTO. The cumulative part recorded the RTO's moment without arming,
-         *    so an ACK that moved SND.UNA arms the wheel here, and before only for a resend of the head
-         *    (`Transmitter::resend_lost`) or for the FIN step 10 lets out, a FIN that waited for the window whose send
-         *    arms the timer as every first send does (`Transmitter::arm_after_send`): then it may be armed twice.
-         *    Any other ACK leaves the timer as it was, a reordering timer still waiting for its entries or a probe's
-         *    included.
-         *
-         * `payload_length` is the segment's, since an ACK that carries data is no duplicate.
-         */
-        [[nodiscard]] Outcome on_ack(ControlBlock& block,
-                                     const wire::TcpHeader& header,
-                                     const std::uint16_t payload_length,
-                                     const std::optional<std::uint32_t> echo,
-                                     const std::span<const std::byte> sack) noexcept {
-            const Sequence ack                = header.acknowledgement;
-            const std::size_t writable_before = transmitter_.writable_bytes(block);
-            const Found found{.state    = block.recovery.state(),
-                              .reported = block.queue.reported_bytes(),
-                              .highest  = block.queue.highest_reported()};
-            const Blocks blocks     = read_blocks(block, ack, sack);
-            // RFC 5681's duplicate ACK but for the data in flight it requires: no data, no SYN or FIN, no advance, the
-            // window as it stands.
-            const bool repeated     = payload_length == 0 && !header.flags.has(wire::TcpFlag::Syn) &&
-                                      !header.flags.has(wire::TcpFlag::Fin) && ack == block.send.una &&
-                                      block.send.scaled(header.window) == block.send.wnd;
-            const bool duplicate    = repeated && transmitter_.in_flight(block);
-            const bool probe_report = reports_probe(block, blocks);
-            if (blocks.duplicate && !probe_report) {
-                block.recovery.on_duplicate_report(*blocks.duplicate);
-            }
-            Outcome outcome{};
-            std::optional<AckInfo> info{};
-            std::uint8_t duplicates = 0;  // the count with this ACK, when it is a duplicate
-            bool reordering         = blocks.reordering;
-            if (ack.after(block.send.una)) {
-                const Acknowledged acknowledged = acknowledge_data(block, ack, echo, found.highest);
-                info                            = acknowledged.info;
-                reordering                      = reordering || acknowledged.reordering;
-                outcome.advanced                = true;
-            } else if (duplicate) {
-                ++context_.counters.duplicate_acks;
-                duplicates = block.recovery.count_duplicate();
-            }
-            block.rack.on_ack(block.send.una, block.send.nxt, blocks.duplicate.has_value() && !probe_report);
-            if (reordering) {
-                block.rack.see_reordering();
-                ++context_.counters.reordering_seen;
-            }
-            if (block.probe_state.verdict_open()) {
-                on_probe_ack(block, ack, probe_report, repeated && sack.empty());
-            }
-            // Classify a duplicate against the previous offer, then apply the accepted window before any resend.
-            const bool current = !ack.before(block.send.una);
-            if (current) {
-                block.send.update_window(header);
-            }
-            const bool reneged = outcome.advanced && transmitter_.head_reported(block);
-            Rack::Detected detected{};
-            bool detecting = false;
-            if (reneged) {
-                transmitter_.arm_reneging(block);
-            } else {
-                const Undone undone = try_undo(block, found.state, ack, echo, info, reordering);
-                const bool ended =
-                    undone.reopened || (found.state != RecoveryState::Open && block.recovery.recovered(ack));
-                if (ended && !undone.reopened) {
-                    end_on_this_ack(block, found, ack, info);
+        /// The Receiver has checked ack_floor and SND.NXT. Only an ordinary ACK can skip
+        /// recovery. Data repeating SND.UNA with unchanged credit still updates WL1 and WL2.
+        [[nodiscard, gnu::always_inline]] Outcome on_ack(ControlBlock& block,
+                                                         const wire::TcpHeader& header,
+                                                         const std::uint16_t payload_length,
+                                                         const std::optional<std::uint32_t> echo,
+                                                         const std::span<const std::byte> sack) noexcept {
+#if !defined(ALOE_TEST_GENERAL_ACKS)
+            const Sequence ack = header.acknowledgement;
+            if (sack.empty() && ordinary_ack(block, header)) [[likely]] {
+                if (payload_length > 0 && ack == block.send.una && block.send.scaled(header.window) == block.send.wnd) {
+                    block.rack.on_ack(ack, block.send.nxt, false);
+                    block.send.update_window(header);
+                    block.probe.answered();
+                    return {};
                 }
-                if (ended && !transmitter_.resent_unacknowledged(block)) {
-                    block.recovery.forget_first_resend();  // Linux's `tcp_try_to_open`
-                }
-                detecting = block.sack.in_use() && !undone.held && (block.rack.advanced() || undone.undone);
-                if (detecting) {
-                    detected = transmitter_.detect(block);
-                }
-                update_recovery(block, found, ack, duplicates, info, detected, ended, undone.held);
-                if (!undone.held) {
-                    transmitter_.resend_lost(block);
+                if (ack == block.send.nxt && ack.after(block.send.una)) [[likely]] {
+                    return process_ack<FlightStatus::Drained>(block, header, payload_length, echo, sack);
                 }
             }
-            if (current) {
-                update_probing(block);  // a window that opened ends probing, and the comparison below sees it
-                send_unsent(block);     // and sends the FIN a close left waiting for it
-            }
-            if (!reneged && (detecting || outcome.advanced)) {
-                transmitter_.set_timer(block, detected.wait);
-            }
-            outcome.writable = transmitter_.writable_bytes(block) > writable_before;
-            return outcome;
+#endif
+            return general_ack(block, header, payload_length, echo, sack);
         }
 
         /**
@@ -229,14 +108,120 @@ namespace aloe::tcp::detail {
         }
 
     private:
-        /// The connection as an ACK found it, before its blocks and its cumulative part.
-        struct Found {
-            RecoveryState state    = RecoveryState::Open;
-            std::uint32_t reported = 0;  ///< Sequence space reported received.
-            /// The highest sequence the peer had acknowledged either way, Linux's `prior_fack`: a hole below it that
-            /// the cumulative part fills with an entry sent once was reordered.
-            std::optional<Sequence> highest{};
+        using Recovery = AckRecovery<StackT>;
+        using Progress = Recovery::Progress;
+
+        /// Keep recovery, probes, pending RACK work, zero windows and deferred sends on the general path.
+        /// A bare ACK of SND.UNA still goes through duplicate classification even when this holds.
+        [[nodiscard]] static bool ordinary_ack(const ControlBlock& block, const wire::TcpHeader& header) noexcept {
+            return block.state == State::Established && header.window != 0 && !block.has_ack_blockers();
+        }
+
+        /// Facts that have to be read before SND.UNA or the advertised window changes.
+        struct Reports {
+            bool repeated         = false;
+            bool probe_report     = false;
+            bool duplicate_report = false;
+            bool reordering       = false;
         };
+
+        [[nodiscard]] Reports read_reports(ControlBlock& block,
+                                           const wire::TcpHeader& header,
+                                           const std::uint16_t payload_length,
+                                           const std::span<const std::byte> sack) noexcept {
+            const Sequence ack   = header.acknowledgement;
+            const Blocks blocks  = read_blocks(block, ack, sack);
+            // A probe's own report settles its verdict alone. Only a believed D-SACK
+            // of another resend can undo an episode or grow the reordering window.
+            const bool probe     = reports_probe(block, blocks);
+            const bool duplicate = blocks.duplicate && !probe;
+            if (duplicate) {
+                block.recovery.on_duplicate_report(*blocks.duplicate);
+            }
+            // A repeated ACK only counts as a duplicate ACK with data in flight. A tail probe
+            // can still use it to settle its verdict after the last entry has been retired.
+            const bool repeated = payload_length == 0 && !header.flags.has(wire::TcpFlag::Syn) &&
+                                  !header.flags.has(wire::TcpFlag::Fin) && ack == block.send.una &&
+                                  block.send.scaled(header.window) == block.send.wnd;
+            return {.repeated         = repeated,
+                    .probe_report     = probe,
+                    .duplicate_report = duplicate,
+                    .reordering       = blocks.reordering};
+        }
+
+        // Keep the general instantiation out of the ordinary receive path. Both use the
+        // same sequence of steps, with recovery and detection compiled out on a drain.
+        [[nodiscard]] Outcome general_ack(ControlBlock& block,
+                                          const wire::TcpHeader& header,
+                                          const std::uint16_t payload_length,
+                                          const std::optional<std::uint32_t> echo,
+                                          const std::span<const std::byte> sack) noexcept {
+            return process_ack<FlightStatus::General>(block, header, payload_length, echo, sack);
+        }
+
+        template <FlightStatus Status>
+        [[nodiscard, gnu::always_inline]] Outcome process_ack(ControlBlock& block,
+                                                              const wire::TcpHeader& header,
+                                                              const std::uint16_t payload_length,
+                                                              const std::optional<std::uint32_t> echo,
+                                                              const std::span<const std::byte> sack) noexcept {
+            const Sequence ack       = header.acknowledgement;
+            const std::size_t before = transmitter_.writable_bytes(block);
+            const Recovery recovery{block, transmitter_, context_.counters, ack};
+
+            // A partially acknowledged head can start below the previous SND.UNA even on a drain.
+            constexpr bool drained = Status == FlightStatus::Drained;
+            assert(!drained || block.queue.highest_reported() == block.send.una);
+            const auto highest    = drained ? std::optional{block.send.una} : block.queue.highest_reported();
+            const Reports reports = drained ? Reports{} : read_reports(block, header, payload_length, sack);
+            Progress progress{};
+            if (drained || ack.after(block.send.una)) {
+                progress = acknowledge_data(block, ack, echo, highest);
+            } else if (reports.repeated && transmitter_.in_flight(block)) {
+                ++context_.counters.duplicate_acks;
+                progress.duplicates = block.recovery.count_duplicate();
+            }
+
+            // The duplicate report affects RACK only if reordering was known before this ACK.
+            if constexpr (drained) {
+                assert(block.queue.empty());
+                block.rack.on_flight_acked();
+            } else {
+                block.rack.on_ack(block.send.una, block.send.nxt, reports.duplicate_report);
+            }
+            progress.reordering = progress.reordering || reports.reordering;
+            if (progress.reordering) [[unlikely]] {
+                Recovery::record_reordering(block, context_.counters);
+            }
+            if (!drained && block.probe_state.verdict_open()) {
+                on_probe_ack(block, ack, reports.probe_report, reports.repeated && sack.empty());
+            }
+
+            // Classify against the old window, resend against the new one. An older ACK can
+            // report delivery via SACK but cannot change the peer's window or answer its probes.
+            const bool current = drained || !ack.before(block.send.una);
+            if (current) {
+                block.send.update_window(header);
+            }
+            if constexpr (drained) {
+                block.recovery.template on_ack<Status>(*progress.info, ack);
+                block.probe.answered();
+                // Credit is capped at one payload MSS. A full offer cannot grow.
+                if (before >= progress.info->mss) {
+                    return {.advanced = true};
+                }
+            } else {
+                const TimerRequest request = recovery.on_ack(progress, echo);
+                // A FIN sent when the window opens can itself arm the send timer. Choose
+                // the final timer afterwards, preserving any short RTO for reneging.
+                if (current) {
+                    update_probing(block);
+                    send_unsent(block);
+                }
+                transmitter_.set_timer(block, request);
+            }
+            return {.advanced = progress.info.has_value(), .writable = transmitter_.writable_bytes(block) > before};
+        }
 
         /// What the cumulative part of an ACK did: the entries it freed, whether one of them, never resent and
         /// reported by no block, lay below the highest sequence reported before, which is reordering, and the
@@ -247,24 +232,9 @@ namespace aloe::tcp::detail {
             std::optional<core::Duration> rtt{};
         };
 
-        /// What an ACK of new data did: what the policy reads of it, and whether it showed reordering.
-        struct Acknowledged {
-            AckInfo info{};
-            bool reordering = false;
-        };
-
-        /// What the undo's checks did on one ACK (`try_undo`).
-        struct Undone {
-            bool undone   = false;  ///< A reduction was taken back: RACK looks at the queue again on this ACK.
-            bool reopened = false;  ///< That ended the episode the ACK found: the connection is open.
-            /// A partial ACK answered an original while a resend of the episode is out: it marks and resends nothing.
-            bool held     = false;
-        };
-
         /// What an ACK's SACK option said.
         struct Blocks {
-            std::uint32_t reported = 0;  ///< Sequence space newly marked received.
-            bool reordering        = false;
+            bool reordering = false;
             std::optional<wire::TcpSackBlock> duplicate{};  ///< A believed duplicate report.
             /// A duplicate report no longer than the largest window the peer offered, believed or not: what the tail
             /// probe's verdict reads (`reports_probe`).
@@ -327,8 +297,7 @@ namespace aloe::tcp::detail {
                     transmitter_.report(block, sack_block, [this, &block](const SentNode& entry) noexcept {
                         block.rack.advance(entry.sent, entry.first + entry.length, entry.resent(), false, context_.now);
                     });
-                blocks.reported   += reported.bytes;
-                blocks.reordering  = blocks.reordering || reported.reordering;
+                blocks.reordering = blocks.reordering || reported.reordering;
             }
             return blocks;
         }
@@ -379,103 +348,6 @@ namespace aloe::tcp::detail {
         }
 
         /**
-         * The undo's checks, after the probe's ACK and before detection, in the order of Linux's
-         * `tcp_fastretrans_alert`; `state` is the recovery state the ACK found, `info` is set when it moved SND.UNA,
-         * and `reordering` says it showed reordering already. Each undo is counted by its sign and takes the policy's
-         * reduction back (`LossRecovery::undo`); the record it closes undoes nothing more, so an episode is undone
-         * once.
-         *
-         * - Every resend of the episode reported as a duplicate (`tcp_try_undo_dsack`), open, which is after the
-         *   episode ended, or in recovery: the lost marks stay. In recovery the episode ends there, as Linux's
-         *   `tcp_try_to_open` follows that undo; with the state kept, PRR would go on toward the target the undo took
-         *   back, and a loss found next would ride an undone episode with no reduction of its own. RACK's grown window
-         *   persists one recovery longer (`Rack::undone_by_report`).
-         * - An ACK that moved SND.UNA in recovery and answers an original (`answers_original`). Short of `recover`
-         *   (`tcp_try_undo_partial`), reordering is recorded at once; while a resend is still out, neither reported nor
-         *   acknowledged, the undo waits and this ACK marks and resends nothing more; else every lost mark is cleared
-         *   and the connection is open. At the ACK that covers `recover` (`tcp_try_undo_recovery`) the undo opens the
-         *   connection in place of the end's step to the target, the marks left to detection.
-         * - An ACK that moved SND.UNA in the loss state with either sign (`tcp_try_undo_loss`, which reads
-         *   `tcp_may_undo`): every lost mark is cleared, and the connection is open; the retry count the ACK's
-         *   cumulative part has cleared already, as on every ACK of new data (`on_acknowledged`). The policy
-         *   then hears the ACK, from the window restored, as it hears every ACK of new data in the loss state and as
-         *   Linux's `tcp_cong_control` grows after the undo; when detection then marks something and a new episode
-         *   begins on the ACK, it has grown first, as at the end of the loss state (`end_on_this_ack`). Linux reads the
-         *   duplicate reports' sign in the loss state only here, on an ACK of new data, and so does this: the marks the
-         *   timeout set must not leave under the window restored before they are cleared.
-         *
-         * An undo that ends an episode in recovery leaves the policy deaf to that ACK, as the end of recovery does,
-         * where Linux's `tcp_cong_control` grows on either, the state being open by then. The connection without
-         * SACK opens at once too, where Linux's `tcp_try_undo_loss` holds it in the loss state until the episode's data
-         * is acknowledged (`tcp_is_non_sack_preventing_reopen`): RFC 6582's `recover`, which the undo leaves where the
-         * episode set it, is the guard here.
-         */
-        [[nodiscard]] Undone try_undo(ControlBlock& block,
-                                      const RecoveryState state,
-                                      const Sequence ack,
-                                      const std::optional<std::uint32_t> echo,
-                                      const std::optional<AckInfo>& info,
-                                      const bool reordering) noexcept {
-            if (!block.recovery.undo_open()) {
-                return {};
-            }
-            const bool reported = block.recovery.every_resend_reported();
-            if (reported && state != RecoveryState::Loss) {
-                const bool reopen = state == RecoveryState::Recovery;
-                block.recovery.undo(reopen);
-                block.rack.undone_by_report();
-                ++context_.counters.undos_duplicate_sack;
-                return {.undone = true, .reopened = reopen};
-            }
-            if (!info || state == RecoveryState::Open) {
-                return {};
-            }
-            if (state == RecoveryState::Loss) {
-                if (!reported && !answers_original(block, echo)) {
-                    return {};
-                }
-                transmitter_.clear_all_lost(block);
-                block.recovery.undo(true);
-                block.recovery.on_ack(*info, ack);
-                if (reported) {
-                    block.rack.undone_by_report();
-                    ++context_.counters.undos_duplicate_sack;
-                } else {
-                    ++context_.counters.undos_original_ack;
-                }
-                return {.undone = true, .reopened = true};
-            }
-            if (!answers_original(block, echo)) {
-                return {};
-            }
-            if (!block.recovery.recovered(ack)) {
-                block.rack.see_reordering();
-                if (!reordering) {
-                    ++context_.counters.reordering_seen;
-                }
-                if (transmitter_.resends_out(block) > 0) {
-                    return {.held = true};
-                }
-                transmitter_.clear_all_lost(block);
-            }
-            block.recovery.undo(true);
-            ++context_.counters.undos_original_ack;
-            return {.undone = true, .reopened = true};
-        }
-
-        /// The ACK answers an original (`LossRecovery::answers_original`): its echo, with timestamps and not zero, as
-        /// Linux's `tcp_tsopt_ecr_before` reads `rcv_tsecr`, against the timestamp value of the episode's first resend.
-        [[nodiscard]] static bool answers_original(const ControlBlock& block,
-                                                   const std::optional<std::uint32_t> echo) noexcept {
-            const bool stamped                         = block.timestamps.enabled();
-            const std::optional<core::TimePoint> first = block.recovery.first_resend();
-            const std::optional<std::uint32_t> echoed  = stamped && echo && *echo != 0 ? echo : std::nullopt;
-            const std::optional<std::uint32_t> resent_at =
-                stamped && first ? std::optional{block.timestamps.value(*first)} : std::nullopt;
-            return block.recovery.answers_original(echoed, resent_at);
-        }
-
-        /**
          * Linux's `tcp_is_sackblock_valid` for a block that touches the entries, with `edge` the later of the ACK and
          * SND.UNA, where SND.UNA is about to be: it starts before it ends and before SND.NXT, it ends at or before
          * SND.NXT, and it starts after `edge`. A duplicate report at or below `edge` touches no entry.
@@ -508,14 +380,14 @@ namespace aloe::tcp::detail {
          * (`echo_before`). One such entry never resent that lies below `highest`, the highest sequence reported
          * before this ACK, filled a hole: reordering, as Linux's `tcp_check_sack_reordering` sees it there.
          */
-        [[nodiscard]] Cumulative acknowledge(ControlBlock& block,
-                                             const Sequence ack,
-                                             const std::optional<std::uint32_t> echo,
-                                             const std::optional<Sequence> highest) noexcept {
-            Cumulative cumulative{};
-            const bool sack  = block.sack.in_use();
-            cumulative.freed = transmitter_.acknowledge(
-                block, ack, [this, &block, &cumulative, sack, echo, highest](const SentNode& entry) noexcept {
+        [[nodiscard, gnu::always_inline]] Cumulative acknowledge(ControlBlock& block,
+                                                                 const Sequence ack,
+                                                                 const std::optional<std::uint32_t> echo,
+                                                                 const std::optional<Sequence> highest) noexcept {
+            bool reordering   = false;
+            const bool sack   = block.sack.in_use();
+            const Freed freed = transmitter_.acknowledge(
+                block, ack, [this, &block, &reordering, sack, echo, highest](const SentNode& entry) noexcept {
                     if (!sack) {
                         return;
                     }
@@ -525,13 +397,11 @@ namespace aloe::tcp::detail {
                                        resent,
                                        resent && echo_before(block, echo, entry.sent),
                                        context_.now);
-                    cumulative.reordering =
-                        cumulative.reordering || (!resent && highest && entry.first.before(*highest));
+                    reordering = reordering || (!resent && highest && entry.first.before(*highest));
                 });
             block.send.count_acked(static_cast<std::uint32_t>(ack - block.send.una));  // Linux's bytes_acked
             block.send.una = ack;
-            cumulative.rtt = on_acknowledged(block, cumulative.freed, echo);
-            return cumulative;
+            return {.freed = freed, .reordering = reordering, .rtt = on_acknowledged(block, freed, echo)};
         }
 
         /// The ACK's echo names a transmission older than the one at `sent`: the ACK cannot be for that transmission.
@@ -562,9 +432,8 @@ namespace aloe::tcp::detail {
          * `tcp_clean_rtx_queue` sets no `FLAG_DATA_ACKED` for it and `tcp_ack_update_rtt` takes none, so an RTO after
          * such an ACK can fall a tick away from Linux's.
          */
-        std::optional<core::Duration> on_acknowledged(ControlBlock& block,
-                                                      const Transmitter::Freed& freed,
-                                                      const std::optional<std::uint32_t> echo) noexcept {
+        [[gnu::always_inline]] std::optional<core::Duration> on_acknowledged(
+            ControlBlock& block, const Transmitter::Freed& freed, const std::optional<std::uint32_t> echo) noexcept {
             block.retransmit_count = 0;
             const std::optional<core::Duration> sample =
                 freed.length > 0 && !freed.resent
@@ -585,18 +454,18 @@ namespace aloe::tcp::detail {
         }
 
         /// An ACK of new data on a synchronized connection: the entries it frees, SND.UNA, the sample and the timer
-        /// (`acknowledge`). Returns what the policy reads of it, should it hear of this ACK (`update_recovery`), with
-        /// the window's use as the sends recorded it (`WindowUse`), before anything this ACK lets out; and whether it
-        /// showed reordering.
-        [[nodiscard]] Acknowledged acknowledge_data(ControlBlock& block,
-                                                    const Sequence ack,
-                                                    const std::optional<std::uint32_t> echo,
-                                                    const std::optional<Sequence> highest) noexcept {
+        /// (`acknowledge`). Returns what the policy reads of it, should it hear of this ACK
+        /// (`AckRecovery::update_recovery`), with the window's use as the sends recorded it (`WindowUse`), before
+        /// anything this ACK lets out; and whether it showed reordering.
+        [[nodiscard, gnu::always_inline]] Progress acknowledge_data(ControlBlock& block,
+                                                                    const Sequence ack,
+                                                                    const std::optional<std::uint32_t> echo,
+                                                                    const std::optional<Sequence> highest) noexcept {
             const std::uint32_t flight_before = block.send.flight();
             const auto acked                  = static_cast<std::uint32_t>(ack - block.send.una);
             const Cumulative cumulative       = acknowledge(block, ack, echo, highest);
             block.recovery.on_advance(ack);
-            return Acknowledged{
+            return Progress{
                 .info       = AckInfo{.acked             = acked,
                                       .flight            = flight_before,
                                       .mss               = block.payload_mss(),
@@ -610,159 +479,6 @@ namespace aloe::tcp::detail {
                                       .largest_flight    = block.window_use.largest_flight()},
                 .reordering = cumulative.reordering
             };
-        }
-
-        /**
-         * Detection without SACK, and the recovery state, after the blocks, the cumulative part, the undo's checks, the
-         * end of an episode the ACK covered and RACK's detection. `info` is set when the ACK moved SND.UNA;
-         * `duplicates` is the count with this ACK when it is a duplicate, else zero; `detected` is what RACK's
-         * detection did on this ACK, nothing without SACK or when it did not run; `ended` says the ACK ended the
-         * episode it found, by covering `recover` (`end_on_this_ack`) or by an undo that reopened (`try_undo`); `held`
-         * says it is a partial ACK that answered an original while a resend is out, which marks nothing.
-         *
-         * An ACK that ended an episode begins the next at once when an entry is marked lost, as Linux's state, open
-         * again, falls through to its open case on the same ACK. The mark is one RACK set on this ACK, its detection
-         * having read the open state's window; or one set earlier and not resent yet, on data sent above `recover`
-         * that the window held back, which the ACK does not cover; or one an undo by duplicate report kept. Any other
-         * ACK is one of three, by the state it found, as Linux's `tcp_fastretrans_alert` switches on its own:
-         *
-         * - Open. Without SACK, the third duplicate that RFC 6582 admits marks the head lost. An entry marked lost, by
-         *   either detector, begins recovery (`Transmitter::begin_recovery`), with PRR's first step for this ACK:
-         *   Linux's `tcp_time_to_recover`. Else an ACK of new data is the policy's to hear.
-         * - Recovery. One step of PRR with what the ACK delivered and what is in flight now; without SACK, one that
-         *   moved SND.UNA is RFC 6582's partial ACK and marks the new head first, as Linux's `tcp_newreno_mark_lost`
-         *   does, unless it is `held`, which still steps PRR, as Linux's `tcp_cwnd_reduction` runs after
-         *   `tcp_try_undo_partial` returned. An ACK that marked something is no safe ACK for PRR. A resend RACK found
-         *   lost again is resent under the same episode and reduces nothing further.
-         * - Loss. Every ACK of new data is the policy's to hear, which grows its window by slow start; the entries the
-         *   timeout marked leave by the resend pass. A resend RACK found lost again moves the connection to recovery,
-         *   which sets a new target, as Linux's `tcp_fastretrans_alert` does on `FLAG_LOST_RETRANS`, and the policy
-         *   does not hear that ACK. An original RACK marks leaves the loss state as it is.
-         *
-         * In recovery no ACK reaches the policy's `on_ack`, the one that ends it included: the window there is the
-         * rate reduction's, and its end is `on_recovery_end`. What differs with SACK and without is how a loss is
-         * detected and how what an ACK delivered is counted (`settle_delivery`), which comes before what is in flight
-         * is read, in recovery and as one begins.
-         */
-        void update_recovery(ControlBlock& block,
-                             const Found& found,
-                             const Sequence ack,
-                             const std::uint8_t duplicates,
-                             const std::optional<AckInfo>& info,
-                             const Rack::Detected& detected,
-                             const bool ended,
-                             const bool held) noexcept {
-            const bool duplicate         = duplicates > 0;
-            const bool sack              = block.sack.in_use();
-            const std::uint32_t advance  = info ? info->acked : 0;
-            const auto begin_on_this_ack = [this, &block, &found, advance, duplicate] {
-                // Settled first: `begin_recovery` reads what is in flight, which reads the duplicate count.
-                const std::uint32_t delivery = settle_delivery(block, found, advance, duplicate);
-                transmitter_.begin_recovery(block, delivery);
-            };
-            if (ended) {
-                if (block.queue.lost_bytes() > 0) {
-                    begin_on_this_ack();
-                }
-                return;
-            }
-            switch (found.state) {
-                case RecoveryState::Open:
-                    if (!sack && duplicates == 3 && block.recovery.admits(ack)) {
-                        std::ignore = mark_head(block);
-                    }
-                    if (block.queue.lost_bytes() > 0) {
-                        begin_on_this_ack();
-                    } else if (info) {
-                        block.recovery.on_ack(*info, ack);
-                    }
-                    break;
-                case RecoveryState::Recovery: {
-                    const bool marked             = !held && (sack ? detected.marked > 0 : info && mark_head(block));
-                    // Settled first: what is in flight reads the duplicate count.
-                    const std::uint32_t delivery  = settle_delivery(block, found, advance, duplicate);
-                    const std::uint32_t in_flight = transmitter_.in_flight_bytes(block);
-                    block.recovery.on_recovery_ack(delivery, in_flight, info && !marked, block.payload_mss());
-                    break;
-                }
-                case RecoveryState::Loss: {
-                    const bool begins = detected.resends_lost > 0;
-                    if (info && !begins) {
-                        block.recovery.on_ack(*info, ack);
-                    }
-                    if (begins) {
-                        begin_on_this_ack();
-                    }
-                    break;
-                }
-            }
-        }
-
-        /**
-         * The ACK covers `recover`, and no undo ended the episode first: the episode it found ends before detection, as
-         * Linux settles the exits of `tcp_fastretrans_alert` (its step D) before it looks for losses (step E), so that
-         * detection reads the reordering window of the open state. From recovery the policy's window becomes its
-         * target; in the loss state the policy hears the ACK first, as it hears every ACK of new data there. That is
-         * Linux's `tcp_cong_control` growing the window on the ACK `tcp_process_loss` ended the state on only when no
-         * recovery begins on that ACK. When detection then marks something and a new episode begins on it
-         * (`update_recovery`), the policy here has heard the ACK, and grown, before the new episode sets its target,
-         * where Linux's `tcp_cong_control`, finding the state in recovery, runs `tcp_cwnd_reduction` and grows nothing.
-         * Either way RACK's grown window has one recovery fewer to persist for (`end_episode`).
-         */
-        void end_on_this_ack(ControlBlock& block,
-                             const Found& found,
-                             const Sequence ack,
-                             const std::optional<AckInfo>& info) noexcept {
-            if (found.state == RecoveryState::Loss && info) {
-                block.recovery.on_ack(*info, ack);  // heard in the loss state, before the state ends
-            }
-            end_episode(block, ack);
-        }
-
-        /// The episode, recovery or loss, ends at `ack` (`LossRecovery::end`), and RACK's grown reordering window has
-        /// one recovery fewer to persist for: a recovery that ended and was not undone. One undone never ends here: an
-        /// undo before its end opens the connection then (`try_undo`).
-        static void end_episode(ControlBlock& block, const Sequence ack) noexcept {
-            block.recovery.end(ack);
-            block.rack.recovery_ended();
-        }
-
-        /// Marks the head lost (`Transmitter::mark_head_lost`); whether that marked anything: not a head already
-        /// marked, one the peer reported received or one that never left.
-        [[nodiscard]] bool mark_head(ControlBlock& block) noexcept {
-            const std::uint32_t lost = block.queue.lost_bytes();
-            transmitter_.mark_head_lost(block);
-            return block.queue.lost_bytes() != lost;
-        }
-
-        /**
-         * Settles what this ACK delivered, RFC 9937 6.2's DeliveredData, and returns it; `advance` is how far it moved
-         * SND.UNA. A step, not a query: without SACK in recovery it takes the segments an advance covers out of the
-         * duplicate count (`LossRecovery::remove_duplicates`), which what is in flight reads
-         * (`Transmitter::in_flight_bytes`), so it runs once per ACK and before that is read.
-         *
-         * With SACK it is exact: the advance plus the signed change in bytes reported received, since a cumulative ACK
-         * takes out of that total what it covers. Without SACK it is Linux's estimate in bytes: one segment for a
-         * duplicate ACK (`tcp_add_reno_sack`); for an ACK that moves SND.UNA in recovery, the advance less one segment
-         * per duplicate counted before it, and at least one (`LossRecovery::remove_duplicates`, which says where that
-         * departs from RFC 9937 6.2 and why). An estimate a peer could inflate with duplicates, so in recovery it is
-         * cut where the episode's total would pass RecoverFS (RFC 9937 6.2); the ACK that begins recovery is held to
-         * it by the first step (`Transmitter::begin_recovery`).
-         */
-        [[nodiscard]] static std::uint32_t settle_delivery(ControlBlock& block,
-                                                           const Found& found,
-                                                           const std::uint32_t advance,
-                                                           const bool duplicate) noexcept {
-            if (block.sack.in_use()) {
-                return advance + (block.queue.reported_bytes() - found.reported);
-            }
-            if (found.state != RecoveryState::Recovery) {
-                return duplicate ? block.payload_mss() : advance;
-            }
-            const std::uint32_t estimate = advance > 0 ? block.recovery.remove_duplicates(advance, block.payload_mss())
-                                           : duplicate ? block.payload_mss()
-                                                       : 0;
-            return std::min(estimate, block.recovery.undelivered());
         }
 
         Context& context_;

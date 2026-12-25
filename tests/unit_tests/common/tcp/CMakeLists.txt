@@ -20,6 +20,7 @@ add_unit_test(${UNIT_TESTING_TARGET}.Tcp
         test_tcp_policy.cpp
         test_tcp_send_queue.cpp
         test_tcp_template.cpp
+        test_tcp_send_timer.cpp
         test_tcp_rto.cpp
         test_tcp_loan.cpp
         test_tcp_timestamps.cpp
@@ -37,6 +38,9 @@ add_unit_test(${UNIT_TESTING_TARGET}.Tcp
         test_tcp_tail_probe.cpp
         test_tcp_undo.cpp
         test_tcp_challenge.cpp
+)
+target_compile_definitions(${UNIT_TESTING_TARGET}.Tcp PRIVATE
+        ALOE_EXPECTED_LAST_FLOW_CACHE=$<BOOL:${USE_TCP_LAST_FLOW_CACHE}>
 )
 target_link_libraries(${UNIT_TESTING_TARGET}.Tcp
         PRIVATE

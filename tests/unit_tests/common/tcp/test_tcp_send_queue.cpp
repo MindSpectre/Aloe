@@ -65,6 +65,31 @@ namespace {
 
 }  // namespace
 
+TEST_P(TcpSendPoolExhausted, InPlaceRefusalKeepsTheExistingFlightIntact) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto fill = [](std::span<std::byte> out) noexcept { std::ranges::fill(out, std::byte{1}); };
+    ASSERT_TRUE(c->try_send(4, fill));
+    ASSERT_TRUE(c->try_send(4, fill));
+    ASSERT_EQ(tcp_->send_nodes_available(), 0U);
+    const auto before = c->committed();
+    EXPECT_FALSE(c->try_send(4, fill));
+    EXPECT_EQ(c->committed(), before);
+    EXPECT_EQ(c->queued_segments(), 2U);
+    EXPECT_EQ(tcp_->counters().allocation_failures, 1U);
+    const auto data = collect();
+    ASSERT_EQ(data.size(), 2U);
+    advance(0ms);
+    const auto hint = poll();
+    ASSERT_TRUE(hint);
+    EXPECT_TRUE(hint->events.writable());
+    receive(peer_.ack(data.back()));
+    ASSERT_TRUE(c->try_send(4, fill));
+    const auto next = collect();
+    ASSERT_EQ(next.size(), 1U);
+    EXPECT_EQ(next.front().tcp->sequence, before);
+}
+
 TEST_P(TcpSendQueue, EachSentSegmentIsAnEntryUntilAcknowledged) {
     auto* c = open_passive(peer_);
     ASSERT_NE(c, nullptr);
@@ -101,6 +126,22 @@ TEST_P(TcpSendQueue, APartialAckKeepsTheEntryWhole) {
     EXPECT_EQ(c->queued_segments(), 1U);
     EXPECT_EQ(tcp_->sent_segment(*c, 0).first, first) << "untrimmed until a resend";
     EXPECT_EQ(tcp_->sent_segment(*c, 0).length, 1000U);
+}
+
+TEST_P(TcpSendQueue, FullDrainReopensTheSingleSendSlot) {
+    configure_tcp({.send_segments = 1});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(8)), 8U);
+    ASSERT_EQ(c->writable_bytes(), 0U);
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    receive(peer_.ack(frames.front()));
+    const auto event = poll();
+    ASSERT_TRUE(event);
+    EXPECT_TRUE(event->events.acked());
+    EXPECT_TRUE(event->events.writable());
+    EXPECT_EQ(c->writable_bytes(), c->payload_mss());
 }
 
 TEST_P(TcpSendQueue, TheSendCapRefusesPrepareAndTheFreeingAckRaisesWritable) {
