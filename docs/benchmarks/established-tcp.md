@@ -1,24 +1,94 @@
 # Established TCP performance
 
-How much work does Aloe do between receiving a tick and handing the reply to the device?
-We followed that question from an initial comparison with lwIP to a shorter ACK path,
-direct delivery and an in-place writer. We then reran the comparison against the original
-Aloe runtime, lwIP, Seastar and F-Stack.
-
-**The stock cross-core benchmark went from 499 to 399 ns at p50 for the brick and from
-554 to 439 ns for the runtime.** Both use the existing queued reads. In a separate one-core
-experiment with an in-memory device, switching the runtime application to a persistent reader
-and an in-place writer brought the median from 270 to 190 ns. Neither test measures the wire.
+**180 ns for the direct brick, 190 ns for the persistent runtime reader, 510 ns for
+F-Stack kqueue and 530 ns for Seastar native** at p50 on one established connection.
+Timing began when a prepared 64-byte tick entered the stack and ended when the complete
+128-byte reply reached an in-memory device. Each tick acknowledged the previous reply. The
+[stock DPDK benchmark](#the-shipped-benchmark) also times the handoff from the venue.
+Neither test measures wire latency.
 
 [Experiment ledger](experiments.md) · [DPDK benchmark](tick-to-trade.md) ·
 [Measurement files and methods](results/2026-12-25-established/README.md)
 
+## One-core comparison
+
+We rotated all three stacks through ten timing runs on a Ryzen 5 7600X. The peer sent
+one request at a time, changing connections after each reply in the rotating cases.
+The application read the round ID and encoded the order. All Aloe rows used the in-place
+writer on `d1e243b` with the last-flow cache off. All stacks used software checksums,
+warm neighbours, an MSS of 1,460 and window scaling, with timestamps and SACK off.
+
+Each latency cell gives **p50 / p99 in ns**. The last column counts instructions to TX
+for one connection in four separate runs.
+
+| Application | One flow | 256 rotating | 4,096 rotating | Instructions |
+|---|---:|---:|---:|---:|
+| Aloe direct brick | 180 / 290 | 190 / 320 | 200 / 365 | 3,375 |
+| Aloe persistent | 190 / 320 | 210 / 390 | 230 / 435 | 3,589 |
+| Aloe one-shot | 200 / 350 | 220 / 375 | 230 / 425 | 3,624 |
+| Aloe readable with in-place writer | 240 / 395 | 250 / 485 | 260 / 440 | 4,239 |
+| F-Stack, socket known in advance | 450 / 850 | 460 / 795 | 470 / 885 | 6,451 |
+| F-Stack kqueue | 510 / 925 | 530 / 980 | 540 / 1,035 | 7,052 |
+| F-Stack epoll | 520 / 965 | 530 / 980 | 550 / 1,035 | 7,194 |
+| F-Stack kqueue with mbuf APIs | 500 / 910 | 520 / 930 | 540 / 1,030 | 7,000 |
+| Seastar native connection | 530 / 890 | 540 / 950 | 610 / 1,045 | 6,990 |
+| Seastar streams | 680 / 1,175 | 720 / 1,205 | 780 / 1,565 | 8,699 |
+
+[Full matrix](results/2026-12-25-established/fstack-matrix.csv) ·
+[Paired changes](results/2026-12-25-established/fstack-pairs.csv)
+
+The persistent reader’s p50 was 320 ns lower than F-Stack kqueue’s in all ten
+single-connection pairs. The direct brick and persistent reader were one clock step
+apart (about 10 ns). The APIs, scheduling and buffer ownership differ. The F-Stack
+timer stops before DPDK conversion and transmit batching.
+In a [separate locality experiment](#lwip-and-flow-locality), lwIP led with one
+connection and Aloe led when the peer rotated through 256 connections.
+
+## How much changed inside Aloe?
+
+We repeated the one-core workload in a separate series to isolate the runtime API choices.
+The first two rows use the same application on both revisions. It waits for `readable(64)`,
+consumes the input and uses `prepare` and `commit` to encode one order. The last two rows
+change one application choice at a time.
+
+| One connection, runtime | Instructions to TX | p50 ns | p99 ns |
+|---|---:|---:|---:|
+| `d94e35e`, queued read and prepare/commit | 5,478 | 320 | 560 |
+| `d1e243b`, same application | 4,477 | 270 | 500 |
+| `d1e243b`, queued read and in-place writer | 4,239 | 240 | 460 |
+| `d1e243b`, persistent reader and in-place writer | 3,589 | 190 | 350 |
+
+**Of the 130 ns reduction in runtime p50, 50 ns came with no application change.**
+The in-place writer (`try_send`) saved another 30 ns. Switching from `readable` to
+the persistent handler (`receive_each`) saved 50 ns.
+Together the two API changes accounted for about 62% of the latency reduction in this
+order of testing. The stack changes alone removed 1,001 of the 1,889 instructions saved.
+The writer removed 238 and the reader 650. These are successive comparisons within the
+runtime. They do not assign a cost to the direct brick.
+
+In all 11 paired timing runs the same-API p50 fell by 50–60 ns. The full change saved
+120–130 ns across those pairs.
+These are [measurements from one series](results/2026-12-25-established/api-comparison.csv)
+and [differences within its pairs](results/2026-12-25-established/api-pairs.csv).
+Savings from independent experiments below overlap and use different binaries.
+
 ## The shipped benchmark
 
-Each tick crosses a DPDK software ring between two cores. The application folds
-the input bytes and prepares a 128-byte order. The benchmark uses the original queued
-interface on both revisions, including `readable` on the runtime. Before and after refer to
-`d94e35e` and `d1e243b` respectively. Each entry gives p50 / p99 in ns.
+**Why does the brick measure 399 ns here and 180 ns above?** The stock clock starts
+when the venue sends the tick, before the DPDK ring handoff. The application folds
+every input byte, reads from the queue and sends with `prepare` and `commit`.
+The peer negotiates timestamps and SACK. The one-core comparison starts with a prepared
+frame at stack input, reads only the round ID and uses direct delivery for the brick.
+
+The [same-core control](results/2026-12-25-established/stock/comparison.csv) keeps the
+stock application and runs the venue inline on the stack thread. On `d1e243b` the
+64-byte brick measured **269 ns inline and 399 ns across cores**. Changing the topology
+alone moved the median by 130 ns. The remaining differences between the tests include
+the device, clock placement, application work, TCP options and API.
+
+Both stock revisions use the original queued interface, including `readable` on the
+runtime. Before and after refer to `d94e35e` and `d1e243b` respectively. Each entry
+gives p50 / p99 in ns.
 
 | Cross-core tick | Brick before | Brick after | Runtime before | Runtime after |
 |---|---:|---:|---:|---:|
@@ -32,28 +102,6 @@ change ranged from −120 to −90 ns and the runtime change from −130 to −1
 64-byte device floor went from 239 to 234 ns at p50. Some device-floor and individual
 stage percentiles moved in the other direction. The [stock reports](results/2026-12-25-established/stock)
 include all four pairs, the gateway round, the same-core controls and a separate breakdown.
-
-## How much changed inside Aloe?
-
-The one-core experiment starts at stack input, after frame preparation, and reads the
-round ID without folding the whole tick. The first two rows run the same application
-against both revisions. It waits for `readable(64)`,
-consumes the input and uses `prepare` and `commit` to encode one order. The last two rows
-change one application choice at a time.
-
-| One connection, runtime | Instructions to TX | p50 ns | p99 ns |
-|---|---:|---:|---:|
-| `d94e35e`, queued read and prepare/commit | 5,478 | 320 | 560 |
-| `d1e243b`, same application | 4,477 | 270 | 500 |
-| `d1e243b`, queued read and in-place writer | 4,239 | 240 | 460 |
-| `d1e243b`, persistent reader and in-place writer | 3,589 | 190 | 350 |
-
-The first 1,001 instructions disappeared without changing the application. Switching writers
-saved another 238 and changing the receive path saved 650. In all 11 paired timing runs
-the same-API p50 fell by 50–60 ns. The full change saved 120–130 ns across those pairs.
-These are [measurements from one series](results/2026-12-25-established/api-comparison.csv)
-and [differences within its pairs](results/2026-12-25-established/api-pairs.csv).
-Savings from independent experiments below overlap and use different binaries.
 
 ## Choose the clock before comparing stacks
 
@@ -128,12 +176,6 @@ entry and advancing RACK was Aloe's largest measured ACK stage.
 
 ## What the other stacks taught us
 
-The following in-memory runs on `d1e243b` used software checksums, a warmed neighbour,
-an MSS of 1,460, window scaling, a 64-byte tick and a 128-byte order. The application
-reads the round ID and encodes the order. The common profile leaves timestamps and SACK
-off and uses the default build with the last-flow cache off. The runtime API, memory
-ownership, window sizes and scheduling model still differ. Compare rows **within a series**.
-
 ### lwIP and flow locality
 
 | p50 ns | One flow | 256 rotating every tick | 256 rotating every 16 ticks |
@@ -151,25 +193,7 @@ and SACK negotiated the one-flow medians were 160 ns for lwIP and 190 ns for Alo
 
 ### F-Stack and Seastar
 
-We reran Aloe and Seastar alongside F-Stack. Each cell gives p50 / p99 in ns.
-The last column counts instructions to TX for one connection.
-
-| Application | One flow | 256 rotating | 4,096 rotating | Instructions |
-|---|---:|---:|---:|---:|
-| Aloe direct brick | 180 / 290 | 190 / 320 | 200 / 365 | 3,375 |
-| Aloe persistent | 190 / 320 | 210 / 390 | 230 / 435 | 3,589 |
-| Aloe one-shot | 200 / 350 | 220 / 375 | 230 / 425 | 3,624 |
-| Aloe readable | 240 / 395 | 250 / 485 | 260 / 440 | 4,239 |
-| F-Stack, socket known in advance | 450 / 850 | 460 / 795 | 470 / 885 | 6,451 |
-| F-Stack kqueue | 510 / 925 | 530 / 980 | 540 / 1035 | 7,052 |
-| F-Stack epoll | 520 / 965 | 530 / 980 | 550 / 1035 | 7,194 |
-| F-Stack kqueue with mbuf APIs | 500 / 910 | 520 / 930 | 540 / 1030 | 7,000 |
-| Seastar native connection | 530 / 890 | 540 / 950 | 610 / 1045 | 6,990 |
-| Seastar streams | 680 / 1175 | 720 / 1205 | 780 / 1565 | 8,699 |
-
-[Full matrix](results/2026-12-25-established/fstack-matrix.csv) ·
-[Paired changes](results/2026-12-25-established/fstack-pairs.csv)
-
+We varied readiness and scheduling in the [one-core comparison](#one-core-comparison).
 Giving F-Stack the ready socket in advance reduced the one-flow median from 510 to 450 ns.
 The [buffer API comparison](results/2026-12-25-established/fstack-buffers.csv) saved 59
 instructions with both mbuf APIs in the same build. Replacing CUBIC with NewReno saved

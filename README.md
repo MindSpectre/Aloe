@@ -20,11 +20,30 @@ See the [architecture overview](docs/architecture/overview.md) for the design
 and the [roadmap](docs/roadmap.md) for the phases, and [docs/design/](docs/design/)
 for the stack traced step by step, from a frame in a burst to the state it leaves.
 
+## Established TCP on one core
+
+**180 ns for the brick and 190 ns for the persistent runtime reader** at p50 on a
+Ryzen 5 7600X. Timing began when a prepared 64-byte tick entered the stack and ended
+when the 128-byte reply reached an in-memory device. Each tick acknowledged the previous reply.
+
+| Median latency (ns) | 1 connection | 256 rotating | 4,096 rotating |
+|---|---:|---:|---:|
+| Aloe direct brick | 180 | 190 | 200 |
+| Aloe persistent reader | 190 | 210 | 230 |
+| Aloe queued read with in-place writer | 240 | 250 | 260 |
+| F-Stack kqueue | 510 | 530 | 540 |
+| Seastar native | 530 | 540 | 610 |
+
+The peer sent one request at a time, switching connections after each reply.
+These measurements exclude NIC and wire latency. In a [separate locality test](docs/benchmarks/established-tcp.md#lwip-and-flow-locality),
+lwIP led on one connection. See the [full comparison](docs/benchmarks/established-tcp.md)
+for tail latency, API choices and the cross-core DPDK benchmark.
+
 ## Status
 
 Aloe is pre-v1. The planned `release-v1` branch will carry the v1 API contract.
 Development on `main` can change both the API and ABI, including after that branch
-is cut. The stack makes no deployment or latency claim yet.
+is cut. The in-memory measurements do not predict deployment latency.
 
 - **Done:** phase 0, the shard runtime, and phase 1, minimal TCP.
 - **Phase 2, full TCP, steps 1 to 5 landed:** the tick-to-trade benchmark
