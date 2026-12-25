@@ -2,7 +2,7 @@
 
 /**
  * Public umbrella for the Aloe fabric module: the in-memory device backend.
- * Consumers link Aloe::Common::Fabric and write `#include <aloe/fabric>`.
+ * Consumers link Aloe::Fixtures::Fabric and write `#include <aloe/fabric>`.
  */
 
 #include <fabric.hpp>

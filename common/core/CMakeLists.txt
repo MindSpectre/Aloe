@@ -16,9 +16,7 @@ target_include_directories(${CORE}.Version INTERFACE
 ##############################################################################
 
 ##############################################################################
-# Clock: the clock, stamp and interval types the whole stack shares. The TSC
-# clock by default, the steady clock with USE_TSC_CLOCK=OFF (ALOE_USE_TSC_CLOCK,
-# set build-wide in cmake/features.cmake).
+# Clock: the clock, stamp and interval types the whole stack shares.
 ##############################################################################
 add_library(${CORE}.Clock STATIC
         clock/clock.hpp
@@ -29,6 +27,10 @@ add_library(${CORE}.Clock STATIC
 target_include_directories(${CORE}.Clock PUBLIC
         clock/
 )
+# TimePoint is part of compiled function signatures, including TimerWheel's constructor.
+if (USE_TSC_CLOCK)
+    target_compile_definitions(${CORE}.Clock PUBLIC ALOE_USE_TSC_CLOCK)
+endif ()
 ##############################################################################
 
 ##############################################################################
