@@ -52,6 +52,10 @@ is cut. The stack makes no deployment or latency claim yet.
   [`DEFAULT_ICMP_ERROR_POLICY`](docs/guides/getting-started.md#options) to `IGNORE` to select
   `tcp::IgnoreIcmpErrors` by default. The standard build selects `FAIL_FAST`.
   Both modes use [`tcp::FixedMtu`](docs/architecture/tcp.md#fixed-mtu) to keep the negotiated MSS fixed.
+- **Established TCP.** Applications can [handle in-order data during TCP input](docs/architecture/tcp.md#direct-application-delivery),
+  [keep a runtime reader armed](docs/architecture/runtime.md#persistent-receive) and encode one reply
+  directly in its packet. Queued reads remain available. The
+  [measurements](docs/benchmarks/established-tcp.md) distinguish stack work from device and peer costs.
 - **Next:** finish the phase checks and review the [proposed v1 contract](docs/architecture/v1-contract.md).
   TLS and HTTP/1.1 with WebSocket follow.
 
@@ -211,7 +215,10 @@ prerequisites, the vcpkg setup, and the full list of presets and build options.
 
 - `docs/architecture/` - the stack's design in overview.md, then one page per module.
 - `docs/guides/` - task-oriented walkthroughs, starting with getting-started.md.
-- `docs/benchmarks/` - one page per benchmark with its recorded results, the result files under `results/`.
+- [Established TCP performance](docs/benchmarks/established-tcp.md) follows the optimization work
+  from the first lwIP comparison through the final F-Stack and Seastar runs. The
+  [tick-to-trade benchmark](docs/benchmarks/tick-to-trade.md) covers the DPDK ring harness
+  and its recorded results.
 - `docs/roadmap.md` - the phases still to come, each with its completion condition.
 - `AGENTS.md` - how the repository is built, tested and laid out, for coding agents and people alike.
 - `codestyle.md` - the code style beyond what `.clang-format` enforces.

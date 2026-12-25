@@ -1,0 +1,17 @@
+folder,stack,bytes,topology,carrier,probe,exe,stage,description,mean,trim,tail,p50,blank
+details,aloe,64,cross,reuse,ins,ack,0,ACK checks and timestamp,86.000032,86.000000,86.003194,86.000000,7.000000
+details,aloe,64,cross,reuse,ins,ack,1,Credit and classification,133.000032,133.000000,133.003194,133.000000,7.000000
+details,aloe,64,cross,reuse,ins,ack,2,Free prior entry and advance RACK,445.000104,445.000000,445.010417,445.000000,7.000000
+details,aloe,64,cross,reuse,ins,ack,3,Advance UNA and sample RTT,188.000050,188.000000,188.005000,188.000000,7.000000
+details,aloe,64,cross,reuse,ins,ack,4,"RACK, window and detection",144.000043,144.000000,144.004306,144.000000,7.000000
+details,aloe,64,cross,reuse,ins,ack,5,Recovery and resend pass,95.000025,95.000000,95.002500,95.000000,7.000000
+details,aloe,64,cross,reuse,ins,ack,6,"Probes, timers, credit and events",159.000033,159.000000,159.003333,159.000000,7.000000
+details,aloe,64,cross,reuse,ins,ack,7,Combined,1250.000319,1250.000000,1250.031944,1250.000000,7.000000
+details,aloeoff,64,cross,reuse,ins,ack,0,ACK checks and timestamp,86.000021,86.000000,86.002083,86.000000,7.000000
+details,aloeoff,64,cross,reuse,ins,ack,1,Credit and classification,142.000024,142.000000,142.002361,142.000000,7.000000
+details,aloeoff,64,cross,reuse,ins,ack,2,Free prior entry and advance RACK,408.000104,408.000000,408.010417,408.000000,7.000000
+details,aloeoff,64,cross,reuse,ins,ack,3,Advance UNA and sample RTT,188.000049,188.000000,188.004861,188.000000,7.000000
+details,aloeoff,64,cross,reuse,ins,ack,4,"RACK, window and detection",106.000033,106.000000,106.003333,106.000000,7.000000
+details,aloeoff,64,cross,reuse,ins,ack,5,Recovery and resend pass,95.000031,95.000000,95.003056,95.000000,7.000000
+details,aloeoff,64,cross,reuse,ins,ack,6,"Probes, timers, credit and events",166.000026,166.000000,166.002639,166.000000,7.000000
+details,aloeoff,64,cross,reuse,ins,ack,7,Combined,1191.000288,1191.000000,1191.028750,1191.000000,7.000000

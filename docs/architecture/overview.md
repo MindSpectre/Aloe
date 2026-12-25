@@ -53,10 +53,11 @@ with, is [the tick-to-trade benchmark](../benchmarks/tick-to-trade.md).
 ## Two products
 
 **Bricks.** The [`loop`](loop.md) module and the protocol modules, [`net`](net.md) and [`tcp`](tcp.md) so
-far. Every brick is a library that depends on the layer below it, calls nothing above it, and reports what
-happened as a list the caller drains. None of them names the asynchronous model. The loop a program writes
-over them is the product's primary form: its thread, its order, and nothing calls it back. A TCP gateway's
-writer core:
+far. Each brick depends on the layer below it and reports events for the caller to drain.
+The application owns the loop and chooses the order of calls. By default it reads queued data.
+It can also pass a synchronous handler to [TCP input](tcp.md#direct-application-delivery)
+to consume an in-order prefix while the packet is still available. Neither path needs the
+runtime. Here is the writer core of a TCP gateway.
 
 ```cpp
 using Clock = aloe::core::Clock;
@@ -99,8 +100,9 @@ machine the program writes, or a task in the runtime for whoever wants one.
 **Runtime.** The [`runtime`](runtime.md) module is the same loop written for you: one thread per queue,
 pinned, with the drain protocol, counters, a scheduler, timers as senders, a counting scope and a coroutine
 task. It is built only from the bricks, and its step is the loop above with one extra pass that wakes
-whatever parked on a connection. It pays for that per awaited event, one run-queue push, one indirect call
-and one coroutine resume, and never per packet. A program that outgrows it drops to the bricks and keeps
+whatever parked on a connection. A queued completion costs a run-queue push, an indirect call and a
+coroutine resume. A [persistent reader](runtime.md#persistent-receive) can process several complete
+spans inline without completing its sender. A program that outgrows the runtime drops to the bricks and keeps
 every line of protocol code.
 
 **The rule between them.** A capability lands in the bricks first, as a plain call or an event a caller

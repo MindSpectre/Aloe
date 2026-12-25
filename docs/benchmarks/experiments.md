@@ -1,13 +1,17 @@
 # TCP experiments
 
-The local branch `experiment/adopted` points to the last accepted baseline. Start each candidate
-there. Advance that branch to a candidate only after adoption. If a candidate is dropped, leave
-the baseline in place and keep the measurements with the candidate. When two siblings both look
-useful, rerun the second on top of the first before attributing a combined gain.
+Start with [Established TCP performance](established-tcp.md) for the comparison and the
+reasoning behind these changes. This ledger records the individual decisions.
+
+Each candidate started at the last accepted baseline, tracked locally as `experiment/adopted`.
+A rejected candidate left that baseline in place. When two candidates shared a parent,
+we measured them together before claiming a combined gain. Branch names and short revisions
+below identify the original experiments. The linked results stay here even when a branch is
+retired or a pull request is squashed.
 
 | Base | Change | Decision | Evidence |
 |---|---|---|---|
-| `d94e35e` | Ordinary ACKs and single-entry retirement, `6377719` | Kept in the baseline | [ACK measurements](tick-to-trade.md) |
+| `d94e35e` | Ordinary ACKs and single-entry retirement, `6377719` | Kept in the baseline | [ACK measurements](tick-to-trade.md#ordinary-acks-on-2026-12-21) |
 | `4f2eec6` | Direct delivery to a brick callback, `fa4b1a7` | Adopted on `experiment/direct-bricks` | [TCP](../architecture/tcp.md) |
 | `28482ef` | Direct delivery to a one-shot receive sender, `46fec15` | Adopted on `experiment/direct-runtime` | [Runtime](../architecture/runtime.md#direct-receive) |
 | `e551c49` | Single-operation send, `a8749e6` | Adopted from `experiment/single-send` | [Writer](../architecture/tcp.md#sending-one-segment-in-place) · [Measurements](tick-to-trade.md#single-operation-send-on-2026-12-21) |
@@ -18,9 +22,9 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `39a1f81` | Separate ordinary ACK handling, `0d07209` | Adopted from `experiment/ack-boundaries` | [Dispatch](tick-to-trade.md#ack-dispatch-retirement-and-delivery-samples-on-2026-12-22) |
 | `d9ad138` | Established header prediction, `ce8ba3c` | Adopted from `experiment/header-prediction` | [Prediction](tick-to-trade.md#predicting-established-segments-on-2026-12-22) |
 | `d9ad138` | Last-flow cache, `b93f77f` | Adopted as a [build option](#last-flow-cache-opt-in-on-2026-12-24) | [Locality](tick-to-trade.md#reusing-the-last-indexed-flow-on-2026-12-22) |
-| `d9ad138` | Control block field order, `b2393cb` | Abandoned | Measurements on `experiment/hot-cold` at `86ea0d5` |
+| `d9ad138` | Control block field order, `b2393cb` | Abandoned | [Layout comparison](results/2026-12-22-b2393cb-hot-cold.csv) |
 | `3f193c4` | Drained-flight ACK with templated recovery and inlined RTT sampling, `adba4f6` | Adopted from `experiment/drained-ack-template` | [Measurements](tick-to-trade.md#drained-ack-recovery-template-on-2026-12-22) |
-| `3f193c4` | First drained-flight candidate, `99f1fa1` | Superseded by the template | Control on `experiment/drained-ack` at `690409a` |
+| `3f193c4` | First drained-flight candidate, `99f1fa1` | Superseded by the template | [First candidate](results/2026-12-22-99f1fa1-drained-ack.csv) |
 | `dd93d0a` | Timer polling, cancellation and first sends, `34e8da6` | Adopted with a caveat from `experiment/timer` | [Timer](tick-to-trade.md#timer-polling-and-first-sends-on-2026-12-22) |
 | `dd93d0a` | Vectorizable software checksum, `61628a8` | Adopted from `experiment/checksum` | [Checksum](tick-to-trade.md#software-checksum-vectorization-on-2026-12-22) |
 | `3364b40` | Release and immediate reconnect in a receive callback, `2d1da59` | Adopted from `experiment/receive-lifetime` | [Lifetime](#receive-callback-lifetime-at-c773648) |
@@ -34,7 +38,28 @@ useful, rerun the second on top of the first before attributing a combined gain.
 | `f6e5b25` | Single-entry eligibility and cumulative delivery, `ceffff1` | Adopted from `experiment/retirement-accounting` | [Comparison](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 | `6af38bf` | Clarify delivery after SACK reneging, `f6bb7d3` | Adopted from `experiment/delivery-contract` | [Verification](tick-to-trade.md#retransmission-queue-retirement-on-2026-12-23) |
 | `1316c17` | Explicit stream wait transitions, `5cfbe76` | Adopted from `experiment/receive-methods` | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
-| `1316c17` | Typed stream wait transition table, `0015184` | Not adopted, retained on `experiment/receive-table` for comparison | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
+| `1316c17` | Typed stream wait transition table, `0015184` | Not adopted | [Comparison](tick-to-trade.md#runtime-receive-state-machines-on-2026-12-24) |
+| `e9112b6` | Compile the last-flow cache only on request, `a797889` | Off by default | [Build comparison](tick-to-trade.md#last-flow-cache-build-comparison-on-2026-12-24) |
+| `a797889` | Bind unstarted senders to their original connection, `921ab37` | Adopted | [Lifetime](#last-receive-fixes-on-2026-12-24) |
+| `921ab37` | Count the borrowed slot in the advertised window, `d1e243b` | Adopted | [Combined cost](results/2026-12-25-established/receive-fixes.csv) |
+
+## Last receive fixes on 2026-12-24
+
+A wait only joins the active list when it starts. A previously created sender could start after
+release and act on the next occupant of the slot. Senders now capture the slot generation
+when constructed and check it before starting. A move preserves the generation. Releasing
+the owner invalidates it. A persistent reader checks once when it starts.
+
+A direct callback can send a reply before it returns its consumed count. With one receive slot,
+a two-byte tick and an eight-byte window, a reply used to advertise six bytes even when the unread
+suffix would occupy the only slot. TCP now advertises zero on that reply. Full consumption
+allows the next flush to reopen the window. If a suffix remains, draining it frees the slot.
+
+The [joint comparison](results/2026-12-25-established/receive-fixes.csv) against `a797889`
+added eight instructions to TX on the direct brick and persistent runtime with one or 256
+connections. The full one-shot step added 30 and 39 respectively. The buffered one-shot
+case, which waits on `readable` before starting `receive`, added 62 and 81. The check for a
+borrowed slot lives at ACK construction, where the window is advertised.
 
 ## Last-flow cache opt-in on 2026-12-24
 
@@ -105,8 +130,11 @@ across 15,332 recorded scenario steps.
 
 `ControlBlock::has_ack_blockers()` reads the connection at ACK entry. Keep all 13 checks
 and the separate SACK check. The live query retains the standard credit calculation and
-adds no per-connection state or refresh sites. The cached mask and the two-check
-simplification remain separate experiments.
+adds no per-connection state or refresh sites. The [alternative guards](results/2026-12-23-9612b3c-ack-eligibility.csv)
+included simplifying the checks and caching reasons to take the general path.
+The combined mask and credit shortcut saved 21 instructions on a one-flow brick,
+but every state transition affecting eligibility would have to keep the cache current.
+The [live guard](tick-to-trade.md#live-ack-eligibility-on-2026-12-23) avoided that obligation.
 
 ## ACK processing refactor adopted on 2026-12-23
 

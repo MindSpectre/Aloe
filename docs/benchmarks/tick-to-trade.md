@@ -10,6 +10,11 @@ DPDK's ring driver. Its tests, under `tests/unit_tests/benchmarks/`, `tests/inte
 `tests/functional_tests/benchmarks/`, need neither root nor hugepages, like every other test: the integration
 tests start the EAL with `--no-huge`, and none of them pins a thread.
 
+For the path from the initial profiles to direct delivery, see
+[Established TCP performance](established-tcp.md). It separates the stock measurements on
+this page from diagnostics with a shorter timing interval. It covers the early Linux and lwIP
+controls and later comparisons with lwIP, Seastar and F-Stack.
+
 ## What it measures
 
 Two rounds, one per deployment:
@@ -1025,6 +1030,18 @@ The full matrix flagged differences on individual runs. Three median p99 changes
 
 The larger differences did not recur in the focused runs. These tests measure the ordinary path over rings.
 Phase 2 still needs a separate throughput and latency comparison against Linux under netem.
+
+### Established TCP on 2026-12-25
+
+The [stock comparison](established-tcp.md#the-shipped-benchmark) reruns the baseline commands
+at `d94e35e` and `d1e243b` on CPUs 2 and 3. The 64-byte cross-core tick improved from 499 to
+399 ns at p50 on the brick and from 554 to 439 ns on the runtime. The gateway round for a
+128-byte order improved from 159 to 124 ns on the brick and from 179 to 139 ns on the runtime.
+The measurements use queued delivery and the ordinary writer on both builds.
+
+The [separate breakdown](results/2026-12-25-established/stock/comparison.csv) put the
+64-byte brick's TCP stage at 149 and 89 ns and the application stage at 179 and 139 ns.
+The extra clock reads change the interval. Use the headline files to compare total latency.
 
 ### Last-flow cache build comparison on 2026-12-24
 
