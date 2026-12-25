@@ -292,20 +292,12 @@ A task per connection awaits the senders on the [stream page](stream.md).
 using Stack = aloe::runtime::TcpStack<aloe::ethdev::Port, aloe::tcp::NewReno, aloe::net::LearnedNeighbours>;
 
 aloe::runtime::task<void> echo(Stack::StreamType stream) {
-    for (;;) {
-        const auto readable = co_await stream.readable(1);
-        if (!readable) {
-            break;  // the peer closed, reset or timed out
-        }
-        while (!stream.unread().empty()) {
-            const auto chunk = stream.unread().front();
-            if (!co_await stream.send(chunk)) {
-                co_return;
-            }
-            stream.consume(chunk.size());
-        }
+    auto reply = [](auto& connection, std::span<const std::byte> bytes) noexcept {
+        return connection.try_send(bytes);
+    };
+    if (co_await stream.receive_each(aloe::runtime::RetryWhenWritable{1}, reply)) {
+        std::ignore = co_await stream.close();
     }
-    std::ignore = co_await stream.close();
 }
 
 aloe::runtime::task<void> serve(Stack::StreamsType* streams, aloe::runtime::Scheduler scheduler) {

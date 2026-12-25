@@ -135,6 +135,8 @@ first task of the TLS phase, when a second implementation exists to validate the
 
 | Sender            | Value                         | Completes with                                                                 |
 |-------------------|-------------------------------|--------------------------------------------------------------------------------|
+| [`read()`](runtime.md#borrowed-reads) | `expected<View, Error>` | queued chunks borrowed until consume, the next TCP input pass or release. An empty view signals EOF. |
+| [`receive_each(RetryWhenWritable{n}, handler)`](runtime.md#automatic-retry) | `expected<void, Error>` | success on EOF, with automatic retry after a short consumption, or a stream error |
 | [`receive(handler)`](runtime.md#direct-receive) | `expected<size_t, Error>` | the consumed prefix length of one contiguous span, or a read error |
 | [`receive_each(handler)`](runtime.md#persistent-receive) | `expected<size_t, Error>` | the count from the last offer when the reader stops, or a read error |
 | `readable(n)`     | `expected<size_t, Error>`     | the unread byte count once at least `n` bytes are available, `PeerClosed` if the FIN comes first with fewer, or a terminal error |
@@ -147,7 +149,12 @@ first task of the TLS phase, when a second implementation exists to validate the
 | `connect(peer)`   | `expected<Stream, Error>`     | the established connection, `Refused` if reset before establishment, or a setup or transport error |
 | `connect(peer, deadline)` | `expected<Stream, Error>` | the same, stopped at `deadline` unless established by then; the deadline ends with the hand-over |
 
-Use one reader per connection. The two handler senders share the readable slot with `readable(n)`.
+The experimental readiness names are `wait_readable(n)`, `wait_writable(n)`,
+`wait_acked(sequence)` and `wait_closed()`. The first two default to one byte.
+The names in the table remain available. `set_deadline(when)` and `deadline(when)`
+arm the same stream timer.
+
+Use one reader per connection. The handlers and `read()` share the slot with `wait_readable(n)`.
 Each handler borrows its span until it returns. TCP keeps any suffix for a queued read.
 A connection-bound sender created before `release()` and started afterwards completes stopped,
 even if a new connection already owns the slot.

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <expected>
 #include <format>
 #include <print>
 #include <ranges>
@@ -35,52 +36,31 @@ namespace {
                                   const std::string& request,
                                   std::string& reply) {
         const auto until = scheduler.now() + 5s;
-        auto stream      = co_await streams.connect(peer, until);
-        if (!stream) {
-            using Error = aloe::stream::Error;
-            switch (stream.error()) {
-                case Error::NeighbourUnresolved:
-                    throw std::runtime_error{"connect failed, neighbour unresolved (check the next hop)"};
-                case Error::NoRoute:
-                    throw std::runtime_error{"connect failed, no route"};
-                case Error::Refused:
-                    throw std::runtime_error{"connection refused"};
-                default:
-                    throw std::runtime_error{
-                        std::format("connect failed (stream error {})", static_cast<int>(stream.error()))};
-            }
-        }
-        stream->deadline(until);
-        if (!(co_await stream->send(demo::bytes(request)))) {
-            throw std::runtime_error{"request send failed"};
-        }
+        auto stream      = (co_await streams.connect(peer, until)).value();
+        stream.set_deadline(until);
+        (co_await stream.send(demo::bytes(request))).value();
         for (;;) {
-            auto ready = co_await stream->readable(1);
-            if (!ready) {
-                if (ready.error() != aloe::stream::Error::PeerClosed) {
-                    throw std::runtime_error{"response read failed"};
-                }
+            const auto input = (co_await stream.read()).value();
+            if (input.empty()) {
                 break;
             }
             // A TCP span may end anywhere, even in the middle of a header.
-            for (const auto chunk : stream->unread()) {
+            for (const auto chunk : input) {
                 if (chunk.size() > 1024 * 1024 - reply.size()) {
                     throw std::runtime_error{"response exceeds 1 MiB"};
                 }
                 reply.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
             }
-            stream->consume(stream->unread().size_bytes());
+            stream.consume(input.size_bytes());
         }
-        if (!(co_await stream->close())) {
-            throw std::runtime_error{"TCP close failed"};
-        }
+        (co_await stream.close()).value();
     }
 
     // A local peer checks the request, then splits the reply in the middle of a header.
     aloe::runtime::task<void> serve(demo::Stack::StreamsType& streams) {
         constexpr std::string_view expected = "GET /quote HTTP/1.0\r\nHost: venue.test\r\nConnection: close\r\n\r\n";
         auto stream                         = co_await streams.accept(demo::peer.port);
-        if (!stream || !(co_await stream->readable(expected.size()))) {
+        if (!stream || !(co_await stream->wait_readable(expected.size()))) {
             throw std::runtime_error{"missing GET"};
         }
         if (!std::ranges::equal(stream->unread() | std::views::join, demo::bytes(expected))) {
@@ -90,7 +70,7 @@ namespace {
         constexpr std::string_view body = "{\"symbol\":\"ALOE\",\"price\":10125}\n";
         const auto rest = std::format("Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.size(), body);
         if (!(co_await stream->send(demo::bytes("HTTP/1.0 200 OK\r\nContent-"))) ||
-            !(co_await stream->acked(stream->committed())) || !(co_await stream->send(demo::bytes(rest))) ||
+            !(co_await stream->wait_acked(stream->committed())) || !(co_await stream->send(demo::bytes(rest))) ||
             !(co_await stream->close())) {
             throw std::runtime_error{"demo response failed"};
         }
@@ -153,6 +133,22 @@ int main(int argc, char** argv) {
             return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
+    } catch (const std::bad_expected_access<aloe::stream::Error>& failure) {
+        using Error = aloe::stream::Error;
+        switch (failure.error()) {
+            case Error::NeighbourUnresolved:
+                std::println(stderr, "neighbour unresolved (check the next hop)");
+                break;
+            case Error::NoRoute:
+                std::println(stderr, "no route");
+                break;
+            case Error::Refused:
+                std::println(stderr, "connection refused");
+                break;
+            default:
+                std::println(stderr, "stream error {}", static_cast<int>(failure.error()));
+        }
+        return EXIT_FAILURE;
     } catch (const std::exception& error) {
         std::println(stderr, "{}", error.what());
         return EXIT_FAILURE;

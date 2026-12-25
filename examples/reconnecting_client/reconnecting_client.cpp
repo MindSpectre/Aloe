@@ -38,8 +38,8 @@ namespace {
             }
             if (opened && *opened) {
                 auto& stream = **opened;
-                stream.deadline(scheduler.now() + 1s);
-                if (!(co_await stream.readable(greeting.size()))) {
+                stream.set_deadline(scheduler.now() + 1s);
+                if (!(co_await stream.wait_readable(greeting.size()))) {
                     throw std::runtime_error{"incomplete greeting"};
                 }
                 if (!std::ranges::equal(stream.unread() | std::views::join, demo::bytes(greeting))) {

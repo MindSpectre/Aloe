@@ -177,25 +177,16 @@ namespace {
         return arguments;
     }
 
-    /// One connection: echo until the peer closes, then close. `send` is the copying convenience, and `chunk` must
-    /// outlive it, so the consume comes after; prepare, copy, consume, commit would save the window update a flush
-    /// sends per echoed segment.
+    /// Echo synchronously while the span is borrowed. A short send leaves its
+    /// suffix with TCP until the runtime has credit for at least one byte.
     template <typename Stream>
     aloe::runtime::task<void> echo(Stream stream) {
-        for (;;) {
-            const auto readable = co_await stream.readable(1);
-            if (!readable) {
-                break;  // PeerClosed with nothing left, or Reset, or TimedOut
-            }
-            while (!stream.unread().empty()) {
-                const auto chunk = stream.unread().front();
-                if (!co_await stream.send(chunk)) {
-                    co_return;
-                }
-                stream.consume(chunk.size());
-            }
+        auto reply = [](auto& connection, std::span<const std::byte> bytes) noexcept {
+            return connection.try_send(bytes);
+        };
+        if (co_await stream.receive_each(aloe::runtime::RetryWhenWritable{1}, reply)) {
+            std::ignore = co_await stream.close();
         }
-        std::ignore = co_await stream.close();
     }
 
     /// Accepts on one shard's listener and spawns an echo per connection, until the shard stops.
@@ -217,35 +208,37 @@ namespace {
 
     template <typename Streams>
     aloe::runtime::task<void> client(Streams* streams, const aloe::tcp::Endpoint peer, std::atomic<Result>& result) {
-        const std::span<const std::byte> bytes = std::as_bytes(std::span{hello});
-        auto stream                            = co_await streams->connect(peer);
-        if (!stream) {
-            std::println(stderr, "connect failed: stream error {}", static_cast<int>(stream.error()));
-        } else if (co_await stream->send(bytes)) {
-            std::size_t got = 0;
-            while (got < bytes.size()) {
-                const auto readable = co_await stream->readable(1);
-                if (!readable) {
-                    break;
-                }
-                for (const std::span<const std::byte> chunk : stream->unread()) {
-                    if (chunk.size() > bytes.size() - got ||
-                        !std::ranges::equal(chunk, bytes.subspan(got, chunk.size()))) {
-                        result.store(Result::Failed);
-                        co_return;
-                    }
-                    std::fwrite(chunk.data(), 1, chunk.size(), stdout);
-                    got += chunk.size();
-                }
-                stream->consume(stream->unread().size_bytes());
-            }
-            const auto closed = co_await stream->close();
-            if (closed && got == bytes.size()) {
-                result.store(Result::Echoed);
-                co_return;
-            }
+        const auto bytes = std::as_bytes(std::span{hello});
+        auto opened      = co_await streams->connect(peer);
+        if (!opened) {
+            std::println(stderr, "connect failed: stream error {}", static_cast<int>(opened.error()));
+            result.store(Result::Failed);
+            co_return;
         }
-        result.store(Result::Failed);
+
+        auto& stream = *opened;
+        if (!(co_await stream.send(bytes))) {
+            result.store(Result::Failed);
+            co_return;
+        }
+        std::size_t got = 0;
+        while (got < bytes.size()) {
+            const auto input = co_await stream.read();
+            if (!input || input->empty()) {
+                break;
+            }
+            for (const auto chunk : *input) {
+                if (chunk.size() > bytes.size() - got || !std::ranges::equal(chunk, bytes.subspan(got, chunk.size()))) {
+                    result.store(Result::Failed);
+                    co_return;
+                }
+                std::fwrite(chunk.data(), 1, chunk.size(), stdout);
+                got += chunk.size();
+            }
+            stream.consume(input->size_bytes());
+        }
+        const auto closed = co_await stream.close();
+        result.store(closed && got == bytes.size() ? Result::Echoed : Result::Failed);
     }
 
     /// Blocks SIGINT and SIGTERM on this thread, before any other exists, so every shard inherits the mask and

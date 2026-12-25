@@ -33,8 +33,8 @@ persistent  4 ticks, 4 verified orders, 1 retry
 | Path | Where the trader runs | How unread bytes get another turn |
 |---|---|---|
 | Brick | During TCP input in the application's loop | Drain queued data on the connection's events when credit returns. |
-| Queued | A task resumes from `readable(1)` | Call `consume` with the processed prefix and wait for sufficient credit. |
-| Persistent | A synchronous handler inside `receive_each` | Return a short count. The task resumes, waits for credit and arms another reader. |
+| Queued | A task receives a borrowed view from `read()` | Call `consume` with the processed prefix and wait for sufficient credit. |
+| Persistent | A synchronous handler inside `receive_each` | Return the consumed count. `RetryWhenWritable{order_size}` waits for credit and rearms the handler on a short count. |
 
 The venue sends one ordinary tick, splits the second after seven bytes, then sends the
 last two together. The trader retains the ID and the number of bytes already consumed.
@@ -52,7 +52,10 @@ See [direct delivery](../architecture/tcp.md#direct-application-delivery) and
 [HttpGet](../../examples/http_get/http_get.cpp) makes one plain HTTP/1.0 request.
 The local server checks the request and sends a JSON quote. It splits a header across
 two writes, waiting for the first ACK in between. The client drains every readable
-chunk before it waits again. It prints the raw response after the stream closes.
+chunk before it waits again. The read borrows the queued packet data. This
+application explicitly copies it into a string to print after the stream closes.
+An empty read marks EOF. The client uses `.value()` to handle terminal failures
+at one boundary. See the [runtime comparison](../benchmarks/runtime-contract.md).
 
 ```text
 HTTP/1.0 200 OK

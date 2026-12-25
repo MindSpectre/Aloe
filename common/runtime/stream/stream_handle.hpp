@@ -6,11 +6,14 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <functional>
 #include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
 
+#include <shard_task.hpp>
 #include <stream_policies.hpp>
 #include <streams.hpp>
 
@@ -137,10 +140,20 @@ namespace aloe::runtime {
             connection().shutdown_write();
         }
 
+        /// Borrow the queued chunks, or an empty view at EOF. Consume explicitly.
+        /// Finish using the view before consume, release or the next suspension.
+        [[nodiscard]] detail::StreamSender<Stack, detail::ReadPolicy<Stack>> read() noexcept {
+            return {owner_, index_, 1, {}};
+        }
+
         /// `unread().size_bytes() >= count`, the bytes; `PeerClosed` with fewer; `Reset`, `TimedOut`,
         /// `NeighbourUnresolved`, `Unreachable`.
-        [[nodiscard]] detail::StreamSender<Stack, detail::ReadablePolicy> readable(const std::size_t count) noexcept {
+        [[nodiscard]] detail::StreamSender<Stack, detail::ReadablePolicy>
+        wait_readable(const std::size_t count = 1) noexcept {
             return {owner_, index_, count, {}};
+        }
+        [[nodiscard]] auto readable(const std::size_t count) noexcept {
+            return wait_readable(count);
         }
         /// Run handler(connection, bytes) once on the next contiguous span. It may reply synchronously
         /// and returns the consumed prefix length. Only the count crosses the suspension point.
@@ -171,17 +184,39 @@ namespace aloe::runtime {
             return detail::StreamSender<Stack, Policy>{owner_, index_, 1, Policy{std::forward<Handler>(handler)}};
         }
 
+        /// A prefix-count handler that only stops short for output backpressure.
+        /// Reserve the read and write waits for this task until EOF. The requested
+        /// credit must be positive and at most payload_mss(). The handler must
+        /// consume incomplete input into its own state before waiting for more.
+        template <typename Handler>
+            requires std::is_nothrow_invocable_v<Handler&, ConnectionType&, std::span<const std::byte>> &&
+                     std::same_as<std::invoke_result_t<Handler&, ConnectionType&, std::span<const std::byte>>,
+                                  std::size_t>
+        [[nodiscard]] auto receive_each(const RetryWhenWritable retry, Handler handler) {
+            return retry_reader(wait_writable(retry.bytes), std::move(handler));
+        }
+
         /// Wait for at least `count` bytes of credit. The threshold must fit in `payload_mss()`.
-        [[nodiscard]] detail::StreamSender<Stack, detail::WritablePolicy> writable(const std::size_t count) noexcept {
+        [[nodiscard]] detail::StreamSender<Stack, detail::WritablePolicy>
+        wait_writable(const std::size_t count = 1) noexcept {
             return {owner_, index_, count, {}};
         }
+        [[nodiscard]] auto writable(const std::size_t count) noexcept {
+            return wait_writable(count);
+        }
         /// `acknowledged()` reaches `sequence`.
-        [[nodiscard]] detail::StreamSender<Stack, detail::AckedPolicy> acked(const Sequence sequence) noexcept {
+        [[nodiscard]] detail::StreamSender<Stack, detail::AckedPolicy> wait_acked(const Sequence sequence) noexcept {
             return {owner_, index_, sequence.value, {}};
         }
+        [[nodiscard]] auto acked(const Sequence sequence) noexcept {
+            return wait_acked(sequence);
+        }
         /// A normal `Closed`; `Reset`, `TimedOut`, `NeighbourUnresolved`, `Unreachable`.
-        [[nodiscard]] detail::StreamSender<Stack, detail::ClosedPolicy> closed() noexcept {
+        [[nodiscard]] detail::StreamSender<Stack, detail::ClosedPolicy> wait_closed() noexcept {
             return {owner_, index_, 0, {.close_first = false}};
+        }
+        [[nodiscard]] auto closed() noexcept {
+            return wait_closed();
         }
         /// Commits all of `bytes`, parking on writable between segments; `bytes` must outlive the operation.
         [[nodiscard]] detail::StreamSender<Stack, detail::SendPolicy>
@@ -196,8 +231,11 @@ namespace aloe::runtime {
         void cancel() noexcept {
             owner_->cancel(index_);
         }
-        void deadline(const core::TimePoint when) noexcept {
+        void set_deadline(const core::TimePoint when) noexcept {
             owner_->deadline(index_, when);
+        }
+        void deadline(const core::TimePoint when) noexcept {
+            set_deadline(when);
         }
 
         /// Releases the connection through the owner, as the destructor does: a stream closed first stays the stack's
@@ -211,6 +249,32 @@ namespace aloe::runtime {
         }
 
     private:
+        // Copy the slot identity at construction. Neither a delayed start nor a retry
+        // after schedule() may follow a moved handle or a released slot to a new peer.
+        template <typename Handler>
+        static task<std::expected<void, stream::Error>>
+        retry_reader(detail::StreamSender<Stack, detail::WritablePolicy> credit, Handler handler) {
+            auto visit = [&handler](ConnectionType& connection, const std::span<const std::byte> bytes) noexcept {
+                return ReceiveAction{.consumed = std::invoke(handler, connection, bytes)};
+            };
+            using Policy = detail::ReceivePolicy<decltype(visit), true>;
+            const detail::StreamSender<Stack, Policy> reader{credit.owner, credit.index, 1, {visit}, credit.generation};
+            for (;;) {
+                const auto last = co_await reader;
+                if (!last) {
+                    if (last.error() == stream::Error::PeerClosed) {
+                        co_return std::expected<void, stream::Error>{};
+                    }
+                    co_return std::unexpected{last.error()};
+                }
+                if (const auto ready = co_await credit; !ready) {
+                    co_return std::unexpected{ready.error()};
+                }
+                // Credit can still be positive after a packet allocation failure.
+                co_await Scheduler{credit.owner->context()}.schedule();
+            }
+        }
+
         Streams<Stack>* owner_ = nullptr;
         std::uint32_t index_   = 0;
     };

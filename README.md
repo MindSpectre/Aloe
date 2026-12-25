@@ -191,16 +191,12 @@ senders for the code that waits:
 
 ```cpp
 aloe::runtime::task<void> echo(Stack::StreamType stream) {
-    while (co_await stream.readable(1)) {
-        while (!stream.unread().empty()) {
-            const auto chunk = stream.unread().front();
-            if (!co_await stream.send(chunk)) {
-                co_return;
-            }
-            stream.consume(chunk.size());
-        }
+    auto reply = [](auto& connection, std::span<const std::byte> bytes) noexcept {
+        return connection.try_send(bytes);
+    };
+    if (co_await stream.receive_each(aloe::runtime::RetryWhenWritable{1}, reply)) {
+        std::ignore = co_await stream.close();
     }
-    std::ignore = co_await stream.close();
 }
 
 aloe::runtime::task<void> serve(Stack::StreamsType* streams, aloe::runtime::Scheduler scheduler, std::uint16_t port) {

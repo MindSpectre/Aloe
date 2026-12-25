@@ -103,9 +103,9 @@ per packet.
 - **`aloe::runtime::Stream<Stack>`** -- a move-only owner of one connection. The synchronous members
   (`unread`, `consume`, `peer_closed`, `writable_bytes()`, `prepare`, `commit`, `try_send(n, writer)`, `committed`, `acknowledged`,
   `unacknowledged`, `events`, `state`, `local`, `remote`, `payload_mss`, `shutdown_write`) forward to the brick's connection. The
-  senders are `readable(n)`, [`receive(handler)`](#direct-receive), [`receive_each(handler)`](#persistent-receive), `writable(n)`, `acked(sequence)`, `closed()`,
+  senders include [`read()`](#borrowed-reads), `wait_readable(n)`, [`receive(handler)`](#direct-receive), [`receive_each(handler)`](#persistent-receive), `wait_writable(n)`, `wait_acked(sequence)`, `wait_closed()`,
   `send(bytes)` and `close()`.
-  `cancel()`, `deadline(when)` and `release()` go through the owner, and the destructor releases, so a task
+  `cancel()`, `set_deadline(when)` and `release()` go through the owner, and the destructor releases, so a task
   that returns for any reason lets its connection go. The release is the brick's (see the [TCP page](tcp.md)): a task
   that awaited `close()` leaves its connection in `TimeWait` until the wait ends, or `Closed` when the peer closed
   first or the close failed; one that called `shutdown_write()` and returned leaves a close under way, which the
@@ -224,14 +224,12 @@ know the router from their table:
 using Stack = aloe::runtime::TcpStack<aloe::ethdev::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
 
 aloe::runtime::task<void> echo(Stack::StreamType stream) {
-    while (co_await stream.readable(1)) {
-        const auto chunk = stream.unread().front();
-        if (!co_await stream.send(chunk)) {
-            co_return;
-        }
-        stream.consume(chunk.size());
+    auto reply = [](auto& connection, std::span<const std::byte> bytes) noexcept {
+        return connection.try_send(bytes);
+    };
+    if (co_await stream.receive_each(aloe::runtime::RetryWhenWritable{1}, reply)) {
+        std::ignore = co_await stream.close();
     }
-    std::ignore = co_await stream.close();
 }
 
 aloe::runtime::task<void> serve(Stack::StreamsType* streams, aloe::runtime::Scheduler scheduler) {
@@ -253,13 +251,11 @@ for (std::uint16_t index = 0; index < runtime.shard_count(); ++index) {
 ```
 
 `runtime.shard(index)` is read here before the shard has run anything that touches its streams; the task itself runs on
-the shard. A task awaits only its own shard's senders. The echo awaits `send(chunk)` before it consumes, because the
-sender copies from `chunk` until every byte is committed; the consume then frees the window after the segment has left,
-which costs a window update at the flush when it at least doubles the window on offer. An echo that wants the reopening
-to ride on its data writes through the handle's synchronous members instead: `prepare`, copy, `consume`, `commit`. That
-order lets the reopened window ride on the data segment at the price of losing the consumed bytes if the commit is
-refused, which is why `tcp.md` commits before it consumes. `examples/tcp_echo_tasks` is this server, with the client
-beside it.
+the shard. A task awaits only its own shard's senders.
+The echo sends from the borrowed span while it is valid. TCP consumes the accepted prefix.
+The [retrying reader](#automatic-retry) waits for credit and offers any suffix again.
+The [complete example](../../examples/tcp_echo_tasks/tcp_echo_tasks.cpp) also includes a
+client that uses queued reads and handles stream errors explicitly.
 
 ## Threading contract
 
@@ -368,6 +364,39 @@ A `connect` operation owns its pending connection until it hands it over: a refu
 open releases the slot before it completes. An accept that was queued with a connection and then stopped
 gives that connection back to the brick. A reset before `Connected` reports `Refused`; after it, `Reset`.
 
+### Borrowed reads
+
+`read()` returns a sender whose value is `std::expected<Stream::View, stream::Error>`.
+It borrows the queued input using the existing read slot. There is no payload copy.
+When the task resumes it sees the chunks currently available, including bytes that
+arrived after the first wake. An empty successful view means that the peer has
+finished sending and the queue is empty. A reset is still an error.
+
+```cpp
+for (;;) {
+    const auto input = (co_await stream.read()).value();
+    if (input.empty()) {
+        break;
+    }
+    for (auto chunk : input) {
+        decoder.push(chunk);
+    }
+    stream.consume(input.size_bytes());
+}
+```
+
+The view and its spans expire on consume, another TCP input pass or release.
+Finish using them before suspending again. Consume explicitly. If the decoder
+leaves a suffix, a new read can return that suffix immediately. A parser that
+needs more bytes to progress can use `wait_readable(n)` for a larger threshold.
+Use only one reader, including any handler operations.
+
+The HTTP example calls `.value()` at the point where a stream failure ends the
+session. That throws `std::bad_expected_access<stream::Error>` on failure. The
+[reconnect example](../../examples/reconnecting_client/reconnecting_client.cpp)
+checks errors instead because the reason determines whether it retries. Stopped
+completions still bypass the value channel in both cases.
+
 ### Direct receive
 
 Use `co_await stream.receive(handler)` when one contiguous span is enough to make progress. The
@@ -430,6 +459,22 @@ handler's count and any suffix cannot be applied to the new connection.
 A custom composition should pass its TCP input to `streams.process(segments, now)` for direct offers,
 then process errors and wake as usual. Using the original two-argument TCP process alone still
 supports the sender through the queued path.
+
+### Automatic retry
+
+The experimental `receive_each(RetryWhenWritable{n}, handler)` takes a synchronous
+nonthrowing handler returning a prefix length. A full count leaves the reader armed.
+A short count means a write blocked. TCP keeps the suffix. The runtime waits for
+`n` bytes of credit, yields one turn for packet reclamation and rearms the reader.
+Use a positive threshold no larger than the connection's payload MSS. An incomplete
+message needs its own framing state. Returning zero for missing input would keep
+offering the same bytes.
+
+This overload composes the existing persistent reader, credit wait and scheduler
+in one child task. It captures the connection identity before starting. Reserve
+both readable and writable waits for the operation. It completes with
+`expected<void, stream::Error>` on EOF or error and propagates cancellation.
+A full offer never resumes the child task. There is a [per-reader frame cost](../benchmarks/runtime-contract.md).
 
 ### Persistent receive
 

@@ -11,9 +11,13 @@ to freeze. These are review questions about the existing API.
 
 | Application | What the code has to do today | Question for v1 |
 |---|---|---|
-| [Tick to order](../../examples/tick_to_order/tick_to_order.cpp) | A refused exact-size write leaves the suffix completing the tick unread. The task waits for credit and yields because packet allocation can still fail with credit available. | Should a caller be able to distinguish credit, buffer and terminal failures on an immediate send? |
-| [HTTP GET](../../examples/http_get/http_get.cpp) | The client computes one deadline, passes it to `connect`, then arms the returned stream with the same absolute time. It handles peer EOF through `readable`'s error result. | Is it clear that a connect deadline ends at connection establishment and that buffered bytes precede EOF? |
+| [Tick to order](../../examples/tick_to_order/tick_to_order.cpp) | A refused exact-size write leaves the suffix completing the tick unread. The persistent reader can wait for credit and yield on a short count. | Should a caller be able to distinguish credit, buffer and terminal failures on an immediate send? |
+| [HTTP GET](../../examples/http_get/http_get.cpp) | The client computes one deadline, passes it to `connect`, then arms the returned stream with the same absolute time. A borrowed read reports EOF with an empty successful view. | Is it clear that a connect deadline ends at connection establishment and that buffered bytes precede EOF? |
 | [Reconnect](../../examples/reconnecting_client/reconnecting_client.cpp) | The task converts a stopped connect to an optional containing an expected stream. A stop alone cannot distinguish a deadline from application cancellation. | Should the application track the reason for stopping or should the runtime expose it? |
+
+The [runtime experiment](../benchmarks/runtime-contract.md) compares explicit checks,
+exceptions and two zero-copy receive styles. The new names, borrowed `read()` and
+retrying reader are candidates for review before freezing this contract.
 
 ## Proposed public surface
 

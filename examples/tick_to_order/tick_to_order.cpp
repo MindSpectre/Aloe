@@ -132,46 +132,29 @@ namespace {
     enum class Mode { Brick, Queued, Persistent };
 
     aloe::runtime::task<void> trade(demo::Host& client, Trader& trader, const Mode mode) {
-        auto stream = co_await client.streams().connect(demo::peer);
-        if (!stream) {
-            throw std::runtime_error{"connect failed"};
-        }
-        for (;;) {
-            if (mode == Mode::Persistent) {
-                auto last = co_await stream->receive_each([&trader](auto& connection, Bytes bytes) noexcept {
-                    return aloe::runtime::ReceiveAction{.consumed = trader.consume(connection, bytes)};
-                });
-                if (!last) {
-                    if (last.error() != aloe::stream::Error::PeerClosed) {
-                        throw std::runtime_error{"receive failed"};
-                    }
+        auto stream = (co_await client.streams().connect(demo::peer)).value();
+        if (mode == Mode::Persistent) {
+            auto on_tick = [&trader](auto& connection, Bytes bytes) noexcept {
+                return trader.consume(connection, bytes);
+            };
+            (co_await stream.receive_each(aloe::runtime::RetryWhenWritable{order_size}, on_tick)).value();
+        } else {
+            for (;;) {
+                const auto input = (co_await stream.read()).value();
+                if (input.empty()) {
                     break;
                 }
-                // Full offers keep the handler armed. A short return brings us here.
-            } else {
-                auto ready = co_await stream->readable(1);
-                if (!ready) {
-                    if (ready.error() != aloe::stream::Error::PeerClosed) {
-                        throw std::runtime_error{"read failed"};
-                    }
-                    break;
-                }
-                const auto bytes    = stream->unread().front();
-                const auto used     = trader.consume(*stream, bytes);
-                const bool complete = used == bytes.size();
-                stream->consume(used);
-                if (complete) {
-                    continue;
+                const auto bytes   = input.front();
+                const auto used    = trader.consume(stream, bytes);
+                const bool blocked = used < bytes.size();
+                stream.consume(used);
+                if (blocked) {
+                    (co_await stream.wait_writable(order_size)).value();
+                    co_await client.scheduler().schedule();
                 }
             }
-            if (!(co_await stream->writable(order_size))) {
-                throw std::runtime_error{"send credit unavailable"};
-            }
-            co_await client.scheduler().schedule();
         }
-        if (!(co_await stream->close())) {
-            throw std::runtime_error{"close failed"};
-        }
+        (co_await stream.close()).value();
     }
 
     aloe::runtime::task<void> feed(demo::Stack::StreamsType& streams) {
@@ -202,13 +185,13 @@ namespace {
                 throw std::runtime_error{"feed send failed"};
             }
             if (orders == 0) {
-                if (!(co_await stream->acked(stream->committed()))) {
+                if (!(co_await stream->wait_acked(stream->committed()))) {
                     throw std::runtime_error{"split tick was not acknowledged"};
                 }
                 continue;
             }
             const auto expected = orders * order_size;
-            if (!(co_await stream->readable(expected))) {
+            if (!(co_await stream->wait_readable(expected))) {
                 throw std::runtime_error{"missing order"};
             }
             for (const auto chunk : stream->unread()) {

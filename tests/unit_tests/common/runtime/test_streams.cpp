@@ -1572,3 +1572,152 @@ TEST_F(StreamsTest, HandshakeInFlightAtUnlistenIsReleasedOnArrival) {
     EXPECT_EQ(tcp_.counters().resets_sent, 1U);
     EXPECT_EQ(tcp_.counters().connections_accepted, 1U);
 }
+
+TEST_F(StreamsTest, ReadBorrowsTheQueuedSpansAndReturnsEmptyAfterTheLastBytes) {
+    Stream stream = accept_one(peer_);
+    using Batch   = std::expected<Stream::View, Error>;
+    Slot<Batch> first;
+    auto op = ex::connect(stream.read(), first.receiver());
+    ex::start(op);
+    receive(peer_.data(text("ab")));
+    receive(peer_.segment({TcpFlag::Ack, TcpFlag::Fin}, text("c"), peer_.snd_nxt(), peer_.rcv_nxt()));
+    EXPECT_EQ(run_step(), 1U);
+    ASSERT_TRUE(first.value && *first.value);
+    EXPECT_EQ((**first.value).size_bytes(), 3U);
+    EXPECT_EQ((**first.value).front().data(), stream.unread().front().data());
+    stream.consume(2);
+    Slot<Batch> tail;
+    auto end = ex::connect(stream.read(), tail.receiver());
+    ex::start(end);
+    ASSERT_TRUE(tail.value && *tail.value);
+    EXPECT_TRUE(std::ranges::equal((**tail.value).front(), text("c")));
+    stream.consume(1);
+    Slot<Batch> eof;
+    auto last = ex::connect(stream.read(), eof.receiver());
+    ex::start(last);
+    ASSERT_TRUE(eof.value && *eof.value);
+    EXPECT_TRUE((**eof.value).empty());
+}
+
+TEST_F(StreamsTest, ReadPreservesResetAndStoppedCompletions) {
+    Stream stream = accept_one(peer_);
+    using Batch   = std::expected<Stream::View, Error>;
+    Slot<Batch> failed;
+    auto op = ex::connect(stream.read(), failed.receiver());
+    ex::start(op);
+    receive(peer_.rst());
+    EXPECT_EQ(run_step(), 1U);
+    ASSERT_TRUE(failed.value && !*failed.value);
+    EXPECT_EQ(failed.value->error(), Error::Reset);
+    auto late = stream.read();
+    stream.release();
+    Slot<Batch> released;
+    auto delayed = ex::connect(late, released.receiver());
+    ex::start(delayed);
+    EXPECT_TRUE(released.stopped);
+    EXPECT_FALSE(released.value);
+}
+
+TEST_F(StreamsTest, PersistentRetryParksForCreditThenOffersOnlyTheUnreadSuffix) {
+    peer_.spec().window = 40;
+    Stream stream       = accept_one(peer_);
+    unsigned visits     = 0;
+    std::optional<Done> done;
+    auto handler = [&](auto&, std::span<const std::byte> bytes) noexcept -> std::size_t {
+        ++visits;
+        if (visits == 1) {
+            EXPECT_TRUE(std::ranges::equal(bytes, text("abc")));
+            return 1;
+        }
+        EXPECT_TRUE(std::ranges::equal(bytes, text("bc")));
+        return bytes.size();
+    };
+    auto record = [](auto operation, std::optional<Done>& result) -> aloe::runtime::task<void> {
+        result = co_await std::move(operation);
+    };
+    aloe::runtime::Scheduler{context_}.spawn(
+        record(stream.receive_each(aloe::runtime::RetryWhenWritable{100}, handler), done));
+    receive(peer_.data(text("abc")));
+    for (int i = 0; i < 4; ++i) {
+        std::ignore = run_step();
+    }
+    EXPECT_EQ(visits, 1U);
+    EXPECT_EQ(stream.unread().size_bytes(), 2U);
+    peer_.spec().window = 200;
+    receive(peer_.ack());
+    for (int i = 0; i < 4; ++i) {
+        std::ignore = run_step();
+    }
+    EXPECT_EQ(visits, 2U);
+    EXPECT_TRUE(stream.unread().empty());
+    receive(peer_.fin());
+    std::ignore = run_step();
+    ASSERT_TRUE(done.has_value());
+    EXPECT_TRUE(done->has_value());
+    EXPECT_TRUE(context_.scope().empty());
+}
+
+TEST_F(StreamsTest, PersistentRetryCannotFollowAReleasedOwnerAcrossTheYield) {
+    Stream stream   = accept_one(peer_);
+    unsigned visits = 0;
+    auto handler    = [&, state = std::make_unique<int>(0)](auto&, std::span<const std::byte>) noexcept {
+        ++*state;
+        ++visits;
+        return std::size_t{0};
+    };
+    aloe::runtime::Scheduler{context_}.spawn(
+        stream.receive_each(aloe::runtime::RetryWhenWritable{1}, std::move(handler)));
+    receive(peer_.data(text("abc")));
+    std::ignore = run_step();
+    EXPECT_EQ(visits, 1U);
+    stream.release();
+    for (int i = 0; i < 3; ++i) {
+        std::ignore = run_step();
+    }
+    EXPECT_EQ(visits, 1U);
+    EXPECT_EQ(context_.counters().tasks_stopped, 1U);
+    EXPECT_TRUE(context_.scope().empty());
+}
+
+TEST_F(StreamsTest, DelayedRetryReaderDoesNotAttachToAnotherPeerInTheSameSlot) {
+    Stream original  = accept_one(peer_);
+    const auto index = original.index();
+    unsigned calls   = 0;
+    auto delayed     = original.receive_each(aloe::runtime::RetryWhenWritable{1},
+                                             [&](auto&, std::span<const std::byte> bytes) noexcept {
+                                             ++calls;
+                                             return bytes.size();
+                                             });
+    original.release();
+    std::ignore = on_the_wire();
+    aloe::frames::TcpPeer other{aloe::testing::peer_spec(40001), TcpSequence{2000U}};
+    auto next = accept_one(other);
+    ASSERT_EQ(next.index(), index);
+    aloe::runtime::Scheduler{context_}.spawn(std::move(delayed));
+    receive(other.data(text("abc")));
+    std::ignore = run_step();
+    EXPECT_EQ(next.unread().size_bytes(), 3U);
+    EXPECT_EQ(calls, 0U);
+    EXPECT_EQ(context_.counters().tasks_stopped, 1U);
+    next.release();
+    std::ignore = run_step();
+    EXPECT_TRUE(context_.scope().empty());
+}
+
+TEST_F(StreamsTest, PersistentRetrySurfacesResetWhileBlockedOnCredit) {
+    peer_.spec().window = 40;
+    Stream stream       = accept_one(peer_);
+    std::optional<Done> outcome;
+    auto watch = [](Stream& owner, std::optional<Done>& result) -> aloe::runtime::task<void> {
+        result = co_await owner.receive_each(aloe::runtime::RetryWhenWritable{100},
+                                             [](auto&, std::span<const std::byte>) noexcept { return std::size_t{0}; });
+    };
+    aloe::runtime::Scheduler{context_}.spawn(watch(stream, outcome));
+    receive(peer_.data(text("abc")));
+    std::ignore = run_step();
+    EXPECT_FALSE(outcome.has_value());
+    receive(peer_.rst());
+    std::ignore = run_step();
+    EXPECT_EQ(outcome, Done{std::unexpected{Error::Reset}});
+    EXPECT_TRUE(context_.scope().empty());
+}

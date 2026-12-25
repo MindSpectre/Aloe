@@ -23,6 +23,11 @@ namespace aloe::runtime {
         bool again           = true;
     };
 
+    /// A short consumption means the handler needs this much send credit before another turn.
+    struct RetryWhenWritable {
+        std::size_t bytes = 1;
+    };
+
     template <typename Stack>
     class Stream;
 
@@ -92,6 +97,24 @@ namespace aloe::runtime::detail {
                 return std::unexpected{*op.outcome.error};
             }
             return op.outcome.value;
+        }
+    };
+
+    /// Build the borrowed view at completion, never while its wake is waiting in the ready queue.
+    template <typename Stack>
+    struct ReadPolicy : ReadablePolicy {
+        using View   = Stack::ConnectionType::View;
+        using Result = std::expected<View, stream::Error>;
+
+        template <typename Op>
+        [[nodiscard]] static Result result(const Op& op) noexcept {
+            if (op.outcome.error == stream::Error::PeerClosed) {
+                return View{};
+            }
+            if (op.outcome.error) {
+                return std::unexpected{*op.outcome.error};
+            }
+            return op.owner->tcp().connection(op.index).unread();
         }
     };
 
