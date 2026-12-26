@@ -101,11 +101,11 @@ for the EAL options. A redirect to HTTPS will be printed as received.
 ## Reconnect with a deadline
 
 [ReconnectingClient](../../examples/reconnecting_client/reconnecting_client.cpp)
-drops the first outgoing frame. The SYN receives no reply. The first connect stops
+drops the first outgoing frame. The SYN receives no reply. The first connect expires
 after 100 simulated milliseconds and the second receives the greeting.
 
 ```text
-attempt 1 timed out
+attempt 1 deadline exceeded
 attempt 2 received welcome
 ```
 
@@ -116,11 +116,11 @@ and exits with status 1.
 ./build/debug/examples/reconnecting_client/Aloe.Examples.ReconnectingClient --outage
 ```
 
-The example converts the stopped completion into an empty optional. Its only source of
-stop during a normal attempt is the deadline. A service that also requests cancellation
-must account for that before retrying. Refusal can be retried, while other stream errors
-end this example. Backoff is 50 ms and then 100 ms. After the last attempt the
-example reports `Refused` for a refusal or `TimedOut` for an expired deadline.
-This conversion belongs to the retry loop. The runtime still delivers deadline
-expiry through the stopped channel. The client retries only the open.
-An application that has already sent a request needs its own rule for replay.
+The task checks `opened.error()` directly. It retries only `DeadlineExceeded`
+and `Refused`, waiting 50 ms and then 100 ms. On the third failure it reports the
+original error. The runtime handles cancellation through the stopped channel, so
+shutdown cannot enter this retry path. A successful connect ends the 100 ms
+deadline. The example sets a fresh one-second deadline for the greeting and close.
+
+The client retries only the open. An application that has already sent a request
+needs its own rule for replay. See [deadlines and cancellation](../architecture/runtime.md#deadlines-and-cancellation).

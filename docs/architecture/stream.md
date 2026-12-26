@@ -124,8 +124,8 @@ before a refusal, so keep it free of side effects that a retry would duplicate.
 The [runtime](runtime.md) wraps a TCP connection in `runtime::Stream<Stack>`, whose senders complete when the
 event they wait for is raised, or inline from `start` when the level is already met, which is why their
 attributes answer `asynchronous_affine | inline_completion`. Every value is a
-`std::expected<T, Error>`: an error is a value, not an exception. Cancellation, a deadline and the scope's
-shutdown complete a sender through the stopped channel.
+`std::expected<T, Error>`. Application deadlines report `Error::DeadlineExceeded`.
+Cancellation and scope shutdown complete a sender through the stopped channel.
 
 The wrappers are written over `tcp::Stack` today: `Streams` owns the brick, and the handle exposes TCP's
 state, endpoints, MSS and sequence numbers beside the contract's members, so a type that models only
@@ -147,12 +147,14 @@ first task of the TLS phase, when a second implementation exists to validate the
 | `close()`         | `expected<void, Error>`       | initiate a half-close and wait for completion as in `closed()` |
 | `accept(port)`    | `expected<Stream, Error>`     | the next accepted connection, taking the oldest queued one first. Listener setup can fail if the table is full or the port is already in use. |
 | `connect(peer)`   | `expected<Stream, Error>`     | the established connection, `Refused` if reset before establishment, or a setup or transport error |
-| `connect(peer, deadline)` | `expected<Stream, Error>` | the same, stopped at `deadline` unless established by then; the deadline ends with the hand-over |
+| `connect(peer, deadline)` | `expected<Stream, Error>` | the same, or `DeadlineExceeded` if the deadline wins. A successful open disarms the timer. |
 
 The experimental readiness names are `wait_readable(n)`, `wait_writable(n)`,
 `wait_acked(sequence)` and `wait_closed()`. The first two default to one byte.
 The names in the table remain available. `set_deadline(when)` and `deadline(when)`
-arm the same stream timer.
+arm the same stream timer. `clear_deadline()` removes it. Expiry aborts TCP and
+reports `DeadlineExceeded` to stream waits. Explicit `abort()` stops them.
+See [ordering and ownership](runtime.md#deadlines-and-cancellation).
 
 Use one reader per connection. The handlers and `read()` share the slot with `wait_readable(n)`.
 Each handler borrows its span until it returns. TCP keeps any suffix for a queued read.

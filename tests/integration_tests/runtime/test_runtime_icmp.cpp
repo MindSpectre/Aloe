@@ -264,11 +264,11 @@ TEST_F(RuntimeIcmp, TheConnectDeadlineWinsWhenTheErrorWaitsForAnotherStep) {
     EXPECT_TRUE(source_.step(start + 1ms));
     EXPECT_TRUE(owner_.step(deadline));
     EXPECT_EQ(owner_.stack().tcp().counters().icmp_errors, Inbox::batch_size);
-    EXPECT_EQ(owner_.context().counters().tasks_stopped, 1U);
+    EXPECT_EQ(owner_.context().counters().tasks_stopped, 0U);
     EXPECT_EQ(owner_.stack().tcp().slots_in_use(), 0U);
     EXPECT_TRUE(owner_.step(deadline + 1ms));
     EXPECT_EQ(owner_.stack().tcp().counters().icmp_no_connection, Inbox::batch_size + 1);
-    EXPECT_FALSE(outcome_.connect_error);
+    EXPECT_EQ(outcome_.connect_error, Error::DeadlineExceeded);
 }
 
 TEST_F(RuntimeIcmp, ForwardedErrorCompletesAPendingReadOnTheOwner) {

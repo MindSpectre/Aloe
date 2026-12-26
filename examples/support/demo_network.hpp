@@ -54,7 +54,10 @@ namespace demo {
                 std::println(stderr, "connection refused");
                 break;
             case Error::TimedOut:
-                std::println(stderr, "connection timed out");
+                std::println(stderr, "TCP timed out");
+                break;
+            case Error::DeadlineExceeded:
+                std::println(stderr, "deadline exceeded");
                 break;
             case Error::Reset:
                 std::println(stderr, "connection reset");

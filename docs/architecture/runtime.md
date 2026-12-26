@@ -90,10 +90,10 @@ per packet.
   per listener of the stack's config, each with a backlog ring as long as the connection table. `wake(now)`
   drains the brick's `poll_event()` and, per flag, detaches the matching parked wait and pushes it onto the
   run queue. `accept(port)` and `connect(peer)` return senders that complete with a `Stream`;
-  `connect(peer, deadline)` stops at `deadline` while a TCP result is pending. Selecting success or a terminal TCP
-  error disarms the connect deadline before the sender completes. `cancel(index)` requests the slot's stop source
-  and aborts the connection;
-  `deadline(index, when)` arms the slot's one timer, whose fire is `cancel`; `release(index)` is the owner's
+  `connect(peer, deadline)` limits the open to the supplied absolute time.
+  `abort(index)` aborts TCP and stops the connection's waits. `deadline(index, when)`
+  and `clear_deadline(index)` manage one timer for that slot. See
+  [deadlines and cancellation](#deadlines-and-cancellation). `release(index)` is the owner's
   last call, which stops every active wait and leaves the wait slot clean at once, and releases the brick's
   connection: the brick keeps one closed first until it ends, unless bytes are unread while its close is under way,
   and hands its index out again only once its own slot is free, so a released connection and a new one never share it.
@@ -105,7 +105,7 @@ per packet.
   `unacknowledged`, `events`, `state`, `local`, `remote`, `payload_mss`, `shutdown_write`) forward to the brick's connection. The
   senders include [`read()`](#borrowed-reads), `wait_readable(n)`, [`receive(handler)`](#direct-receive), [`receive_each(handler)`](#persistent-receive), `wait_writable(n)`, `wait_acked(sequence)`, `wait_closed()`,
   `send(bytes)` and `close()`.
-  `cancel()`, `set_deadline(when)` and `release()` go through the owner, and the destructor releases, so a task
+  `abort()`, `set_deadline(when)`, `clear_deadline()` and `release()` go through the owner, and the destructor releases, so a task
   that returns for any reason lets its connection go. The release is the brick's (see the [TCP page](tcp.md)): a task
   that awaited `close()` leaves its connection in `TimeWait` until the wait ends, or `Closed` when the peer closed
   first or the close failed; one that called `shutdown_write()` and returned leaves a close under way, which the
@@ -289,7 +289,7 @@ A stack with the hooks sees one step in this order:
 Local receive runs first, so a local ACK can retire a quoted segment before a forwarded error is checked.
 A terminal TCP result selected in either receive pass disarms the connect deadline before its completion is
 queued. It wins even if the deadline is due in this step. Forwards arriving after the batch was taken or beyond
-its budget wait for the next step. A deadline that already fired keeps its stopped result.
+its budget wait for the next step. A deadline that already fired keeps its `DeadlineExceeded` result.
 
 An event raised by a timer or a task in `run_once` is drained by `on_flush`, and the waiter it wakes
 is pushed onto the run queue, so its completion runs on the next step, whether or not traffic arrives.
@@ -298,7 +298,7 @@ is pushed onto the run queue, so its completion runs on the next step, whether o
 
 Each sender stores its concrete operation state in one wait node. The runtime allocates no callback
 storage separately. A connection's slot holds one parked operation per kind (readable, writable,
-acked, connected, closed), a list of active waits, a generation, a stop source, the terminal error
+acked, connected, closed), a list of active waits, a generation, an abort flag, the terminal error
 once one is seen, and the deadline timer. A listener holds one parked accept. `send(bytes)` parks on the writable kind, so a
 `send(bytes)` and a `writable(n)` do not wait on one connection at once, and `close()` and `closed()` share
 the closed kind the same way. `receive(handler)`, `receive_each(handler)` and `readable(n)` share the readable slot.
@@ -329,10 +329,54 @@ An ICMP error that TCP accepts completes a pending `connect()` or an unsatisfied
 `stream::Error::Unreachable`. A retained stream exposes the report through `connection().icmp_error()` until
 release. A failed connect releases its slot before completion, so the caller receives only the error.
 
-Values travel in the value channel as `std::expected<T, stream::Error>`. Cancellation, deadlines and scope
-shutdown use the stopped channel. A parked connection wait registers two stop callbacks, one on its receiver's token,
-which is how scope shutdown reaches it, and one on its slot's stop source, which is how `cancel` and the
-deadline reach every wait of the connection. An operation started after `cancel` completes stopped at once.
+### Deadlines and cancellation
+
+The receiver's stop token cancels its own operation. A deadline belongs to a connection.
+Handle expiry like other failures in `std::expected<T, stream::Error>`. A task awaiting
+a stopped operation propagates the stop without running the error branch.
+
+| Cause | Completion | TCP effect |
+|---|---|---|
+| Connect deadline | `unexpected(Error::DeadlineExceeded)` | Give up the open and release the pending slot. |
+| Stream deadline | `unexpected(Error::DeadlineExceeded)` | Abort once, including when nobody is waiting. |
+| TCP exhausts retries or its user timeout | `unexpected(Error::TimedOut)` | TCP ends the connection. |
+| `stream.abort()` | Stopped | Abort TCP, leaving ownership with the handle. |
+| Receiver stop, including scope shutdown | Stopped | Stop the operation. A pending open is abandoned. A retained stream stays open. |
+| `stream.release()` | Stopped for outstanding waits | Invalidate the handle and apply TCP's release rules. |
+
+`connect(peer, until)` checks the absolute deadline when the sender starts. A stamp
+at or before the shard's current time fails inline without allocating a slot or sending
+a SYN. The connect deadline ends as soon as the runtime selects a TCP result.
+For a single budget across an entire exchange, reuse the same stamp explicitly.
+
+```cpp
+const auto until = scheduler.now() + std::chrono::seconds{5};
+auto opened = co_await streams.connect(peer, until);
+if (!opened) {
+    co_return std::unexpected{opened.error()};
+}
+auto& stream = *opened;
+stream.set_deadline(until);
+```
+
+`set_deadline` replaces the previous deadline. An already due stamp expires immediately.
+`clear_deadline()` disarms a pending timer and leaves any waits in place. Neither
+setting nor clearing a deadline revives an expired connection. A later sender on that
+handle observes the same deadline error. After explicit abort, later senders complete
+stopped. The older `cancel()` spelling forwards to `abort()`.
+
+The shard processes receive before it advances timers. A selected terminal TCP outcome
+such as reset or normal close disarms the timer. Data readiness alone leaves the timer
+armed. Expiry can replace a queued read or send result before delivery. A direct handler
+may already have consumed data or committed a reply. Neither expiry nor cancellation
+undoes that work. Do not infer that a failed send committed zero bytes.
+
+A parked wait registers one callback on its receiver's stop token. Abort and expiry
+walk the slot's existing active list on the owning shard. A stopped wait stays stopped
+when the deadline fires. Receiver stop or release can still stop an undelivered
+completion. Each operation completes at most once.
+
+### Wait lifecycle
 
 The phase of a stream wait tells the shard what to do next. The slot's active list separately
 tracks which waits still belong to that connection. A queued wait can outlive its slot.
@@ -355,8 +399,8 @@ These rules keep a slot safe to reuse.
   twice.
 - A queued completion stays on the active list until it runs, so `release` can turn its saved outcome into
   stopped and unlink it.
-- `release` drops every callback of every active wait, queues the parked ones stopped, clears the slot, then
-  rebuilds the slot's stop source, so no callback is ever left on a source that is replaced.
+- `release` disarms the timer, removes receiver callbacks, stops and unlinks active
+  waits and clears the terminal error and abort flag before the slot can be reused.
 - A queued completion that runs after its slot was released and reused uses only its own outcome and
   receiver; it never touches the slot again.
 
@@ -458,8 +502,9 @@ when the final length is known only after encoding.
   Other connections' ordinary reads retain their threshold semantics.
 
 A stop before an offer prevents the call. A stop requested inside a handler wins over its
-return value, including a one-shot handler that runs inline before callbacks are installed.
-An inline read checks both tokens on return while it still belongs to the original slot.
+return value, including a one-shot handler that runs inline before its callback is installed.
+That inline read joins the active list and checks its receiver token on return while it
+still belongs to the original slot.
 A stop can also replace a queued result until completion. The consumed prefix and a committed
 reply remain effective. As with other waits, use the stream handle for cancellation and release.
 Releasing inside either receive handler stops the old read once, even if a new connect

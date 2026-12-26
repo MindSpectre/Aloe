@@ -228,11 +228,19 @@ namespace aloe::runtime {
             return {owner_, index_, 0, {.close_first = true}};
         }
 
-        void cancel() noexcept {
-            owner_->cancel(index_);
+        /// Abort TCP and complete outstanding waits stopped. Release still belongs to this handle.
+        void abort() noexcept {
+            owner_->abort(index_);
         }
+        void cancel() noexcept {
+            abort();
+        }
+        /// Set or replace the whole stream's deadline. Expiry aborts TCP with DeadlineExceeded.
         void set_deadline(const core::TimePoint when) noexcept {
             owner_->deadline(index_, when);
+        }
+        void clear_deadline() noexcept {
+            owner_->clear_deadline(index_);
         }
         void deadline(const core::TimePoint when) noexcept {
             set_deadline(when);

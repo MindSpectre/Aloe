@@ -186,11 +186,11 @@ that seam the runtime provides:
 - **Two completions on send.** One when the bytes are committed to the transmit ring (`send`), and one when
   the peer has acknowledged them (`acked`). There is no send queue between the two: a committed segment is
   already a packet. Both are events the brick reports.
-- **Level-triggered cancellation.** Each connection owns a stop source. A stop request wakes a parked
-  operation and marks the connection closed, so any operation started afterwards completes stopped at once.
-- **Deadlines as one timer per connection.** A connection's wait slot carries one timer node in the shard's
-  wheel; its expiry is a cancel, which stops every wait of the connection. There is one wheel per shard,
-  never a timer per operation.
+- **Cancellation.** A receiver stop cancels its operation. Explicit `stream.abort()` aborts TCP
+  and stops the connection's active waits. Later starts on the same handle complete stopped.
+- **One deadline timer per connection.** A connect deadline ends at handover. A separately armed
+  stream deadline covers the entire connection. [Expiry](runtime.md#deadlines-and-cancellation)
+  aborts the connection and reports `DeadlineExceeded` through the value channel.
 - **A per-shard counting scope.** One task per connection runs in it. Requesting stop and waiting for it to
   empty is graceful shutdown.
 - **A task type bound to the shard scheduler.** The connection's memory arena reachable from inside it comes

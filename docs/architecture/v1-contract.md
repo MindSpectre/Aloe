@@ -13,7 +13,7 @@ to freeze. These are review questions about the existing API.
 |---|---|---|
 | [Tick to order](../../examples/tick_to_order/tick_to_order.cpp) | A refused exact-size write leaves the suffix completing the tick unread. The persistent reader can wait for credit and yield on a short count. | Should a caller be able to distinguish credit, buffer and terminal failures on an immediate send? |
 | [HTTP GET](../../examples/http_get/http_get.cpp) | The client computes one deadline, passes it to `connect`, then arms the returned stream with the same absolute time. A borrowed read reports EOF with an empty successful view. | Is it clear that a connect deadline ends at connection establishment and that buffered bytes precede EOF? |
-| [Reconnect](../../examples/reconnecting_client/reconnecting_client.cpp) | The task converts a stopped connect to an optional containing an expected stream. A stop alone cannot distinguish a deadline from application cancellation. | Should the application track the reason for stopping or should the runtime expose it? |
+| [Reconnect](../../examples/reconnecting_client/reconnecting_client.cpp) | The task retries `DeadlineExceeded` and `Refused`. Shutdown stops the task automatically. | Does the retry policy need to treat TCP timeouts differently from local deadlines? |
 
 The [runtime experiment](../benchmarks/runtime-contract.md) compares explicit checks,
 exceptions and two zero-copy receive styles. The new names, borrowed `read()` and
@@ -68,8 +68,7 @@ The move-only `Stream` releases on destruction. Use its owner for cancellation, 
 
 `accept`, `connect`, `readable`, `receive`, `receive_each`, `writable(n)`, `acked`, `send`,
 `close` and `closed` return senders.
-They can complete inline and deliver `std::expected<T, stream::Error>`. Cancellation and deadlines use
-the stopped channel. A selected connect result wins over a deadline that has yet to fire. Park one wait
+They can complete inline and deliver `std::expected<T, stream::Error>`. Park one wait
 per kind and one accept per listener. `send` shares the writable wait and borrows its input through
 completion. `send(bytes)` returns `std::expected<std::size_t, stream::Error>`.
 Success reports the full committed byte count. A failure can follow a partial
@@ -79,6 +78,22 @@ The [receive handlers](runtime.md#direct-receive) share the readable wait. A ful
 leave `receive_each` armed. Releasing the owner stops active waits and invalidates unstarted
 connection-bound senders. Cancellation preserves a committed reply and the consumed prefix.
 The synchronous `shutdown_write()` initiates a half-close. The `close()` sender also waits for completion.
+
+### Deadlines and cancellation
+
+- `connect(peer, until)` limits the handshake. An already expired start sends no SYN.
+  A selected TCP result ends this deadline. The established stream inherits no timer.
+- `stream.set_deadline(until)` sets or replaces the one absolute stream deadline.
+  `stream.clear_deadline()` disarms it. Expiry aborts TCP and reports
+  `Error::DeadlineExceeded`. TCP's own timeouts report `Error::TimedOut`.
+- `stream.abort()` stops waits and aborts TCP. The handle still owns the slot until
+  release. A receiver stop cancels its own wait. Scope shutdown also uses the stopped channel.
+- A selected terminal TCP result wins over a deadline still pending in the same step.
+  Readiness alone can be superseded. Consumption and sent bytes remain committed.
+  See [the ordering rules](runtime.md#deadlines-and-cancellation).
+
+Independent deadlines on established-stream operations are deferred. In particular,
+retrying a partially committed send needs a progress contract.
 
 ## Terminal outcomes
 

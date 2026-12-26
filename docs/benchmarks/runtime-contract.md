@@ -60,8 +60,9 @@ This measures a burst of terminal events. A single cold throw can have a differe
 
 Returning an error is useful when disconnects are common. For the HTTP example,
 the task can end on a reset. Normal EOF is part of the protocol, so `read()` delivers
-an empty successful view after draining all buffered bytes. Cancellation and deadlines
-still complete stopped. Throwing an exception cannot undo a send that already committed.
+an empty successful view after draining all buffered bytes. At the time of the experiment, cancellation and deadlines both
+completed stopped. The [current runtime](../architecture/runtime.md#deadlines-and-cancellation)
+reports application deadline expiry as a value. Throwing an exception cannot undo a send that already committed.
 
 ## Borrowed reads and automatic retry
 
@@ -133,3 +134,32 @@ differences from explicit checks. In `proto` we randomized the eight cases withi
 each block. There the controls are the queued and persistent readers with the same
 error policy. Positive changes mean more time. The shared host produced wide ranges
 in some blocks. Changes below a clock step should be treated cautiously.
+
+## Connection deadlines on 26 December 2026
+
+The [runtime deadline change](../architecture/runtime.md#deadlines-and-cancellation)
+uses the slot's existing list of active waits to stop or expire a whole connection.
+A parked operation now registers only its receiver's stop callback. We reran the
+in-memory fixture with explicit error checks against `a08eef2` to see what that
+changed on successful ticks.
+
+| Path | One connection, before / after | 256 rotating connections, before / after |
+|---|---:|---:|
+| Queued threshold wait | 4,366 / 4,241 | 4,438 / 4,285 |
+| Borrowed read | 4,379 / 4,252 | 4,451 / 4,296 |
+| Queued read and awaited send | 4,949 / 4,778 | 5,052 / 4,844 |
+| One-shot handler | 4,386 / 4,268 | 4,471 / 4,322 |
+| Persistent handler | 3,840 / 3,837 | 3,869 / 3,862 |
+| Automatic retry | 3,841 / 3,838 | 3,870 / 3,863 |
+
+Each cell gives median retired user-mode instructions through the end of the
+shard step. We alternated the two builds over four runs of 32,768 replies after
+8,192 warm-ups per case. We repeated each case with a 60-second deadline set once
+per connection before the timed ticks. The median counts matched the unarmed
+case in both binaries. These runs measure steady-state work only. They exclude
+timer setup, expiry, abort and wall-clock latency.
+
+The one-shot handler saved 118 instructions per step for one connection, with
+only four saved before TX. A persistent reader stays armed across ordinary
+ticks, so it already avoids repeating the callback registration.
+[Counts to TX and through the full step](results/2026-12-26-deadlines.csv)

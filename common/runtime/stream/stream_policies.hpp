@@ -142,7 +142,7 @@ namespace aloe::runtime::detail {
             return std::nullopt;
         }
 
-        /// Visit an existing backlog after installing both stop callbacks. A persistent operation can
+        /// Visit an existing backlog after installing the stop callback. A persistent operation can
         /// outlive this visit. Give the shard a chance to run other tasks between buffered chunks.
         template <typename Op>
             requires Persistent
@@ -229,7 +229,7 @@ namespace aloe::runtime::detail {
                 c.consume(action.consumed);
             }
             op.outcome.value = action.consumed;
-            return action.again && !op.outcome.stopped;
+            return action.again && !op.outcome.stopped && !op.outcome.error;
         }
     };
 
@@ -355,7 +355,7 @@ namespace aloe::runtime::detail {
             }
             const std::optional<WaitOutcome> done = advance(op);
             if (!done) {
-                op.owner->park(op);  // a refused retry, or more to send: park again under the same callbacks
+                op.owner->park(op);  // a refused retry, or more to send: park again with the same stop callback
                 return false;
             }
             op.outcome = *done;
@@ -409,15 +409,18 @@ namespace aloe::runtime::detail {
 
         template <typename Op>
         [[nodiscard]] std::optional<WaitOutcome> begin(Op& op) noexcept {
-            auto& stack          = op.owner->tcp();
-            const auto connected = stack.connect(peer, op.owner->context().now());
+            const auto now = op.owner->context().now();
+            if (deadline && *deadline <= now) {
+                return WaitOutcome{.error = stream::Error::DeadlineExceeded};
+            }
+            const auto connected = op.owner->tcp().connect(peer, now);
             if (!connected) {
                 return WaitOutcome{.error = to_error(connected.error())};
             }
             op.index = (*connected)->index();
             opened   = true;
             if (deadline) {
-                op.owner->deadline(op.index, *deadline);  // the slot's timer; its fire is cancel
+                op.owner->deadline(op.index, *deadline);
             }
             return std::nullopt;
         }

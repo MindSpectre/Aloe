@@ -137,6 +137,7 @@ namespace aloe::stream {
         Closed,               ///< The connection is closed; the operation cannot complete.
         Unreachable,          ///< ICMP reported an error for an outstanding segment.
         AddressInUse,         ///< Another listener already owns the local port.
+        DeadlineExceeded,     ///< The runtime's connect or stream deadline expired.
     };
 
 }  // namespace aloe::stream

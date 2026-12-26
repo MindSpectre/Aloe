@@ -46,14 +46,14 @@ class Examples(unittest.TestCase):
 
     def test_retry_after_deadline(self):
         result = run(reconnect)
-        self.assertIn(b"attempt 1 timed out", result.stdout)
+        self.assertIn(b"attempt 1 deadline exceeded", result.stdout)
         self.assertIn(b"attempt 2 received welcome", result.stdout)
 
     def test_retry_limit(self):
         result = run(reconnect, "--outage", success=False)
-        self.assertEqual(result.stdout.count(b"timed out"), 3)
+        self.assertEqual(result.stdout.count(b"deadline exceeded"), 3)
         self.assertNotIn(b"received welcome", result.stdout)
-        self.assertIn(b"timed out", result.stderr)
+        self.assertIn(b"deadline exceeded", result.stderr)
 
 
 if __name__ == "__main__":

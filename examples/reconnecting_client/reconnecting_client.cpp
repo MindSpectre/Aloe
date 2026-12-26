@@ -1,7 +1,6 @@
 // Retry only the open. Once application bytes are committed, retrying the whole
 // transaction could perform the same action twice.
 #include <algorithm>
-#include <aloe/execution>
 #include <aloe/runtime>
 #include <aloe/stream>
 #include <chrono>
@@ -35,15 +34,10 @@ namespace {
                                                                 const aloe::runtime::Scheduler scheduler) {
         constexpr int attempts = 3;
         for (int attempt = 1;; ++attempt) {
-            // An expired deadline completes stopped. Convert it to an empty
-            // optional here so the task can decide whether to try again.
-            auto opened =
-                co_await aloe::execution::ex::stopped_as_optional(streams.connect(demo::peer, scheduler.now() + 100ms));
-            if (scheduler.context().stop_requested()) {
-                co_return demo::SessionResult{};  // Shard shutdown also stops an outstanding connect.
-            }
-            if (opened && *opened) {
-                auto& stream = **opened;
+            // Each attempt has its own budget. Shard shutdown stops the task without entering the retry path.
+            auto opened = co_await streams.connect(demo::peer, scheduler.now() + 100ms);
+            if (opened) {
+                auto& stream = *opened;
                 stream.set_deadline(scheduler.now() + 1s);
                 if (auto ready = co_await stream.wait_readable(greeting.size()); !ready) {
                     co_return std::unexpected{ready.error()};
@@ -58,12 +52,14 @@ namespace {
                 }
                 co_return closed;
             }
-            if (opened && opened->error() != aloe::stream::Error::Refused) {
-                co_return std::unexpected{opened->error()};
+            const auto error = opened.error();
+            if (error != aloe::stream::Error::DeadlineExceeded && error != aloe::stream::Error::Refused) {
+                co_return std::unexpected{error};
             }
-            std::println("attempt {} {}", attempt, opened ? "refused" : "timed out");
+            std::println(
+                "attempt {} {}", attempt, error == aloe::stream::Error::Refused ? "refused" : "deadline exceeded");
             if (attempt == attempts) {
-                co_return std::unexpected{opened ? opened->error() : aloe::stream::Error::TimedOut};
+                co_return std::unexpected{error};
             }
             co_await scheduler.schedule_after(attempt * 50ms);
         }

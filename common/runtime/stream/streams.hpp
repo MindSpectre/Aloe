@@ -1,7 +1,6 @@
 #pragma once
 
 #include <aloe/core>
-#include <aloe/execution>
 #include <aloe/loop>
 #include <aloe/net>
 #include <aloe/stream>
@@ -36,9 +35,9 @@ namespace aloe::runtime {
      *
      * Constructed over a `tcp::Stack` and the shard's context, with every slot and every listener's
      * backlog allocated here. `wake` drains `poll_event()` and, per flag, detaches the matching parked
-     * wait and pushes it onto the run queue; it never calls a receiver. `cancel` requests the slot's
-     * stop source and aborts; `deadline` arms the slot's timer, whose fire is `cancel`; `release` stops
-     * every active wait, clears the slot, rebuilds its stop source and releases the brick's connection,
+     * wait and pushes it onto the run queue. Abort and deadline expiry interrupt the same active
+     * waits, with stopped and DeadlineExceeded respectively. Neither invokes a receiver inline.
+     * `release` stops every active wait, clears the slot and releases the brick's connection,
      * which the brick keeps until the connection ends when it was closed first, unless bytes are unread while its
      * close is still under way (`tcp::Connection::release`): the slot here is clean at once, and the brick hands the
      * index out again only once its own slot is free.
@@ -59,8 +58,7 @@ namespace aloe::runtime {
             : tcp_{stack},
               context_{shard} {
             for (std::uint32_t index = 0; index < stack.capacity(); ++index) {
-                Slot& slot = slots_.emplace_back(this, index);
-                slot.stop.emplace();
+                slots_.emplace_back(this, index);
             }
             listeners_.resize(stack.config().listeners);
             for (Listener& listener : listeners_) {
@@ -105,15 +103,36 @@ namespace aloe::runtime {
             }
         }
 
-        /// Requests the slot's stop source and aborts: parked waits complete stopped, later starts stop at once.
-        void cancel(const std::uint32_t index) noexcept {
+        /// Stop the connection's waits and abort TCP. A receiver's stop token only stops its own wait.
+        void abort(const std::uint32_t index) noexcept {
             Slot& slot = slots_[index];
-            slot.stop->request_stop();
-            tcp_.connection(index).abort();
+            if (!slot.aborted) {
+                slot.aborted = true;
+                clear_deadline(index);
+                interrupt_all(index, {.stopped = true});
+            }
         }
 
+        void cancel(const std::uint32_t index) noexcept {
+            abort(index);
+        }
+
+        /// One absolute deadline per slot. Replacing it with an already due stamp expires it immediately.
         void deadline(const std::uint32_t index, const core::TimePoint when) noexcept {
-            context_.timers().arm(slots_[index].deadline, when);
+            Slot& slot = slots_[index];
+            if (slot.aborted || slot.terminal) {
+                return;
+            }
+            if (when <= context_.now()) {
+                clear_deadline(index);
+                expire(index);
+            } else {
+                context_.timers().arm(slot.deadline, when);
+            }
+        }
+
+        void clear_deadline(const std::uint32_t index) noexcept {
+            context_.timers().cancel(slots_[index].deadline);
         }
 
         /// The owner's last call for a connection: every active wait is stopped and the slot here is clean at once.
@@ -132,7 +151,7 @@ namespace aloe::runtime {
             }
             slot.waits.fill(nullptr);
             slot.terminal.reset();
-            slot.stop.emplace();  // after every callback on the old source is gone
+            slot.aborted = false;
             tcp_.connection(index).release();
         }
 
@@ -165,7 +184,7 @@ namespace aloe::runtime {
         [[nodiscard]] detail::StreamSender<Stack, detail::ConnectPolicy> connect(const tcp::Endpoint peer) noexcept {
             return {this, 0, 0, detail::ConnectPolicy{.peer = peer}};
         }
-        /// The same, stopped at `deadline` if a TCP result is still pending.
+        /// Report DeadlineExceeded if the connect deadline wins. It ends at handover.
         [[nodiscard]] detail::StreamSender<Stack, detail::ConnectPolicy>
         connect(const tcp::Endpoint peer, const core::TimePoint deadline) noexcept {
             const detail::ConnectPolicy policy{.peer = peer, .deadline = deadline};
@@ -207,10 +226,10 @@ namespace aloe::runtime {
             context_.ready().push(wait);
         }
 
-        /// The handler can stop or release itself. In that case only its stopped completion remains.
+        /// A handler may have stopped, expired or released the connection during the offer.
         void finish_direct(Wait& wait, const std::size_t consumed) noexcept {
             if (wait.phase == Phase::CompletionQueued) {
-                assert(wait.outcome.stopped);
+                assert(wait.outcome.stopped || wait.outcome.error == stream::Error::DeadlineExceeded);
                 return;
             }
             assert(wait.phase == Phase::Parked && wait.offer);
@@ -220,24 +239,21 @@ namespace aloe::runtime {
             context_.ready().push(wait);
         }
 
-        /// A running visit finishes on its current stack. Only a parked wait needs a new queue entry.
         void stop(Wait& wait) noexcept {
-            switch (wait.phase) {
-                case Phase::Parked:
-                    queue(wait, {.stopped = true});
-                    return;
-                case Phase::ResumeQueued:
-                case Phase::CompletionQueued:
-                    wait.phase   = Phase::CompletionQueued;
-                    wait.outcome = {.stopped = true};
-                    return;
-                case Phase::Running:
-                    wait.outcome = {.stopped = true};
-                    return;
-                case Phase::Idle:
-                case Phase::Completed:
-                    return;
+            interrupt(wait, {.stopped = true});
+        }
+
+        /// An unstarted sender has no active node. Check its identity before using the slot.
+        [[nodiscard]] std::optional<detail::WaitOutcome> interruption(const std::uint32_t index,
+                                                                      const std::uint64_t generation) const noexcept {
+            const Slot& slot = slots_[index];
+            if (slot.generation != generation || slot.aborted) {
+                return detail::WaitOutcome{.stopped = true};
             }
+            if (slot.terminal == stream::Error::DeadlineExceeded) {
+                return detail::WaitOutcome{.error = stream::Error::DeadlineExceeded};
+            }
+            return std::nullopt;
         }
 
         [[nodiscard]] bool begin_resume(Wait& wait) noexcept {
@@ -255,10 +271,6 @@ namespace aloe::runtime {
                 unlink(slots_[wait.index], wait);
             }
             wait.phase = Phase::Completed;
-        }
-
-        [[nodiscard]] execution::ex::inplace_stop_token slot_token(const std::uint32_t index) const noexcept {
-            return slots_[index].stop->get_token();
         }
 
         [[nodiscard]] std::optional<stream::Error> terminal(const std::uint32_t index) const noexcept {
@@ -319,7 +331,7 @@ namespace aloe::runtime {
 
             std::array<detail::StreamWait*, detail::slot_wait_kinds> waits{};
             detail::StreamWait* active = nullptr;  ///< Parked and queued waits, for release.
-            std::optional<execution::ex::inplace_stop_source> stop{};
+            bool aborted               = false;
             std::optional<stream::Error> terminal{};
             DeadlineTimer deadline;
             std::uint64_t generation = 0;  ///< Changes at release. Started waits use the active list.
@@ -374,7 +386,47 @@ namespace aloe::runtime {
 
         static void on_deadline(loop::Timer& timer) noexcept {
             auto& self = static_cast<DeadlineTimer&>(timer);
-            self.owner->cancel(self.index);
+            self.owner->expire(self.index);
+        }
+
+        void expire(const std::uint32_t index) noexcept {
+            Slot& slot = slots_[index];
+            // A TCP timer can have ended the connection before the next wake pass.
+            if (slot.aborted || slot.terminal || detail::terminal_error(tcp_.connection(index).events())) {
+                return;
+            }
+            slot.terminal = stream::Error::DeadlineExceeded;
+            interrupt_all(index, {.error = *slot.terminal});
+        }
+
+        void interrupt_all(const std::uint32_t index, const detail::WaitOutcome reason) noexcept {
+            // Detaching a parked wait never unlinks it. A receiver stop still wins over expiry.
+            for (Wait* wait = slots_[index].active; wait != nullptr; wait = wait->next_active) {
+                if (!wait->outcome.stopped) {
+                    interrupt(*wait, reason);
+                }
+            }
+            tcp_.connection(index).abort();
+        }
+
+        /// A running visit finishes on its current stack. Only a parked wait needs a new queue entry.
+        void interrupt(Wait& wait, const detail::WaitOutcome reason) noexcept {
+            switch (wait.phase) {
+                case Phase::Parked:
+                    queue(wait, reason);
+                    return;
+                case Phase::ResumeQueued:
+                case Phase::CompletionQueued:
+                    wait.phase   = Phase::CompletionQueued;
+                    wait.outcome = reason;
+                    return;
+                case Phase::Running:
+                    wait.outcome = reason;
+                    return;
+                case Phase::Idle:
+                case Phase::Completed:
+                    return;
+            }
         }
 
         static void link(Slot& slot, detail::StreamWait& wait) noexcept {
@@ -488,10 +540,12 @@ namespace aloe::runtime {
                 }
             }
             if (const auto terminal = detail::terminal_error(events)) {
-                slot.terminal = terminal;
-                if (slot.waits[kind_index(detail::WaitKind::Connected)] != nullptr) {
-                    context_.timers().cancel(slot.deadline);  // selecting a connect result ends its deadline
+                clear_deadline(c.index());
+                // The Closed event produced by our own abort must not hide the deadline.
+                if (slot.terminal == stream::Error::DeadlineExceeded) {
+                    return;
                 }
+                slot.terminal = terminal;
                 for (std::size_t kind = 0; kind < detail::slot_wait_kinds; ++kind) {
                     if (detail::StreamWait* wait = slot.waits[kind]) {
                         queue(*wait,
