@@ -6,6 +6,7 @@
 #include <aloe/stream>
 #include <chrono>
 #include <cstdlib>
+#include <expected>
 #include <print>
 #include <ranges>
 #include <stdexcept>
@@ -18,49 +19,54 @@ namespace {
 
     constexpr std::string_view greeting = "welcome";
 
-    aloe::runtime::task<void> serve(demo::Stack::StreamsType& streams) {
-        auto stream = co_await streams.accept(demo::peer.port);
-        if (!stream || !(co_await stream->send(demo::bytes(greeting))) || !(co_await stream->close())) {
-            throw std::runtime_error{"greeting failed"};
+    aloe::runtime::task<demo::SessionResult> serve(demo::Stack::StreamsType& streams) {
+        auto accepted = co_await streams.accept(demo::peer.port);
+        if (!accepted) {
+            co_return std::unexpected{accepted.error()};
         }
+        auto& stream = *accepted;
+        if (auto sent = co_await stream.send(demo::bytes(greeting)); !sent) {
+            co_return std::unexpected{sent.error()};
+        }
+        co_return co_await stream.close();
     }
 
-    aloe::runtime::task<void> connect_with_retry(demo::Stack::StreamsType& streams,
-                                                 const aloe::runtime::Scheduler scheduler) {
+    aloe::runtime::task<demo::SessionResult> connect_with_retry(demo::Stack::StreamsType& streams,
+                                                                const aloe::runtime::Scheduler scheduler) {
         constexpr int attempts = 3;
-        for (int attempt = 1; attempt <= attempts; ++attempt) {
+        for (int attempt = 1;; ++attempt) {
             // An expired deadline completes stopped. Convert it to an empty
             // optional here so the task can decide whether to try again.
             auto opened =
                 co_await aloe::execution::ex::stopped_as_optional(streams.connect(demo::peer, scheduler.now() + 100ms));
             if (scheduler.context().stop_requested()) {
-                co_return;  // Shard shutdown also stops an outstanding connect.
+                co_return demo::SessionResult{};  // Shard shutdown also stops an outstanding connect.
             }
             if (opened && *opened) {
                 auto& stream = **opened;
                 stream.set_deadline(scheduler.now() + 1s);
-                if (!(co_await stream.wait_readable(greeting.size()))) {
-                    throw std::runtime_error{"incomplete greeting"};
+                if (auto ready = co_await stream.wait_readable(greeting.size()); !ready) {
+                    co_return std::unexpected{ready.error()};
                 }
                 if (!std::ranges::equal(stream.unread() | std::views::join, demo::bytes(greeting))) {
                     throw std::runtime_error{"wrong greeting"};
                 }
                 stream.consume(greeting.size());
-                if (!(co_await stream.close())) {
-                    throw std::runtime_error{"close failed"};
+                auto closed = co_await stream.close();
+                if (closed) {
+                    std::println("attempt {} received {}", attempt, greeting);
                 }
-                std::println("attempt {} received {}", attempt, greeting);
-                co_return;
+                co_return closed;
             }
             if (opened && opened->error() != aloe::stream::Error::Refused) {
-                throw std::runtime_error{"permanent connect failure"};
+                co_return std::unexpected{opened->error()};
             }
             std::println("attempt {} {}", attempt, opened ? "refused" : "timed out");
-            if (attempt < attempts) {
-                co_await scheduler.schedule_after(attempt * 50ms);
+            if (attempt == attempts) {
+                co_return std::unexpected{opened ? opened->error() : aloe::stream::Error::TimedOut};
             }
+            co_await scheduler.schedule_after(attempt * 50ms);
         }
-        throw std::runtime_error{"retry limit reached"};
     }
 }  // namespace
 

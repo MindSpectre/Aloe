@@ -53,6 +53,7 @@ class Examples(unittest.TestCase):
         result = run(reconnect, "--outage", success=False)
         self.assertEqual(result.stdout.count(b"timed out"), 3)
         self.assertNotIn(b"received welcome", result.stdout)
+        self.assertIn(b"timed out", result.stderr)
 
 
 if __name__ == "__main__":

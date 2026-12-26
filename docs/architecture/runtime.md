@@ -372,17 +372,24 @@ When the task resumes it sees the chunks currently available, including bytes th
 arrived after the first wake. An empty successful view means that the peer has
 finished sending and the queue is empty. A reset is still an error.
 
+In a task returning `std::expected<void, aloe::stream::Error>`, check the result
+before inspecting the view.
+
 ```cpp
 for (;;) {
-    const auto input = (co_await stream.read()).value();
-    if (input.empty()) {
+    const auto input = co_await stream.read();
+    if (!input) {
+        co_return std::unexpected{input.error()};
+    }
+    if (input->empty()) {
         break;
     }
-    for (auto chunk : input) {
+    for (auto chunk : *input) {
         decoder.push(chunk);
     }
-    stream.consume(input.size_bytes());
+    stream.consume(input->size_bytes());
 }
+co_return co_await stream.close();
 ```
 
 The view and its spans expire on consume, another TCP input pass or release.
@@ -391,11 +398,13 @@ leaves a suffix, a new read can return that suffix immediately. A parser that
 needs more bytes to progress can use `wait_readable(n)` for a larger threshold.
 Use only one reader, including any handler operations.
 
-The HTTP example calls `.value()` at the point where a stream failure ends the
-session. That throws `std::bad_expected_access<stream::Error>` on failure. The
+The [HTTP example](../../examples/http_get/http_get.cpp) propagates a failed
+operation to its caller with `std::unexpected`. The
 [reconnect example](../../examples/reconnecting_client/reconnecting_client.cpp)
-checks errors instead because the reason determines whether it retries. Stopped
-completions still bypass the value channel in both cases.
+checks the reason to decide whether to retry. A stopped completion bypasses
+the value channel. A task that returns an `unexpected` completes with a value,
+so a caller using `spawn` must observe that result before the scope discards it.
+The [demo host](../../examples/support/demo_network.hpp) uses `then` for this.
 
 ### Direct receive
 

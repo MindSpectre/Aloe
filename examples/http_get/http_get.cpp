@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include <demo_network.hpp>
@@ -30,50 +31,68 @@ namespace {
 
     // The request buffer lives through send(). The response outlives the stream
     // so output to a potentially slow terminal happens outside the shard.
-    aloe::runtime::task<void> get(auto& streams,
-                                  const aloe::runtime::Scheduler scheduler,
-                                  const aloe::tcp::Endpoint peer,
-                                  const std::string& request,
-                                  std::string& reply) {
+    aloe::runtime::task<demo::SessionResult> get(auto& streams,
+                                                 const aloe::runtime::Scheduler scheduler,
+                                                 const aloe::tcp::Endpoint peer,
+                                                 const std::string& request,
+                                                 std::string& reply) {
         const auto until = scheduler.now() + 5s;
-        auto stream      = (co_await streams.connect(peer, until)).value();
+        auto opened      = co_await streams.connect(peer, until);
+        if (!opened) {
+            co_return std::unexpected{opened.error()};
+        }
+        auto& stream = *opened;
         stream.set_deadline(until);
-        (co_await stream.send(demo::bytes(request))).value();
+        if (auto sent = co_await stream.send(demo::bytes(request)); !sent) {
+            co_return std::unexpected{sent.error()};
+        }
         for (;;) {
-            const auto input = (co_await stream.read()).value();
-            if (input.empty()) {
+            const auto input = co_await stream.read();
+            if (!input) {
+                co_return std::unexpected{input.error()};
+            }
+            if (input->empty()) {
                 break;
             }
             // A TCP span may end anywhere, even in the middle of a header.
-            for (const auto chunk : input) {
+            for (const auto chunk : *input) {
                 if (chunk.size() > 1024 * 1024 - reply.size()) {
                     throw std::runtime_error{"response exceeds 1 MiB"};
                 }
                 reply.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
             }
-            stream.consume(input.size_bytes());
+            stream.consume(input->size_bytes());
         }
-        (co_await stream.close()).value();
+        co_return co_await stream.close();
     }
 
     // A local peer checks the request, then splits the reply in the middle of a header.
-    aloe::runtime::task<void> serve(demo::Stack::StreamsType& streams) {
+    aloe::runtime::task<demo::SessionResult> serve(demo::Stack::StreamsType& streams) {
         constexpr std::string_view expected = "GET /quote HTTP/1.0\r\nHost: venue.test\r\nConnection: close\r\n\r\n";
-        auto stream                         = co_await streams.accept(demo::peer.port);
-        if (!stream || !(co_await stream->wait_readable(expected.size()))) {
-            throw std::runtime_error{"missing GET"};
+        auto accepted                       = co_await streams.accept(demo::peer.port);
+        if (!accepted) {
+            co_return std::unexpected{accepted.error()};
         }
-        if (!std::ranges::equal(stream->unread() | std::views::join, demo::bytes(expected))) {
+        auto& stream = *accepted;
+        if (auto ready = co_await stream.wait_readable(expected.size()); !ready) {
+            co_return std::unexpected{ready.error()};
+        }
+        if (!std::ranges::equal(stream.unread() | std::views::join, demo::bytes(expected))) {
             throw std::runtime_error{"unexpected request"};
         }
-        stream->consume(expected.size());
+        stream.consume(expected.size());
         constexpr std::string_view body = "{\"symbol\":\"ALOE\",\"price\":10125}\n";
         const auto rest = std::format("Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.size(), body);
-        if (!(co_await stream->send(demo::bytes("HTTP/1.0 200 OK\r\nContent-"))) ||
-            !(co_await stream->wait_acked(stream->committed())) || !(co_await stream->send(demo::bytes(rest))) ||
-            !(co_await stream->close())) {
-            throw std::runtime_error{"demo response failed"};
+        if (auto sent = co_await stream.send(demo::bytes("HTTP/1.0 200 OK\r\nContent-")); !sent) {
+            co_return std::unexpected{sent.error()};
         }
+        if (auto acked = co_await stream.wait_acked(stream.committed()); !acked) {
+            co_return acked;
+        }
+        if (auto sent = co_await stream.send(demo::bytes(rest)); !sent) {
+            co_return std::unexpected{sent.error()};
+        }
+        co_return co_await stream.close();
     }
 
     bool fetch(const http::Options& options, const std::string& request, std::string& reply) {
@@ -94,9 +113,13 @@ namespace {
         runtime.start();
         const auto scheduler = runtime.scheduler(0);
         // Only the caller waits. The shard keeps receiving packets and running timers.
-        return aloe::execution::ex::sync_wait(
-                   aloe::execution::ex::starts_on(scheduler, get(streams, scheduler, options.peer, request, reply)))
-            .has_value();
+        const auto completed = aloe::execution::ex::sync_wait(
+            aloe::execution::ex::starts_on(scheduler, get(streams, scheduler, options.peer, request, reply)));
+        if (!completed) {
+            std::println(stderr, "request stopped");
+            return false;
+        }
+        return demo::check(std::get<0>(*completed));
     }
 }  // namespace
 
@@ -121,7 +144,6 @@ int main(int argc, char** argv) {
             std::format("GET {} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n", options.path, options.host);
         std::string reply;
         if (!fetch(options, request, reply)) {
-            std::println(stderr, "request stopped or demo failed");
             return EXIT_FAILURE;
         }
         if (!reply.starts_with("HTTP/") || !reply.contains("\r\n\r\n")) {
@@ -133,22 +155,6 @@ int main(int argc, char** argv) {
             return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
-    } catch (const std::bad_expected_access<aloe::stream::Error>& failure) {
-        using Error = aloe::stream::Error;
-        switch (failure.error()) {
-            case Error::NeighbourUnresolved:
-                std::println(stderr, "neighbour unresolved (check the next hop)");
-                break;
-            case Error::NoRoute:
-                std::println(stderr, "no route");
-                break;
-            case Error::Refused:
-                std::println(stderr, "connection refused");
-                break;
-            default:
-                std::println(stderr, "stream error {}", static_cast<int>(failure.error()));
-        }
-        return EXIT_FAILURE;
     } catch (const std::exception& error) {
         std::println(stderr, "{}", error.what());
         return EXIT_FAILURE;

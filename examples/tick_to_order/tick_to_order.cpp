@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <expected>
 #include <print>
 #include <span>
 #include <stdexcept>
@@ -131,37 +132,50 @@ namespace {
 
     enum class Mode { Brick, Queued, Persistent };
 
-    aloe::runtime::task<void> trade(demo::Host& client, Trader& trader, const Mode mode) {
-        auto stream = (co_await client.streams().connect(demo::peer)).value();
+    aloe::runtime::task<demo::SessionResult> trade(demo::Host& client, Trader& trader, const Mode mode) {
+        auto opened = co_await client.streams().connect(demo::peer);
+        if (!opened) {
+            co_return std::unexpected{opened.error()};
+        }
+        auto& stream = *opened;
         if (mode == Mode::Persistent) {
             auto on_tick = [&trader](auto& connection, Bytes bytes) noexcept {
                 return trader.consume(connection, bytes);
             };
-            (co_await stream.receive_each(aloe::runtime::RetryWhenWritable{order_size}, on_tick)).value();
+            auto received = co_await stream.receive_each(aloe::runtime::RetryWhenWritable{order_size}, on_tick);
+            if (!received) {
+                co_return received;
+            }
         } else {
             for (;;) {
-                const auto input = (co_await stream.read()).value();
-                if (input.empty()) {
+                const auto input = co_await stream.read();
+                if (!input) {
+                    co_return std::unexpected{input.error()};
+                }
+                if (input->empty()) {
                     break;
                 }
-                const auto bytes   = input.front();
+                const auto bytes   = input->front();
                 const auto used    = trader.consume(stream, bytes);
                 const bool blocked = used < bytes.size();
                 stream.consume(used);
                 if (blocked) {
-                    (co_await stream.wait_writable(order_size)).value();
+                    if (auto credit = co_await stream.wait_writable(order_size); !credit) {
+                        co_return std::unexpected{credit.error()};
+                    }
                     co_await client.scheduler().schedule();
                 }
             }
         }
-        (co_await stream.close()).value();
+        co_return co_await stream.close();
     }
 
-    aloe::runtime::task<void> feed(demo::Stack::StreamsType& streams) {
-        auto stream = co_await streams.accept(demo::peer.port);
-        if (!stream) {
-            throw std::runtime_error{"accept failed"};
+    aloe::runtime::task<demo::SessionResult> feed(demo::Stack::StreamsType& streams) {
+        auto accepted = co_await streams.accept(demo::peer.port);
+        if (!accepted) {
+            co_return std::unexpected{accepted.error()};
         }
+        auto& stream = *accepted;
         std::array<std::byte, 4 * tick_size> ticks{};
         for (std::size_t i = 0; i < ticks.size(); ++i) {
             ticks[i] = static_cast<std::byte>(1 + i / tick_size);
@@ -181,20 +195,20 @@ namespace {
         };
         std::size_t verified = 0;
         for (const auto& [part, orders] : writes) {
-            if (!(co_await stream->send(part))) {
-                throw std::runtime_error{"feed send failed"};
+            if (auto sent = co_await stream.send(part); !sent) {
+                co_return std::unexpected{sent.error()};
             }
             if (orders == 0) {
-                if (!(co_await stream->wait_acked(stream->committed()))) {
-                    throw std::runtime_error{"split tick was not acknowledged"};
+                if (auto acked = co_await stream.wait_acked(stream.committed()); !acked) {
+                    co_return acked;
                 }
                 continue;
             }
             const auto expected = orders * order_size;
-            if (!(co_await stream->wait_readable(expected))) {
-                throw std::runtime_error{"missing order"};
+            if (auto ready = co_await stream.wait_readable(expected); !ready) {
+                co_return std::unexpected{ready.error()};
             }
-            for (const auto chunk : stream->unread()) {
+            for (const auto chunk : stream.unread()) {
                 for (const auto byte : chunk) {
                     if (byte != static_cast<std::byte>(1 + verified / order_size)) {
                         throw std::runtime_error{"wrong order ID"};
@@ -202,11 +216,12 @@ namespace {
                     ++verified;
                 }
             }
-            stream->consume(stream->unread().size_bytes());
+            stream.consume(stream.unread().size_bytes());
         }
-        if (verified != 4 * order_size || !(co_await stream->close())) {
+        if (verified != 4 * order_size) {
             throw std::runtime_error{"incomplete exchange"};
         }
+        co_return co_await stream.close();
     }
 
     bool run(const Mode mode, const std::string_view name) {

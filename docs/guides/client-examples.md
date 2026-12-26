@@ -54,8 +54,10 @@ The local server checks the request and sends a JSON quote. It splits a header a
 two writes, waiting for the first ACK in between. The client drains every readable
 chunk before it waits again. The read borrows the queued packet data. This
 application explicitly copies it into a string to print after the stream closes.
-An empty read marks EOF. The client uses `.value()` to handle terminal failures
-at one boundary. See the [runtime comparison](../benchmarks/runtime-contract.md).
+An empty successful read marks EOF. The task checks each stream result and
+returns the first transport error to the caller. A successful `send` reports
+the full byte count, which this client can ignore after checking for failure.
+See the [runtime comparison](../benchmarks/runtime-contract.md).
 
 ```text
 HTTP/1.0 200 OK
@@ -117,5 +119,8 @@ and exits with status 1.
 The example converts the stopped completion into an empty optional. Its only source of
 stop during a normal attempt is the deadline. A service that also requests cancellation
 must account for that before retrying. Refusal can be retried, while other stream errors
-end this example. Backoff is 50 ms and then 100 ms. The client retries only the open.
+end this example. Backoff is 50 ms and then 100 ms. After the last attempt the
+example reports `Refused` for a refusal or `TimedOut` for an expired deadline.
+This conversion belongs to the retry loop. The runtime still delivers deadline
+expiry through the stopped channel. The client retries only the open.
 An application that has already sent a request needs its own rule for replay.

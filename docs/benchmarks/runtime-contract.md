@@ -6,8 +6,8 @@ established connection the latter cost **one extra instruction per queued read**
 **zero extra instructions for a read followed by an awaited send**. Both paths had
 the same median latency to transmit in those comparisons.
 
-See the [HTTP client](../../examples/http_get/http_get.cpp) for the exception path and
-the [echo client](../../examples/tcp_echo_tasks/tcp_echo_tasks.cpp) for explicit checks.
+The [HTTP client](../../examples/http_get/http_get.cpp) and
+[echo client](../../examples/tcp_echo_tasks/tcp_echo_tasks.cpp) now check results explicitly.
 The [reconnecting client](../../examples/reconnecting_client/reconnecting_client.cpp)
 inspects the error because the outcome determines whether to try again.
 

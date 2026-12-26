@@ -71,7 +71,10 @@ The move-only `Stream` releases on destruction. Use its owner for cancellation, 
 They can complete inline and deliver `std::expected<T, stream::Error>`. Cancellation and deadlines use
 the stopped channel. A selected connect result wins over a deadline that has yet to fire. Park one wait
 per kind and one accept per listener. `send` shares the writable wait and borrows its input through
-completion. Success means all bytes were committed. `close` shares the closed wait.
+completion. `send(bytes)` returns `std::expected<std::size_t, stream::Error>`.
+Success reports the full committed byte count. A failure can follow a partial
+commit, so retrying the whole buffer can duplicate data. `close()` returns
+`std::expected<void, stream::Error>` and shares the closed wait.
 The [receive handlers](runtime.md#direct-receive) share the readable wait. A fully consumed span can
 leave `receive_each` armed. Releasing the owner stops active waits and invalidates unstarted
 connection-bound senders. Cancellation preserves a committed reply and the consumed prefix.

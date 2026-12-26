@@ -1,12 +1,15 @@
 #pragma once
 
 #include <aloe/core>
+#include <aloe/execution>
 #include <aloe/fabric>
 #include <aloe/net>
 #include <aloe/runtime>
+#include <aloe/stream>
 #include <aloe/tcp>
 #include <chrono>
 #include <cstdio>
+#include <expected>
 #include <print>
 #include <span>
 #include <string_view>
@@ -31,7 +34,36 @@ namespace demo {
         return std::as_bytes(std::span{text});
     }
 
-    using Stack = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
+    using Stack         = aloe::runtime::TcpStack<aloe::fabric::Port, aloe::tcp::NewReno, aloe::net::StaticNeighbours>;
+    using SessionResult = std::expected<void, aloe::stream::Error>;
+
+    // Report a transport failure once, at the boundary of the example.
+    inline bool check(const SessionResult& result) {
+        if (result) {
+            return true;
+        }
+        using Error = aloe::stream::Error;
+        switch (result.error()) {
+            case Error::NeighbourUnresolved:
+                std::println(stderr, "neighbour unresolved (check the next hop)");
+                break;
+            case Error::NoRoute:
+                std::println(stderr, "no route");
+                break;
+            case Error::Refused:
+                std::println(stderr, "connection refused");
+                break;
+            case Error::TimedOut:
+                std::println(stderr, "connection timed out");
+                break;
+            case Error::Reset:
+                std::println(stderr, "connection reset");
+                break;
+            default:
+                std::println(stderr, "stream error {}", static_cast<int>(result.error()));
+        }
+        return false;
+    }
 
     class Host {
     public:
@@ -63,9 +95,15 @@ namespace demo {
             }
         }
 
-        void spawn(aloe::runtime::task<void> task) {
+        void spawn(aloe::runtime::task<SessionResult> task) {
             const aloe::runtime::ShardContext::Current current{shard_.context()};
-            shard_.scheduler().spawn(std::move(task));
+            // A returned unexpected still counts as a completed task in the scope.
+            auto observe = [this](const SessionResult& result) {
+                if (!check(result)) {
+                    session_failed_ = true;
+                }
+            };
+            shard_.scheduler().spawn(std::move(task) | aloe::execution::ex::then(observe));
         }
 
         auto& streams() noexcept {
@@ -86,10 +124,11 @@ namespace demo {
 
         [[nodiscard]] bool failed() const noexcept {
             const auto& counters = shard_.context().counters();
-            return counters.tasks_failed != 0 || counters.tasks_stopped != 0;
+            return session_failed_ || counters.tasks_failed != 0 || counters.tasks_stopped != 0;
         }
 
     private:
+        bool session_failed_ = false;
         aloe::runtime::Shard<aloe::fabric::Port, Stack> shard_;
     };
 
