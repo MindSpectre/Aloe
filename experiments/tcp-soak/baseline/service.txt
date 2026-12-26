@@ -1,0 +1,4 @@
+2026-12-26T19:27:26+03:00 churn exit 2 or missing final checks, see churn.err and churn.csv
+2026-12-26T22:05:02+03:00 asan exit 2 or missing final checks, see asan.err and asan.csv
+FAILED 2026-12-27T01:18:15+03:00
+/usr/bin/python3 failed with exit status 1.

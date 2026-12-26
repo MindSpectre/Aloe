@@ -1,0 +1,359 @@
+t=80 c->s seq=77830 ack=75296 data=1448 wnd=11584
+t=81 c->s seq=83984 ack=75296 data=0 wnd=11584
+t=81 c->s seq=83984 ack=75296 data=1448 wnd=11584
+t=81 c->s seq=83984 ack=75296 data=0 wnd=11584
+t=81 c->s seq=86880 ack=75296 data=724 wnd=11584
+t=81 dropped_oow_delta=1 burst_count=4
+t=81 s->c seq=75296 ack=83984 data=1448 wnd=8507
+t=82 s->c seq=80907 ack=83984 data=0 wnd=8507
+t=82 dropped_oow_delta=1 burst_count=7
+t=83 c->s seq=87604 ack=75296 data=0 wnd=11584
+t=83 c->s seq=87604 ack=75296 data=1448 wnd=11584
+t=83 c->s seq=89052 ack=75296 data=1086 wnd=11584
+t=84 s->c seq=80907 ack=83984 data=0 wnd=8507
+t=85 c->s seq=90138 ack=76744 data=0 wnd=10136
+t=85 s->c seq=80907 ack=87604 data=543 wnd=4887
+t=85 s->c seq=81450 ack=87604 data=543 wnd=4887
+t=85 s->c seq=80907 ack=86880 data=0 wnd=5611
+t=85 s->c seq=76744 ack=83984 data=1086 wnd=8507
+t=86 c->s seq=90138 ack=76744 data=1448 wnd=11584
+t=87 c->s seq=83984 ack=76744 data=1448 wnd=11584
+t=87 s->c seq=81993 ack=90138 data=905 wnd=2353
+t=88 s->c seq=85432 ack=91586 data=0 wnd=2896
+t=88 dropped_oow_delta=1 burst_count=3
+t=89 c->s seq=91586 ack=76744 data=0 wnd=11584
+t=89 c->s seq=91586 ack=76744 data=0 wnd=11584
+t=89 c->s seq=91586 ack=81993 data=0 wnd=6335
+t=89 c->s seq=91586 ack=81993 data=905 wnd=11584
+t=89 c->s seq=92491 ack=82898 data=1448 wnd=10679
+t=89 s->c seq=83984 ack=90138 data=1448 wnd=4344
+t=89 s->c seq=82898 ack=90138 data=1086 wnd=4344
+t=90 c->s seq=94482 ack=82898 data=0 wnd=10679
+t=90 dropped_oow_delta=2 burst_count=5
+t=92 c->s seq=93939 ack=82898 data=543 wnd=10679
+t=93 c->s seq=94482 ack=85432 data=0 wnd=8145
+t=93 s->c seq=85432 ack=93939 data=1448 wnd=3077
+t=93 s->c seq=87604 ack=93939 data=905 wnd=4525
+t=93 s->c seq=86880 ack=93939 data=724 wnd=4525
+t=94 c->s seq=97378 ack=88509 data=1086 wnd=11584
+t=94 s->c seq=88509 ack=93939 data=543 wnd=6154
+t=94 s->c seq=89052 ack=93939 data=905 wnd=6154
+t=94 dropped_oow_delta=1 burst_count=6
+t=95 c->s seq=99912 ack=89957 data=181 wnd=11584
+t=95 s->c seq=93939 ack=94482 data=181 wnd=11041
+t=96 s->c seq=89957 ack=94482 data=181 wnd=7059
+t=96 s->c seq=90138 ack=94482 data=181 wnd=7059
+t=96 s->c seq=82898 ack=94482 data=1086 wnd=7059
+t=97 c->s seq=94482 ack=88509 data=1448 wnd=11584
+t=97 c->s seq=94482 ack=88509 data=0 wnd=8507
+t=97 c->s seq=95930 ack=88509 data=1448 wnd=11584
+t=97 c->s seq=94482 ack=86880 data=0 wnd=6697
+t=97 dropped_oow_delta=2 burst_count=4
+t=97 s->c seq=90319 ack=94482 data=724 wnd=7059
+t=98 c->s seq=98464 ack=89957 data=1448 wnd=11584
+t=98 s->c seq=92491 ack=94482 data=1448 wnd=8688
+t=98 s->c seq=91586 ack=94482 data=905 wnd=8688
+t=98 s->c seq=91043 ack=94482 data=0 wnd=7059
+t=98 dropped_oow_delta=2 burst_count=10
+t=99 c->s seq=100093 ack=89957 data=0 wnd=11584
+t=99 c->s seq=101541 ack=89957 data=543 wnd=11584
+t=99 c->s seq=100093 ack=89957 data=1448 wnd=11584
+t=99 s->c seq=94120 ack=94482 data=362 wnd=11041
+t=99 s->c seq=94120 ack=94482 data=0 wnd=11041
+t=100 c->s seq=102084 ack=90319 data=0 wnd=11222
+t=100 c->s seq=102084 ack=90138 data=0 wnd=11403
+t=100 c->s seq=102084 ack=90319 data=0 wnd=11222
+step=100 last_progress=100 sent=103351 read=96111 echoed=91043 timer_counts=4,3 firings=51 probes=0 packets=1261
+ client state=3 rxwindow=10498 unread=0 reordered=2896 n_ooo=4 write=0 una=8869 queued=9 flight=7602 sacked=1267 lost=0 rto_ms=207 retries=0 probing=0 recovery=0 cwnd=7602
+ server state=3 rxwindow=5068 unread=5973 reordered=0 n_ooo=0 write=0 una=5792 queued=9 flight=5611 sacked=181 lost=0 rto_ms=206 retries=0 probing=0 recovery=0 cwnd=5611
+t=101 c->s seq=102084 ack=91043 data=0 wnd=10498
+t=101 s->c seq=94482 ack=98464 data=0 wnd=7059
+t=101 s->c seq=94482 ack=95930 data=0 wnd=9593
+t=101 s->c seq=94482 ack=98464 data=1086 wnd=7059
+t=102 c->s seq=102084 ack=91043 data=0 wnd=10498
+t=102 c->s seq=102084 ack=91043 data=1086 wnd=10498
+t=102 c->s seq=102084 ack=91043 data=0 wnd=10498
+t=102 c->s seq=104799 ack=91043 data=724 wnd=10498
+t=102 dropped_oow_delta=2 burst_count=10
+t=102 s->c seq=95568 ack=100093 data=0 wnd=7059
+t=102 dropped_oow_delta=1 burst_count=4
+t=103 c->s seq=103170 ack=91043 data=181 wnd=10498
+t=103 c->s seq=103170 ack=91043 data=0 wnd=10498
+t=103 dropped_oow_delta=1 burst_count=2
+t=103 s->c seq=95568 ack=100093 data=0 wnd=7059
+t=103 s->c seq=95568 ack=102084 data=0 wnd=5068
+t=103 s->c seq=89957 ack=100093 data=181 wnd=7059
+t=104 s->c seq=95568 ack=102084 data=362 wnd=5068
+t=104 s->c seq=95930 ack=102084 data=181 wnd=5068
+t=105 c->s seq=103351 ack=91043 data=1448 wnd=10498
+t=105 c->s seq=105523 ack=91043 data=0 wnd=10498
+t=105 s->c seq=96111 ack=102084 data=724 wnd=5068
+t=106 c->s seq=105523 ack=91043 data=1448 wnd=10498
+t=106 c->s seq=106971 ack=91043 data=181 wnd=10498
+t=106 s->c seq=96835 ack=103170 data=0 wnd=3982
+t=106 s->c seq=98464 ack=103170 data=724 wnd=5792
+t=106 s->c seq=97378 ack=103170 data=1086 wnd=5792
+t=106 s->c seq=96835 ack=103170 data=543 wnd=3982
+t=107 c->s seq=107152 ack=91043 data=0 wnd=10498
+t=107 c->s seq=108962 ack=91043 data=0 wnd=10498
+t=107 s->c seq=99188 ack=103351 data=0 wnd=7421
+t=108 c->s seq=107152 ack=91043 data=0 wnd=10498
+t=108 s->c seq=91043 ack=103351 data=543 wnd=7421
+t=109 c->s seq=107152 ack=91043 data=0 wnd=10498
+t=109 c->s seq=110772 ack=99188 data=0 wnd=0
+sender port=32781 wnd=10498 offered=0 seq_vs_wl1=1810 ack_vs_wl2=8145 ack_vs_una=0
+t=109 s->c seq=99188 ack=105523 data=0 wnd=5249
+t=110 c->s seq=107152 ack=91043 data=1448 wnd=10498
+t=110 c->s seq=108600 ack=91043 data=362 wnd=10498
+t=111 c->s seq=110410 ack=91043 data=362 wnd=10498
+t=111 c->s seq=108962 ack=91043 data=1448 wnd=10498
+t=111 dropped_oow_delta=1 burst_count=2
+t=112 c->s seq=110772 ack=99188 data=0 wnd=11584
+t=112 dropped_oow_delta=1 burst_count=1
+t=114 s->c seq=99188 ack=108600 data=0 wnd=2172
+t=115 s->c seq=99188 ack=108962 data=0 wnd=0
+t=115 s->c seq=99188 ack=108962 data=0 wnd=0
+t=136 c->s seq=110410 ack=99188 data=362 wnd=11584
+t=136 dropped_oow_delta=1 burst_count=1
+t=140 s->c seq=99188 ack=108962 data=0 wnd=0
+t=320 s->c seq=99187 ack=108962 data=0 wnd=0
+t=320 dropped_oow_delta=1 burst_count=1
+t=345 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=345 dropped_oow_delta=1 burst_count=1
+t=349 s->c seq=99188 ack=108962 data=0 wnd=0
+step=350 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=2,1 firings=57 probes=2 packets=1303
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=416 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+step=500 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=65 probes=2 packets=1358
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=416 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+t=734 s->c seq=99187 ack=108962 data=0 wnd=0
+t=734 dropped_oow_delta=1 burst_count=1
+t=738 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=762 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=762 dropped_oow_delta=1 burst_count=1
+t=766 s->c seq=99188 ack=108962 data=0 wnd=0
+step=1000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=67 probes=3 packets=1363
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=833 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+t=1561 s->c seq=99187 ack=108962 data=0 wnd=0
+t=1561 dropped_oow_delta=1 burst_count=1
+t=1562 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1596 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1596 dropped_oow_delta=1 burst_count=1
+t=1600 s->c seq=99188 ack=108962 data=0 wnd=0
+t=3214 s->c seq=99187 ack=108962 data=0 wnd=0
+t=3214 dropped_oow_delta=1 burst_count=1
+t=3218 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=3263 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=3263 dropped_oow_delta=1 burst_count=1
+t=3267 s->c seq=99188 ack=108962 data=0 wnd=0
+step=5000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=71 probes=5 packets=1371
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=3332 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+t=6515 s->c seq=99187 ack=108962 data=0 wnd=0
+t=6515 dropped_oow_delta=1 burst_count=1
+t=6516 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=6593 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=6593 dropped_oow_delta=1 burst_count=1
+t=6593 s->c seq=99188 ack=108962 data=0 wnd=0
+step=10000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=73 probes=6 packets=1375
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=6664 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+t=13125 s->c seq=99187 ack=108962 data=0 wnd=0
+t=13125 dropped_oow_delta=1 burst_count=1
+t=13126 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=13258 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=13258 dropped_oow_delta=1 burst_count=1
+t=13258 s->c seq=99188 ack=108962 data=0 wnd=0
+t=26344 s->c seq=99187 ack=108962 data=0 wnd=0
+t=26344 dropped_oow_delta=1 burst_count=1
+t=26345 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=26587 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=26587 dropped_oow_delta=1 burst_count=1
+t=26587 s->c seq=99188 ack=108962 data=0 wnd=0
+step=30000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=77 probes=8 packets=1383
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=26656 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+t=52782 s->c seq=99187 ack=108962 data=0 wnd=0
+t=52782 dropped_oow_delta=1 burst_count=1
+t=52783 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=53244 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=53244 dropped_oow_delta=1 burst_count=1
+t=53244 s->c seq=99188 ack=108962 data=0 wnd=0
+step=60000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=79 probes=9 packets=1387
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=53312 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+t=105657 s->c seq=99187 ack=108962 data=0 wnd=0
+t=105657 dropped_oow_delta=1 burst_count=1
+t=105658 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=106557 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=106557 dropped_oow_delta=1 burst_count=1
+t=106557 s->c seq=99188 ack=108962 data=0 wnd=0
+step=120000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=81 probes=10 packets=1391
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=106625 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+step=200000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=81 probes=10 packets=1391
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=106625 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+step=200001 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=81 probes=10 packets=1391
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=106625 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+t=211407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=211407 dropped_oow_delta=1 burst_count=1
+t=211408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=213183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=213183 dropped_oow_delta=1 burst_count=1
+t=213183 s->c seq=99188 ack=108962 data=0 wnd=0
+step=300000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=83 probes=11 packets=1395
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=120000 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+t=331407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=331407 dropped_oow_delta=1 burst_count=1
+t=331408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=333183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=333183 dropped_oow_delta=1 burst_count=1
+t=333183 s->c seq=99188 ack=108962 data=0 wnd=0
+t=451407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=451407 dropped_oow_delta=1 burst_count=1
+t=451408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=453183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=453183 dropped_oow_delta=1 burst_count=1
+t=453183 s->c seq=99188 ack=108962 data=0 wnd=0
+t=571407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=571407 dropped_oow_delta=1 burst_count=1
+t=571408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=573183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=573183 dropped_oow_delta=1 burst_count=1
+t=573183 s->c seq=99188 ack=108962 data=0 wnd=0
+step=600000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=89 probes=14 packets=1407
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=120000 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+t=691407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=691407 dropped_oow_delta=1 burst_count=1
+t=691408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=693183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=693183 dropped_oow_delta=1 burst_count=1
+t=693183 s->c seq=99188 ack=108962 data=0 wnd=0
+t=811407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=811407 dropped_oow_delta=1 burst_count=1
+t=811408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=813183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=813183 dropped_oow_delta=1 burst_count=1
+t=813183 s->c seq=99188 ack=108962 data=0 wnd=0
+t=931407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=931407 dropped_oow_delta=1 burst_count=1
+t=931408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=933183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=933183 dropped_oow_delta=1 burst_count=1
+t=933183 s->c seq=99188 ack=108962 data=0 wnd=0
+t=1051407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=1051407 dropped_oow_delta=1 burst_count=1
+t=1051408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1053183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1053183 dropped_oow_delta=1 burst_count=1
+t=1053183 s->c seq=99188 ack=108962 data=0 wnd=0
+t=1171407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=1171407 dropped_oow_delta=1 burst_count=1
+t=1171408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1173183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1173183 dropped_oow_delta=1 burst_count=1
+t=1173183 s->c seq=99188 ack=108962 data=0 wnd=0
+step=1200000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=99 probes=19 packets=1427
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=120000 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+t=1291407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=1291407 dropped_oow_delta=1 burst_count=1
+t=1291408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1293183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1293183 dropped_oow_delta=1 burst_count=1
+t=1293183 s->c seq=99188 ack=108962 data=0 wnd=0
+t=1411407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=1411407 dropped_oow_delta=1 burst_count=1
+t=1411408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1413183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1413183 dropped_oow_delta=1 burst_count=1
+t=1413183 s->c seq=99188 ack=108962 data=0 wnd=0
+t=1531407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=1531407 dropped_oow_delta=1 burst_count=1
+t=1531408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1533183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1533183 dropped_oow_delta=1 burst_count=1
+t=1533183 s->c seq=99188 ack=108962 data=0 wnd=0
+t=1651407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=1651407 dropped_oow_delta=1 burst_count=1
+t=1651408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1653183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1653183 dropped_oow_delta=1 burst_count=1
+t=1653183 s->c seq=99188 ack=108962 data=0 wnd=0
+t=1771407 s->c seq=99187 ack=108962 data=0 wnd=0
+t=1771407 dropped_oow_delta=1 burst_count=1
+t=1771408 c->s seq=108962 ack=99188 data=0 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1773183 c->s seq=108962 ack=99188 data=1448 wnd=11584
+sender port=32781 wnd=0 offered=11584 seq_vs_wl1=-1810 ack_vs_wl2=0 ack_vs_una=0
+t=1773183 dropped_oow_delta=1 burst_count=1
+t=1773183 s->c seq=99188 ack=108962 data=0 wnd=0
+step=1800000 last_progress=108 sent=110772 read=99188 echoed=99188 timer_counts=1,1 firings=109 probes=24 packets=1447
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=1810 queued=2 flight=1448 sacked=0 lost=362 rto_ms=120000 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=9774 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=206 retries=0 probing=1 recovery=0 cwnd=2896
+flow 0 len=1449 sent=1449 at_server=1449 echo=1449
+flow 1 len=8192 sent=8192 at_server=8192 echo=8192
+flow 2 len=16384 sent=16384 at_server=16384 echo=16384
+flow 3 len=65539 sent=65539 at_server=65539 echo=65539
+flow 4 len=131071 sent=131071 at_server=131071 echo=131071
+flow 5 len=1 sent=1 at_server=1 echo=1
+flow 6 len=64 sent=64 at_server=64 echo=64
+flow 7 len=1447 sent=1447 at_server=1447 echo=1447
+flow 8 len=1448 sent=1448 at_server=1448 echo=1448
+flow 9 len=1449 sent=1449 at_server=1449 echo=1449
+flow 10 len=8192 sent=8192 at_server=8192 echo=8192
+flow 11 len=16384 sent=16384 at_server=16384 echo=16384
+flow 12 len=65539 sent=65539 at_server=65539 echo=65539
+flow 13 len=131071 sent=110772 at_server=99188 echo=99188
+flow 14 len=1 sent=1 at_server=1 echo=1
+flow 15 len=64 sent=64 at_server=64 echo=64
+FAIL line=328 check=complete seed=73002 batch=8263138 tick=1800002 exchanges=0 checked=416412
