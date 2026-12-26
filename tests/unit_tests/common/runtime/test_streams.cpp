@@ -1092,6 +1092,48 @@ TEST_F(StreamsTest, ResetCompletesWaitersWithErrors) {
     EXPECT_EQ(late.value, Bytes{std::unexpected{Error::Reset}}) << "terminal state is remembered";
 }
 
+TEST_F(StreamsTest, ReleasedConnectCannotAbandonTheNextOpenInItsSlot) {
+    Slot<Opened> first;
+    auto old = ex::connect(streams_.connect({.address = aloe::testing::harness_ip, .port = 40001}), first.receiver());
+    ex::start(old);
+    const auto index = old.index;
+    std::ignore      = on_the_wire();
+    streams_.release(index);  // The old stopped completion is still on the ready queue.
+
+    Slot<Opened> second;
+    auto next =
+        ex::connect(streams_.connect({.address = aloe::testing::harness_ip, .port = aloe::testing::tcp_peer_port}),
+                    second.receiver());
+    ex::start(next);
+    EXPECT_EQ(next.index, index);
+    EXPECT_EQ(run_step(), 1U);
+    EXPECT_TRUE(first.stopped);
+    EXPECT_EQ(first.completions, 1);
+    EXPECT_TRUE(tcp_.in_use(index));
+    EXPECT_EQ(second.completions, 0);
+
+    const auto frames = on_the_wire();
+    ASSERT_EQ(frames.size(), 1U);
+    receive(peer_.syn_ack(frames.front()));
+    EXPECT_EQ(run_step(), 1U);
+    ASSERT_TRUE(second.value && *second.value);
+    EXPECT_EQ((**second.value).state(), aloe::tcp::State::Established);
+}
+
+TEST_F(StreamsTest, StoppedConnectStillReleasesAReusedSlotItOwns) {
+    const auto peer = aloe::tcp::Endpoint{.address = aloe::testing::harness_ip, .port = aloe::testing::tcp_peer_port};
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        Slot<Opened> opened;
+        auto op = ex::connect(streams_.connect(peer), opened.receiver());
+        ex::start(op);
+        EXPECT_EQ(tcp_.slots_in_use(), 1U);
+        opened.source.request_stop();
+        EXPECT_EQ(run_step(), 1U);
+        EXPECT_TRUE(opened.stopped);
+        EXPECT_EQ(tcp_.slots_in_use(), 0U);
+    }
+}
+
 TEST_F(StreamsTest, ConnectValueAndErrors) {
     Slot<Opened> refused;
     Ipv4 bare{
@@ -1805,6 +1847,62 @@ TEST_F(StreamsTest, HandshakeInFlightAtUnlistenIsReleasedOnArrival) {
     EXPECT_EQ(tcp_.slots_in_use(), 0U) << "released on arrival";
     EXPECT_EQ(tcp_.counters().resets_sent, 1U);
     EXPECT_EQ(tcp_.counters().connections_accepted, 1U);
+}
+
+TEST_F(StreamsTest, ParkedAndFreshReadsAgreeWhenFinAndResetShareAWake) {
+    using Batch = std::expected<Stream::View, Error>;
+    auto stream = accept_one(peer_);
+    Slot<Batch> parked;
+    auto op = ex::connect(stream.read(), parked.receiver());
+    ex::start(op);
+    inject(peer_.fin());
+    inject(peer_.rst());
+    EXPECT_EQ(run_step(), 1U);
+    ASSERT_TRUE(parked.value && !*parked.value);
+    EXPECT_EQ(parked.value->error(), Error::Reset);
+
+    Slot<Batch> fresh;
+    auto next = ex::connect(stream.read(), fresh.receiver());
+    ex::start(next);
+    ASSERT_TRUE(fresh.value && !*fresh.value);
+    EXPECT_EQ(fresh.value->error(), Error::Reset);
+}
+
+TEST_F(StreamsTest, ReadDrainsDataBeforeResetWhenFinAndResetShareAWake) {
+    using Batch = std::expected<Stream::View, Error>;
+    auto stream = accept_one(peer_);
+    Slot<Batch> read;
+    auto op = ex::connect(stream.read(), read.receiver());
+    ex::start(op);
+    inject(peer_.data(text("last")));
+    inject(peer_.fin());
+    inject(peer_.rst());
+    EXPECT_EQ(run_step(), 1U);
+    ASSERT_TRUE(read.value && *read.value);
+    EXPECT_TRUE(std::ranges::equal((**read.value).front(), text("last")));
+    stream.consume(4);
+
+    Slot<Batch> after;
+    auto next = ex::connect(stream.read(), after.receiver());
+    ex::start(next);
+    ASSERT_TRUE(after.value && !*after.value);
+    EXPECT_EQ(after.value->error(), Error::Reset);
+}
+
+TEST_F(StreamsTest, RetryingReaderReportsResetWhenFinAndResetShareAWake) {
+    auto stream = accept_one(peer_);
+    std::optional<Done> outcome;
+    auto watch = [](Stream& owner, std::optional<Done>& result) -> aloe::runtime::task<void> {
+        result =
+            co_await owner.receive_each(aloe::runtime::RetryWhenWritable{1},
+                                        [](auto&, std::span<const std::byte> bytes) noexcept { return bytes.size(); });
+    };
+    aloe::runtime::Scheduler{context_}.spawn(watch(stream, outcome));
+    inject(peer_.fin());
+    inject(peer_.rst());
+    std::ignore = run_step();
+    EXPECT_EQ(outcome, Done{std::unexpected{Error::Reset}});
+    EXPECT_TRUE(context_.scope().empty());
 }
 
 TEST_F(StreamsTest, ReadBorrowsTheQueuedSpansAndReturnsEmptyAfterTheLastBytes) {

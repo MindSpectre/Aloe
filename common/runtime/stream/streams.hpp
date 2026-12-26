@@ -520,7 +520,8 @@ namespace aloe::runtime {
                 if (detail::StreamWait* wait = slot.waits[kind_index(detail::WaitKind::Readable)]) {
                     if (const auto available = c.unread().size_bytes(); available >= wait->threshold) {
                         queue(*wait, {.value = available});
-                    } else if (c.peer_closed()) {
+                    } else if (c.peer_closed() && !events.terminal()) {
+                        // A FIN and a later reset can share a wake. Leave terminal outcomes to the pass below.
                         queue(*wait, {.error = stream::Error::PeerClosed});
                     }
                 }

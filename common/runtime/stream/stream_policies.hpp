@@ -417,8 +417,9 @@ namespace aloe::runtime::detail {
             if (!connected) {
                 return WaitOutcome{.error = to_error(connected.error())};
             }
-            op.index = (*connected)->index();
-            opened   = true;
+            op.index      = (*connected)->index();
+            op.generation = op.owner->slot_generation(op.index);
+            opened        = true;
             if (deadline) {
                 op.owner->deadline(op.index, *deadline);
             }
@@ -433,8 +434,8 @@ namespace aloe::runtime::detail {
         /// A stopped or failed open releases the connection it still owns; a handed-over one is the stream's.
         template <typename Op>
         void abandon(Op& op) noexcept {
-            if (opened) {
-                opened = false;
+            // Indexed release can free and reuse the slot before this stopped completion runs.
+            if (std::exchange(opened, false) && op.generation == op.owner->slot_generation(op.index)) {
                 op.owner->release(op.index);
             }
         }

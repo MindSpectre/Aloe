@@ -255,7 +255,8 @@ the shard. A task awaits only its own shard's senders.
 The echo sends from the borrowed span while it is valid. TCP consumes the accepted prefix.
 The [retrying reader](#automatic-retry) waits for credit and offers any suffix again.
 The [complete example](../../examples/tcp_echo_tasks/tcp_echo_tasks.cpp) also includes a
-client that uses queued reads and handles stream errors explicitly.
+[client](../../examples/tcp_echo_tasks/tcp_echo_client.hpp) that checks the greeting,
+half-closes its write side and keeps reading through EOF to reject trailing bytes.
 
 ## Threading contract
 
@@ -307,9 +308,9 @@ Use one reader at a time, including while a completion is queued.
 A sender created from a stream records the slot generation immediately. Moving the stream preserves
 that generation. Releasing it advances the generation, even if TCP keeps the underlying connection
 during close. If the sender or its connected operation starts later, it completes stopped inline
-before touching the new connection or invoking a handler. Only `start` checks the generation.
+before touching the new connection or invoking a handler.
 Once started, a wait uses the active list, including across repeated `receive_each` callbacks.
-`accept` and `connect` acquire a connection of their own and skip this check.
+`accept` and `connect` have no slot to capture at sender construction.
 
 A sender checks the level when it starts: data already unread, credit already open or a terminal state
 already seen completes it inline, without parking and without a run-queue push. Otherwise it parks. `wake`
@@ -401,11 +402,13 @@ These rules keep a slot safe to reuse.
   stopped and unlink it.
 - `release` disarms the timer, removes receiver callbacks, stops and unlinks active
   waits and clears the terminal error and abort flag before the slot can be reused.
-- A queued completion that runs after its slot was released and reused uses only its own outcome and
-  receiver; it never touches the slot again.
+- A queued completion that runs after release cannot act on a replacement connection.
 
-A `connect` operation owns its pending connection until it hands it over: a refused, timed-out or stopped
-open releases the slot before it completes. An accept that was queued with a connection and then stopped
+A `connect` operation records the slot generation when TCP assigns it an index.
+It owns the open until handover. To cancel a pending open, stop its receiver.
+On failure or stop it releases the slot only if the generation still matches.
+If an indexed release already returned the slot, the old completion leaves it alone.
+An accept that was queued with a connection and then stopped
 gives that connection back to the brick. A reset before `Connected` reports `Refused`; after it, `Reset`.
 
 ### Borrowed reads
@@ -414,7 +417,9 @@ gives that connection back to the brick. A reset before `Connected` reports `Ref
 It borrows the queued input using the existing read slot. There is no payload copy.
 When the task resumes it sees the chunks currently available, including bytes that
 arrived after the first wake. An empty successful view means that the peer has
-finished sending and the queue is empty. A reset is still an error.
+finished sending and the queue is empty. If a FIN and a reset reach the same wake
+pass, queued bytes come first. Once drained, both a parked reader and a new reader
+see `Error::Reset`. This also applies to the retrying reader.
 
 In a task returning `std::expected<void, aloe::stream::Error>`, check the result
 before inspecting the view.
