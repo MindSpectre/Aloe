@@ -41,9 +41,8 @@ namespace aloe::runtime::detail {
     concept HandsOverConnection = std::same_as<Policy, ConnectPolicy> || std::same_as<Policy, AcceptPolicy>;
 
     /**
-     * The operation state of every stream sender: the wait node, the receiver, the policy, and the
-     * two stop callbacks, on the receiver's token (scope shutdown) and on the slot's token (cancel
-     * and deadline). Allocates nothing; lives in the caller's frame; completes on the shard.
+     * Each sender stores a wait node, receiver, policy and receiver stop callback in the caller's
+     * frame. The slot's active list handles connection-wide interruption on the owning shard.
      */
     template <typename Stack, typename Receiver, typename Policy>
     struct WaitOperation final : StreamWait {
@@ -61,7 +60,6 @@ namespace aloe::runtime::detail {
         };
 
         using ReceiverCallback = execution::ex::stop_callback_for_t<StopToken, OnStop>;
-        using SlotCallback     = execution::ex::inplace_stop_callback<OnStop>;
 
         [[nodiscard]] static consteval Offer direct_offer() noexcept {
             if constexpr (requires { &Policy::template direct<WaitOperation>; }) {
@@ -75,7 +73,6 @@ namespace aloe::runtime::detail {
         Receiver receiver;
         Policy policy;
         std::optional<ReceiverCallback> receiver_callback{};
-        std::optional<SlotCallback> slot_callback{};
 
         template <typename P>
         WaitOperation(Streams<Stack>* o,
@@ -114,37 +111,25 @@ namespace aloe::runtime::detail {
                 return;
             }
             if constexpr (!HandsOverConnection<Policy>) {
-                // Release replaces the stop source. Check identity before reading a replacement's token or data.
-                if (generation != owner->slot_generation(index) || owner->slot_token(index).stop_requested()) {
-                    outcome = WaitOutcome{.stopped = true};
+                if (const auto reason = owner->interruption(index, generation)) {
+                    outcome = *reason;
                     finish();
                     return;
                 }
             }
             if (const std::optional<WaitOutcome> now = policy.begin(*this)) {
                 outcome = *now;
-                // An inline one-shot handler ran before callbacks were installed. Only
-                // read the original slot's token while release has not unlinked this wait.
+                // An inline receive joined the active list before invoking its handler,
+                // but the receiver's stop callback has not been installed yet.
                 if constexpr (Policy::kind == WaitKind::Readable) {
-                    if (active && (token.stop_requested() || owner->slot_token(index).stop_requested())) {
+                    if (active && token.stop_requested()) {
                         cancel();
                     }
                 }
                 finish();
                 return;
             }
-            if constexpr (Policy::kind != WaitKind::Accept) {
-                // A connect that landed on a slot cancelled and not released.
-                if (owner->slot_token(index).stop_requested()) {
-                    outcome = WaitOutcome{.stopped = true};
-                    finish();
-                    return;
-                }
-            }
             owner->park(*this);
-            if constexpr (Policy::kind != WaitKind::Accept) {
-                slot_callback.emplace(owner->slot_token(index), OnStop{this});
-            }
             receiver_callback.emplace(token, OnStop{this});
             if constexpr (requires { policy.after_park(*this); }) {
                 policy.after_park(*this);
@@ -163,7 +148,7 @@ namespace aloe::runtime::detail {
         static void complete(loop::Work& work) noexcept {
             auto& self = static_cast<WaitOperation&>(work);
             if (self.owner->begin_resume(self) && !self.policy.resume(self)) {
-                return;  // rearmed or queued for the next turn, with both callbacks retained
+                return;  // rearmed or queued for the next turn, with the stop callback retained
             }
             self.finish();
         }
@@ -171,7 +156,6 @@ namespace aloe::runtime::detail {
         static void drop(StreamWait& wait) noexcept {
             auto& self = static_cast<WaitOperation&>(wait);
             self.receiver_callback.reset();
-            self.slot_callback.reset();
         }
 
         void finish() noexcept {

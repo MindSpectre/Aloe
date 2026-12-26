@@ -255,6 +255,8 @@ namespace {
         const std::span<const std::byte> greeting = std::as_bytes(std::span{hello});
         std::size_t offered                       = 0;  // the client's bytes of the greeting committed so far
         std::size_t echoed                        = 0;  // the client's bytes of the echo printed so far
+        bool matches                              = true;
+        bool closed                               = false;
 
         if (arguments.listen) {
             if (!tcp.listen(*arguments.listen)) {
@@ -298,6 +300,8 @@ namespace {
                         echo(c);
                     } else {
                         for (const std::span<const std::byte> chunk : c.unread()) {
+                            matches = matches && chunk.size() <= greeting.size() - echoed &&
+                                      std::ranges::equal(chunk, greeting.subspan(echoed, chunk.size()));
                             std::fwrite(chunk.data(), 1, chunk.size(), stdout);
                             echoed += chunk.size();
                         }
@@ -314,6 +318,7 @@ namespace {
                 if (events.terminal()) {
                     c.release();
                     if (arguments.connect) {
+                        closed = events.closed();
                         interrupted.store(true);  // the client's one session is over
                     }
                 }
@@ -345,6 +350,10 @@ namespace {
             c.dropped_bad_checksum,
             c.dropped_out_of_window + c.dropped_out_of_order + c.dropped_duplicate,
             c.dropped_no_slot + c.dropped_no_node + c.dropped_table_full + c.allocation_failures);
+        if (arguments.connect && (!closed || !matches || echoed != greeting.size())) {
+            std::println(stderr, "echo failed");
+            return EXIT_FAILURE;
+        }
         return EXIT_SUCCESS;
     }
 

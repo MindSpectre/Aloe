@@ -163,7 +163,7 @@ minutes); subsequent configures reuse the installed tree under
 |---------------------|------------------------------------------------------------------------------|
 | `debug`             | Default day-to-day build: tests, benchmarks, examples                        |
 | `release`           | Optimized build with the full feature set; the benchmark runs from here      |
-| `ci`                | What PR CI builds: `release` minus benchmark/example targets and their ports |
+| `ci`                | Release with tests and examples, without benchmarks, using the steady clock |
 | `gcc-debug`         | Debug build of the project with GCC; clang-tidy does not run                 |
 | `asan`              | Debug build instrumented with AddressSanitizer + UndefinedBehaviorSanitizer  |
 | `tsan`              | Debug build instrumented with ThreadSanitizer; no benchmarks                 |
@@ -202,6 +202,12 @@ starts the excluded patterns, so match a dash in a name with `?`:
 
 [docs/architecture/scenario.md](../architecture/scenario.md) describes the script language and how to
 write a script.
+
+The [three TCP clients](client-examples.md) run without a NIC or privileges.
+After a full debug build, run `ctest --preset debug -R Functional.Examples` to check
+the exchanges and failure paths. The latter use DPDK's null device for unresolved peers.
+
+### Manual tests
 
 Tests under `tests/manual_tests/` carry the label `manual` and need privileges or hardware.
 Every test preset excludes that label, so they never run unasked; run the binary by hand. The

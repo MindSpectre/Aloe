@@ -23,6 +23,11 @@ namespace aloe::runtime {
         bool again           = true;
     };
 
+    /// A short consumption means the handler needs this much send credit before another turn.
+    struct RetryWhenWritable {
+        std::size_t bytes = 1;
+    };
+
     template <typename Stack>
     class Stream;
 
@@ -95,6 +100,24 @@ namespace aloe::runtime::detail {
         }
     };
 
+    /// Build the borrowed view at completion, never while its wake is waiting in the ready queue.
+    template <typename Stack>
+    struct ReadPolicy : ReadablePolicy {
+        using View   = Stack::ConnectionType::View;
+        using Result = std::expected<View, stream::Error>;
+
+        template <typename Op>
+        [[nodiscard]] static Result result(const Op& op) noexcept {
+            if (op.outcome.error == stream::Error::PeerClosed) {
+                return View{};
+            }
+            if (op.outcome.error) {
+                return std::unexpected{*op.outcome.error};
+            }
+            return op.owner->tcp().connection(op.index).unread();
+        }
+    };
+
     /// The handler lives in the operation, never in a connection. A direct offer consumes during TCP input.
     /// An already buffered chunk, including a reassembly result, is visited from start or from the run queue.
     template <typename Handler, bool Persistent = false>
@@ -119,7 +142,7 @@ namespace aloe::runtime::detail {
             return std::nullopt;
         }
 
-        /// Visit an existing backlog after installing both stop callbacks. A persistent operation can
+        /// Visit an existing backlog after installing the stop callback. A persistent operation can
         /// outlive this visit. Give the shard a chance to run other tasks between buffered chunks.
         template <typename Op>
             requires Persistent
@@ -206,7 +229,7 @@ namespace aloe::runtime::detail {
                 c.consume(action.consumed);
             }
             op.outcome.value = action.consumed;
-            return action.again && !op.outcome.stopped;
+            return action.again && !op.outcome.stopped && !op.outcome.error;
         }
     };
 
@@ -332,7 +355,7 @@ namespace aloe::runtime::detail {
             }
             const std::optional<WaitOutcome> done = advance(op);
             if (!done) {
-                op.owner->park(op);  // a refused retry, or more to send: park again under the same callbacks
+                op.owner->park(op);  // a refused retry, or more to send: park again with the same stop callback
                 return false;
             }
             op.outcome = *done;
@@ -386,15 +409,19 @@ namespace aloe::runtime::detail {
 
         template <typename Op>
         [[nodiscard]] std::optional<WaitOutcome> begin(Op& op) noexcept {
-            auto& stack          = op.owner->tcp();
-            const auto connected = stack.connect(peer, op.owner->context().now());
+            const auto now = op.owner->context().now();
+            if (deadline && *deadline <= now) {
+                return WaitOutcome{.error = stream::Error::DeadlineExceeded};
+            }
+            const auto connected = op.owner->tcp().connect(peer, now);
             if (!connected) {
                 return WaitOutcome{.error = to_error(connected.error())};
             }
-            op.index = (*connected)->index();
-            opened   = true;
+            op.index      = (*connected)->index();
+            op.generation = op.owner->slot_generation(op.index);
+            opened        = true;
             if (deadline) {
-                op.owner->deadline(op.index, *deadline);  // the slot's timer; its fire is cancel
+                op.owner->deadline(op.index, *deadline);
             }
             return std::nullopt;
         }
@@ -407,8 +434,8 @@ namespace aloe::runtime::detail {
         /// A stopped or failed open releases the connection it still owns; a handed-over one is the stream's.
         template <typename Op>
         void abandon(Op& op) noexcept {
-            if (opened) {
-                opened = false;
+            // Indexed release can free and reuse the slot before this stopped completion runs.
+            if (std::exchange(opened, false) && op.generation == op.owner->slot_generation(op.index)) {
                 op.owner->release(op.index);
             }
         }

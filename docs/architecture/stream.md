@@ -124,8 +124,8 @@ before a refusal, so keep it free of side effects that a retry would duplicate.
 The [runtime](runtime.md) wraps a TCP connection in `runtime::Stream<Stack>`, whose senders complete when the
 event they wait for is raised, or inline from `start` when the level is already met, which is why their
 attributes answer `asynchronous_affine | inline_completion`. Every value is a
-`std::expected<T, Error>`: an error is a value, not an exception. Cancellation, a deadline and the scope's
-shutdown complete a sender through the stopped channel.
+`std::expected<T, Error>`. Application deadlines report `Error::DeadlineExceeded`.
+Cancellation and scope shutdown complete a sender through the stopped channel.
 
 The wrappers are written over `tcp::Stack` today: `Streams` owns the brick, and the handle exposes TCP's
 state, endpoints, MSS and sequence numbers beside the contract's members, so a type that models only
@@ -135,6 +135,8 @@ first task of the TLS phase, when a second implementation exists to validate the
 
 | Sender            | Value                         | Completes with                                                                 |
 |-------------------|-------------------------------|--------------------------------------------------------------------------------|
+| [`read()`](runtime.md#borrowed-reads) | `expected<View, Error>` | queued chunks borrowed until consume, the next TCP input pass or release. An empty view signals EOF. |
+| [`receive_each(RetryWhenWritable{n}, handler)`](runtime.md#automatic-retry) | `expected<void, Error>` | success on EOF, with automatic retry after a short consumption, or a stream error |
 | [`receive(handler)`](runtime.md#direct-receive) | `expected<size_t, Error>` | the consumed prefix length of one contiguous span, or a read error |
 | [`receive_each(handler)`](runtime.md#persistent-receive) | `expected<size_t, Error>` | the count from the last offer when the reader stops, or a read error |
 | `readable(n)`     | `expected<size_t, Error>`     | the unread byte count once at least `n` bytes are available, `PeerClosed` if the FIN comes first with fewer, or a terminal error |
@@ -145,9 +147,16 @@ first task of the TLS phase, when a second implementation exists to validate the
 | `close()`         | `expected<void, Error>`       | initiate a half-close and wait for completion as in `closed()` |
 | `accept(port)`    | `expected<Stream, Error>`     | the next accepted connection, taking the oldest queued one first. Listener setup can fail if the table is full or the port is already in use. |
 | `connect(peer)`   | `expected<Stream, Error>`     | the established connection, `Refused` if reset before establishment, or a setup or transport error |
-| `connect(peer, deadline)` | `expected<Stream, Error>` | the same, stopped at `deadline` unless established by then; the deadline ends with the hand-over |
+| `connect(peer, deadline)` | `expected<Stream, Error>` | the same, or `DeadlineExceeded` if the deadline wins. A successful open disarms the timer. |
 
-Use one reader per connection. The two handler senders share the readable slot with `readable(n)`.
+The experimental readiness names are `wait_readable(n)`, `wait_writable(n)`,
+`wait_acked(sequence)` and `wait_closed()`. The first two default to one byte.
+The names in the table remain available. `set_deadline(when)` and `deadline(when)`
+arm the same stream timer. `clear_deadline()` removes it. Expiry aborts TCP and
+reports `DeadlineExceeded` to stream waits. Explicit `abort()` stops them.
+See [ordering and ownership](runtime.md#deadlines-and-cancellation).
+
+Use one reader per connection. The handlers and `read()` share the slot with `wait_readable(n)`.
 Each handler borrows its span until it returns. TCP keeps any suffix for a queued read.
 A connection-bound sender created before `release()` and started afterwards completes stopped,
 even if a new connection already owns the slot.

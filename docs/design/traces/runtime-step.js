@@ -30,7 +30,7 @@ Aloe.trace({
       "lane": "app",
       "call": "WaitOperation::start",
       "at": "common/runtime/stream/stream_senders.hpp",
-      "text": "The echo task, a runtime::task on the shard, does co_await stream.readable(1). The sender's operation state lives in the coroutine's frame, so nothing is allocated. start() reads the level first: data already unread would complete it inline. Nothing is, so it parks in the connection's wait slot, one pointer per kind, and registers stop callbacks on the slot's stop source and on the task's token. The task is suspended; the brick never stores a pointer to a waiter.",
+      "text": "The echo task, a runtime::task on the shard, does co_await stream.readable(1). The sender's operation state lives in the coroutine's frame, so nothing is allocated. start() reads the level first: data already unread would complete it inline. Nothing is, so it parks in the connection's wait slot, one pointer per kind, joins the slot's active list and registers a stop callback on the task's token. The task is suspended; the brick never stores a pointer to a waiter.",
       "set": {
         "shard": {
           "wait slot (readable)": "parked: the echo task's operation"

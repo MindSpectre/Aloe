@@ -42,6 +42,7 @@
 #include <vector>
 
 #include <pthread.h>
+#include <tcp_echo_client.hpp>
 
 namespace {
 
@@ -176,25 +177,16 @@ namespace {
         return arguments;
     }
 
-    /// One connection: echo until the peer closes, then close. `send` is the copying convenience, and `chunk` must
-    /// outlive it, so the consume comes after; prepare, copy, consume, commit would save the window update a flush
-    /// sends per echoed segment.
+    /// Echo synchronously while the span is borrowed. A short send leaves its
+    /// suffix with TCP until the runtime has credit for at least one byte.
     template <typename Stream>
     aloe::runtime::task<void> echo(Stream stream) {
-        for (;;) {
-            const auto readable = co_await stream.readable(1);
-            if (!readable) {
-                break;  // PeerClosed with nothing left, or Reset, or TimedOut
-            }
-            while (!stream.unread().empty()) {
-                const auto chunk = stream.unread().front();
-                if (!co_await stream.send(chunk)) {
-                    co_return;
-                }
-                stream.consume(chunk.size());
-            }
+        auto reply = [](auto& connection, std::span<const std::byte> bytes) noexcept {
+            return connection.try_send(bytes);
+        };
+        if (co_await stream.receive_each(aloe::runtime::RetryWhenWritable{1}, reply)) {
+            std::ignore = co_await stream.close();
         }
-        std::ignore = co_await stream.close();
     }
 
     /// Accepts on one shard's listener and spawns an echo per connection, until the shard stops.
@@ -208,32 +200,6 @@ namespace {
             }
             scheduler.spawn(echo(std::move(*stream)));
         }
-    }
-
-    constexpr std::string_view hello = "hello from aloe\n";
-
-    template <typename Streams>
-    aloe::runtime::task<void> client(Streams* streams, const aloe::tcp::Endpoint peer, std::atomic<bool>* done) {
-        const std::span<const std::byte> bytes = std::as_bytes(std::span{hello});
-        auto stream                            = co_await streams->connect(peer);
-        if (!stream) {
-            std::println(stderr, "connect failed: stream error {}", static_cast<int>(stream.error()));
-        } else if (co_await stream->send(bytes)) {
-            std::size_t got = 0;
-            while (got < bytes.size()) {
-                const auto readable = co_await stream->readable(1);
-                if (!readable) {
-                    break;
-                }
-                for (const std::span<const std::byte> chunk : stream->unread()) {
-                    std::fwrite(chunk.data(), 1, chunk.size(), stdout);
-                    got += chunk.size();
-                }
-                stream->consume(stream->unread().size_bytes());
-            }
-            std::ignore = co_await stream->close();
-        }
-        done->store(true);
     }
 
     /// Blocks SIGINT and SIGTERM on this thread, before any other exists, so every shard inherits the mask and
@@ -276,6 +242,8 @@ namespace {
             return EXIT_FAILURE;
         }
         Runtime& runtime = *built;
+        // The task may still be running when a signal breaks the wait. Keep this alive through join().
+        std::atomic<echo_client::Result> result{echo_client::Result::Pending};
         runtime.start();
         if (arguments.listen) {
             for (std::uint16_t index = 0; index < runtime.shard_count(); ++index) {
@@ -286,10 +254,10 @@ namespace {
             int signal = 0;
             sigwait(&signals, &signal);
         } else {
-            std::atomic<bool> done{false};
-            runtime.spawn(0, client(&runtime.shard(0).stack().streams(), *arguments.connect, &done));
+            runtime.spawn(0, echo_client::run(&runtime.shard(0).stack().streams(), *arguments.connect, result));
             constexpr timespec poll_interval{.tv_sec = 0, .tv_nsec = 1'000'000};
-            while (!done.load() && sigtimedwait(&signals, nullptr, &poll_interval) < 0) {
+            while (result.load() == echo_client::Result::Pending &&
+                   sigtimedwait(&signals, nullptr, &poll_interval) < 0) {
                 // over a learning brick a next hop that never answers ARP ends the connect as NeighbourUnresolved after
                 // `unresolved_polls` polls, about three seconds by default; an interrupt ends the wait sooner
             }
@@ -317,6 +285,10 @@ namespace {
                     "; ARP forwards: {} dropped, {} rejected", stack.forwards_dropped(), stack.forwards_rejected());
             }
             std::println("");
+        }
+        if (arguments.connect && result.load() != echo_client::Result::Echoed) {
+            std::println(stderr, "echo failed");
+            return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
     }

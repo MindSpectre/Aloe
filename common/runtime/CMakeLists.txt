@@ -98,6 +98,7 @@ target_include_directories(${RUNTIME}.Stream INTERFACE
 )
 target_link_libraries(${RUNTIME}.Stream INTERFACE
         ${RUNTIME}.Scheduler
+        ${RUNTIME}.Task
         Aloe::Common::Tcp
         Aloe::Common::Stream
         Aloe::Common::Net

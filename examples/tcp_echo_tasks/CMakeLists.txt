@@ -3,7 +3,9 @@
 ##############################################################################
 add_executable(${EXAMPLES}.TcpEchoTasks
         tcp_echo_tasks.cpp
+        tcp_echo_client.hpp
 )
+target_include_directories(${EXAMPLES}.TcpEchoTasks PRIVATE .)
 target_link_libraries(${EXAMPLES}.TcpEchoTasks
         PRIVATE
         Aloe::Common::Runtime

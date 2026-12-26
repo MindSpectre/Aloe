@@ -20,6 +20,25 @@ See the [architecture overview](docs/architecture/overview.md) for the design
 and the [roadmap](docs/roadmap.md) for the phases, and [docs/design/](docs/design/)
 for the stack traced step by step, from a frame in a burst to the state it leaves.
 
+## Try the TCP clients
+
+After [setting up the toolchain](docs/guides/getting-started.md), run a complete
+exchange between two TCP stacks without a NIC, hugepages or root.
+
+```sh
+cmake --preset debug
+cmake --build --preset debug --target Aloe.Examples.TickToOrder Aloe.Examples.HttpGet Aloe.Examples.ReconnectingClient
+./build/debug/examples/tick_to_order/Aloe.Examples.TickToOrder
+./build/debug/examples/http_get/Aloe.Examples.HttpGet
+./build/debug/examples/reconnecting_client/Aloe.Examples.ReconnectingClient
+```
+
+[TickToOrder](examples/tick_to_order/tick_to_order.cpp) compares a hand-written loop
+with queued and persistent runtime reads. [HttpGet](examples/http_get/http_get.cpp)
+fetches a quote, and [ReconnectingClient](examples/reconnecting_client/reconnecting_client.cpp)
+recovers from a lost connection attempt. The [client guide](docs/guides/client-examples.md)
+shows the expected output and how to run the HTTP request over a DPDK port.
+
 ## Established TCP on one core
 
 **180 ns for the brick and 190 ns for the persistent runtime reader** at p50 on a
@@ -172,16 +191,12 @@ senders for the code that waits:
 
 ```cpp
 aloe::runtime::task<void> echo(Stack::StreamType stream) {
-    while (co_await stream.readable(1)) {
-        while (!stream.unread().empty()) {
-            const auto chunk = stream.unread().front();
-            if (!co_await stream.send(chunk)) {
-                co_return;
-            }
-            stream.consume(chunk.size());
-        }
+    auto reply = [](auto& connection, std::span<const std::byte> bytes) noexcept {
+        return connection.try_send(bytes);
+    };
+    if (co_await stream.receive_each(aloe::runtime::RetryWhenWritable{1}, reply)) {
+        std::ignore = co_await stream.close();
     }
-    std::ignore = co_await stream.close();
 }
 
 aloe::runtime::task<void> serve(Stack::StreamsType* streams, aloe::runtime::Scheduler scheduler, std::uint16_t port) {
@@ -201,8 +216,8 @@ aloe::runtime::task<void> serve(Stack::StreamsType* streams, aloe::runtime::Sche
 - `core::Clock` reads the TSC by default and refuses to start without an
   invariant TSC and the kernel's `tsc` clocksource, which most virtual machines
   lack. On a VM, configure with `-DUSE_TSC_CLOCK=OFF`.
-- The tests need neither root, nor hugepages, nor a network card. The examples
-  and the manual tap tests need root; the benchmark needs hugepages.
+- The default tests and in-memory examples need no root, hugepages or network card.
+  Manual TAP tests require network privileges and the benchmark needs hugepages.
 
 ## Use Aloe in a CMake project
 

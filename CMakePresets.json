@@ -48,13 +48,13 @@
     },
     {
       "name": "ci",
-      "displayName": "CI (Release, no benchmarks/examples)",
-      "description": "What PR CI builds: release codegen with the unit, integration and functional suites, but no benchmark or example targets and no benchmark-only vcpkg features.",
+      "displayName": "CI (Release, no benchmarks)",
+      "description": "What PR CI builds: release codegen with the examples and the unit, integration and functional suites, without benchmarks or benchmark-only vcpkg features.",
       "inherits": "release",
       "cacheVariables": {
         "DO_BENCHMARKS": "OFF",
         "USE_TSC_CLOCK": "OFF",
-        "BUILD_EXAMPLES": "OFF",
+        "BUILD_EXAMPLES": "ON",
         "VCPKG_MANIFEST_NO_DEFAULT_FEATURES": "ON"
       },
       "binaryDir": "build/ci"

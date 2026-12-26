@@ -43,3 +43,7 @@ add_subdirectory(hooks)
 if (DO_BENCHMARKS)
     add_subdirectory(benchmarks)
 endif ()
+
+if (BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif ()
