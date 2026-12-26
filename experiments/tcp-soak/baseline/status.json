@@ -1,0 +1,105 @@
+{
+  "revision": "68a0348f8f87877292cc5f25ffe1e42b321242ad",
+  "start": "2026-12-26T17:18:14+03:00",
+  "target_seconds": 28800,
+  "interval": 15,
+  "unit": "aloe-soak-68a0348-overnight.service",
+  "target_end": "2026-12-27T01:18:14+03:00",
+  "workloads": {
+    "direct": [
+      "1",
+      [
+        "bin/soak-release",
+        "fast",
+        "28800",
+        "15",
+        "73001",
+        "sw"
+      ]
+    ],
+    "churn": [
+      "2",
+      [
+        "bin/soak-release",
+        "churn",
+        "28800",
+        "15",
+        "73002",
+        "sw"
+      ]
+    ],
+    "asan": [
+      "3",
+      [
+        "bin/soak-asan",
+        "churn",
+        "28800",
+        "15",
+        "73003",
+        "hw"
+      ]
+    ],
+    "runtime": [
+      "0,4,6,10",
+      [
+        "bin/runtime-tsan",
+        "28800",
+        "15"
+      ]
+    ]
+  },
+  "workers": {
+    "direct": {
+      "pid": 1435481,
+      "status": "passed",
+      "rc": 0,
+      "stopped_at": 28800.072
+    },
+    "churn": {
+      "pid": 1435482,
+      "status": "failed",
+      "rc": 2,
+      "stopped_at": 7751.423
+    },
+    "asan": {
+      "pid": 1435483,
+      "status": "failed",
+      "rc": 2,
+      "stopped_at": 17207.847
+    },
+    "runtime": {
+      "pid": 1435484,
+      "status": "passed",
+      "rc": 0,
+      "stopped_at": 28800.978
+    }
+  },
+  "errors": [
+    {
+      "t": 7751.427,
+      "msg": "churn exit 2 or missing final checks, see churn.err and churn.csv"
+    },
+    {
+      "t": 17207.852,
+      "msg": "asan exit 2 or missing final checks, see asan.err and asan.csv"
+    }
+  ],
+  "suites": [
+    "Unit.Runtime",
+    "Unit.Runtime.Threads",
+    "Integration.Tcp.Ring",
+    "Integration.Runtime.Ring",
+    "Unit.Loop",
+    "Unit.Tcp",
+    "direct-asan"
+  ],
+  "sanitizers": {
+    "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1:abort_on_error=0",
+    "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1",
+    "TSAN_OPTIONS": "halt_on_error=1:history_size=3"
+  },
+  "result": "FAILED",
+  "elapsed": 28800.983,
+  "updated": "2026-12-27T01:18:15+03:00",
+  "ended": "2026-12-27T01:18:15+03:00"
+}

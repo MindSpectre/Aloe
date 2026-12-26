@@ -1,0 +1,62 @@
+step=100 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=2,1 firings=50 probes=0 packets=809
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=3982 queued=5 flight=3982 sacked=0 lost=0 rto_ms=207 retries=0 probing=0 recovery=0 cwnd=8326
+ server state=3 rxwindow=3258 unread=8326 reordered=181 n_ooo=1 write=0 una=11584 queued=11 flight=1448 sacked=10136 lost=0 rto_ms=207 retries=0 probing=0 recovery=1 cwnd=4525
+step=350 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=2,1 firings=54 probes=2 packets=823
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=415 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=500 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=67 probes=2 packets=1172
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=415 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=1000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=69 probes=3 packets=1176
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=831 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=5000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=73 probes=5 packets=1184
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=3324 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=10000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=75 probes=6 packets=1188
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=6648 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=30000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=79 probes=8 packets=1196
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=26593 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=60000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=81 probes=9 packets=1200
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=53186 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=120000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=83 probes=10 packets=1204
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=106372 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=200000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=83 probes=10 packets=1204
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=106372 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=200001 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=83 probes=10 packets=1204
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=106372 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=300000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=85 probes=11 packets=1208
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=120000 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=600000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=91 probes=14 packets=1220
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=120000 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=1200000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=101 probes=19 packets=1240
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=120000 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+step=1800000 last_progress=100 sent=85070 read=72762 echoed=72762 timer_counts=1,1 firings=111 probes=24 packets=1260
+ client state=3 rxwindow=11584 unread=0 reordered=0 n_ooo=0 write=0 una=905 queued=2 flight=181 sacked=0 lost=724 rto_ms=120000 retries=0 probing=0 recovery=2 cwnd=1448
+ server state=3 rxwindow=0 unread=11403 reordered=0 n_ooo=0 write=0 una=0 queued=0 flight=0 sacked=0 lost=0 rto_ms=207 retries=0 probing=1 recovery=0 cwnd=4525
+flow 0 len=65539 sent=65539 at_server=65539 echo=65539
+flow 1 len=131071 sent=85070 at_server=72762 echo=72762
+flow 2 len=1 sent=1 at_server=1 echo=1
+flow 3 len=64 sent=64 at_server=64 echo=64
+flow 4 len=1447 sent=1447 at_server=1447 echo=1447
+flow 5 len=1448 sent=1448 at_server=1448 echo=1448
+flow 6 len=1449 sent=1449 at_server=1449 echo=1449
+flow 7 len=8192 sent=8192 at_server=8192 echo=8192
+flow 8 len=16384 sent=16384 at_server=16384 echo=16384
+flow 9 len=65539 sent=65539 at_server=65539 echo=65539
+flow 10 len=131071 sent=131071 at_server=131071 echo=131071
+flow 11 len=1 sent=1 at_server=1 echo=1
+flow 12 len=64 sent=64 at_server=64 echo=64
+flow 13 len=1447 sent=1447 at_server=1447 echo=1447
+flow 14 len=1448 sent=1448 at_server=1448 echo=1448
+flow 15 len=1449 sent=1449 at_server=1449 echo=1449
+FAIL line=295 check=complete seed=73003 batch=1103974 tick=1800002 exchanges=0 checked=368305

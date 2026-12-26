@@ -1,0 +1,17 @@
+flow 0 len=65539 sent=65539 at_server=65539 echo=65539
+flow 1 len=131071 sent=85070 at_server=72762 echo=72762
+flow 2 len=1 sent=1 at_server=1 echo=1
+flow 3 len=64 sent=64 at_server=64 echo=64
+flow 4 len=1447 sent=1447 at_server=1447 echo=1447
+flow 5 len=1448 sent=1448 at_server=1448 echo=1448
+flow 6 len=1449 sent=1449 at_server=1449 echo=1449
+flow 7 len=8192 sent=8192 at_server=8192 echo=8192
+flow 8 len=16384 sent=16384 at_server=16384 echo=16384
+flow 9 len=65539 sent=65539 at_server=65539 echo=65539
+flow 10 len=131071 sent=131071 at_server=131071 echo=131071
+flow 11 len=1 sent=1 at_server=1 echo=1
+flow 12 len=64 sent=64 at_server=64 echo=64
+flow 13 len=1447 sent=1447 at_server=1447 echo=1447
+flow 14 len=1448 sent=1448 at_server=1448 echo=1448
+flow 15 len=1449 sent=1449 at_server=1449 echo=1449
+FAIL line=276 check=complete seed=73003 batch=1103974 tick=200002 exchanges=0 checked=368305
