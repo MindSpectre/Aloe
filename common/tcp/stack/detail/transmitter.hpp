@@ -1388,6 +1388,7 @@ namespace aloe::tcp::detail {
             if (!send_bare_ack(block, Sequence{block.send.una.value - 1}, Edge::Offer, /*pure=*/false)) {
                 return false;
             }
+            block.send.on_window_probe(block.window.edge());
             ++context_.counters.zero_window_probes;
             return true;
         }
@@ -1577,7 +1578,9 @@ namespace aloe::tcp::detail {
                 return TimerExpiry::Handled;
             }
             if (retry) {
-                if (!block.send_wait.window_probe) {
+                if (block.send_wait.window_probe) {
+                    block.send.on_window_probe(block.window.edge());
+                } else {
                     ++block.retransmit_count;
                 }
                 ++context_.counters.retransmits;

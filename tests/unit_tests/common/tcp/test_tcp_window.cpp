@@ -47,6 +47,65 @@ namespace {
      */
     class TcpWindow : public aloe::testing::TcpFixture {
     protected:
+        // A pure ACK ahead of missing data closes the peer's window. The data then fills
+        // both packet slots, so our ACK pulls the right edge back behind that pure ACK.
+        void expect_reopening_after_retraction(TcpPeer& peer, const std::uint32_t gap) {
+            configure_tcp({.receive_segments = 2, .receive_window = 2920});
+            auto* c = open_passive(peer);
+            ASSERT_NE(c, nullptr);
+            constexpr std::size_t chunk = 32;
+            const auto first            = peer.data(aloe::frames::pattern(chunk));
+            const auto second           = peer.data(aloe::frames::pattern(chunk));
+            peer.set_window(0);
+            receive(peer.segment({TcpFlag::Ack}, {}, peer.snd_nxt() + gap, peer.rcv_nxt()));
+            ASSERT_TRUE(c->probing());
+            receive(first);
+            receive(second);
+            const auto closing = collect();
+            ASSERT_FALSE(closing.empty());
+            ASSERT_EQ(closing.back().tcp->window, 0U);
+            ASSERT_EQ(tcp_->counters().window_retractions, 1U);
+            ASSERT_EQ(c->writable_bytes(), 0U);
+            ASSERT_EQ(c->unread().size_bytes(), 2 * chunk);
+            const auto readable = poll();
+            ASSERT_TRUE(readable);
+            ASSERT_TRUE(readable->events.readable());
+
+            // An older advertisement alone must not open the window.
+            peer.set_window(11584);
+            receive(peer.ack());
+            EXPECT_TRUE(c->probing());
+            EXPECT_EQ(c->writable_bytes(), 0U);
+            advance(c->rto());
+            const auto probe = collect();
+            ASSERT_EQ(probe.size(), 1U);
+            EXPECT_EQ(tcp_->counters().zero_window_probes, 1U);
+            EXPECT_EQ(probe.front().tcp->acknowledgement, peer.snd_nxt());
+            EXPECT_EQ(probe.front().tcp->window, 0U);
+
+            receive(peer.segment({TcpFlag::Ack}, {}, peer.snd_nxt(), peer.rcv_nxt() + 0xffffffffU));
+            EXPECT_EQ(c->writable_bytes(), 0U) << "an old ACK cannot reopen even after a probe";
+            // The peer answers at the only sequence our advertised window permits.
+            receive(peer.ack());
+            ASSERT_FALSE(c->probing());
+            const auto writable = poll();
+            ASSERT_TRUE(writable);
+            EXPECT_TRUE(writable->events.writable());
+            ASSERT_EQ(c->try_send(c->unread().front()), chunk);
+            c->consume(chunk);
+            ASSERT_EQ(c->try_send(c->unread().front()), chunk);
+            c->consume(chunk);
+            const auto replies = collect();
+            for (const auto& frame : replies) {
+                peer.see(frame);
+            }
+            EXPECT_GT(c->receive_window(), 0U);
+            receive(peer.ack());
+            EXPECT_EQ(c->unacknowledged(), 0U);
+            EXPECT_EQ(c->delivered(), 2 * chunk);
+            EXPECT_TRUE(c->unread().empty());
+        }
+
         /// Opens a connection to `peer` and fills its window with two full segments left unread: with four slots the
         /// window is then zero and RCV.NXT stands at the edge. The peer saw the ACK that closed it. Null on failure.
         [[nodiscard]] Connection* open_with_a_closed_window(TcpPeer& peer) {
@@ -250,6 +309,76 @@ TEST_P(TcpWindow, ZeroWindowAcceptsPureAcksAndReopensOnConsume) {
     EXPECT_EQ(tcp_->counters().window_updates, 1U);
     receive(peer_.data(aloe::frames::pattern(1)));
     EXPECT_EQ(c->unread().size_bytes(), mss + 1U);
+}
+
+TEST_P(TcpWindow, ProbeReplyReopensAfterBothWindowsClose) {
+    expect_reopening_after_retraction(peer_, 1810);
+}
+
+TEST_P(TcpWindow, ProbeReplyReopensAcrossSequenceWrap) {
+    TcpPeer peer{aloe::testing::peer_spec(), TcpSequence{0xffffff80U}};
+    expect_reopening_after_retraction(peer, 181);
+}
+
+TEST_P(TcpWindow, ProbeDoesNotRelaxWindowOrderingWhileTheReceiveEdgeStillCoversTheLastUpdate) {
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto ahead = peer_.snd_nxt() + 181;
+    peer_.set_window(0);
+    receive(peer_.segment({TcpFlag::Ack}, {}, ahead, peer_.rcv_nxt()));
+    advance(c->rto());
+    ASSERT_EQ(collect().size(), 1U);
+    peer_.set_window(400);
+    receive(peer_.ack());
+    EXPECT_TRUE(c->probing());
+    EXPECT_EQ(c->writable_bytes(), 0U);
+    receive(peer_.segment({TcpFlag::Ack}, {}, ahead, peer_.rcv_nxt()));
+    EXPECT_FALSE(c->probing());
+    EXPECT_EQ(c->writable_bytes(), 400U);
+}
+
+TEST_P(TcpWindow, RetransmissionCanProbeAfterBothWindowsClose) {
+    configure_tcp({.receive_segments = 1});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    ASSERT_EQ(c->try_send(aloe::frames::pattern(80)), 80U);
+    ASSERT_EQ(collect().size(), 1U);
+    const auto data = peer_.data(aloe::frames::pattern(1));
+    peer_.set_window(0);
+    receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt() + 100, peer_.rcv_nxt()));
+    receive(data);
+    std::ignore = collect();
+    ASSERT_EQ(c->receive_window(), 0U);
+    ASSERT_EQ(c->unacknowledged(), 80U);
+    advance(c->rto());
+    const auto probe = collect();
+    ASSERT_EQ(probe.size(), 1U);
+    ASSERT_EQ(tcp_->counters().retransmits, 1U);
+    peer_.set_window(400);
+    receive(peer_.ack(probe.front()));
+    EXPECT_EQ(c->unacknowledged(), 0U);
+    EXPECT_FALSE(c->probing());
+    EXPECT_EQ(c->writable_bytes(), 400U);
+}
+
+TEST_P(TcpWindowRefusing, FailedProbeDoesNotChangeWindowOrdering) {
+    configure_tcp({.receive_segments = 1});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto data = peer_.data(aloe::frames::pattern(1));
+    peer_.set_window(0);
+    receive(peer_.segment({TcpFlag::Ack}, {}, peer_.snd_nxt() + 100, peer_.rcv_nxt()));
+    receive(data);
+    std::ignore = collect();
+    ASSERT_EQ(c->receive_window(), 0U);
+    refuse();
+    advance(c->rto());
+    allow();
+    ASSERT_EQ(tcp_->counters().zero_window_probes, 0U);
+    peer_.set_window(400);
+    receive(peer_.ack());
+    EXPECT_EQ(c->writable_bytes(), 0U);
+    EXPECT_TRUE(c->probing());
 }
 
 TEST_P(TcpWindow, TheLastInOrderSlotClosesTheWindowUntilAWholePacketIsRead) {
