@@ -1,0 +1,5 @@
+seed,mode,batch,rc,stalled_flow
+73002,sw,8263138,2,flow 13 len=131071 sent=110772 at_server=99188 echo=99188
+73002,hw,8263138,2,flow 13 len=131071 sent=110772 at_server=99188 echo=99188
+73003,sw,1103974,2,flow 1 len=131071 sent=85070 at_server=72762 echo=72762
+73003,hw,1103974,2,flow 1 len=131071 sent=85070 at_server=72762 echo=72762

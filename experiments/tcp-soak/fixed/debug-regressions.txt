@@ -1,0 +1,33 @@
+Running main() from vcpkg/buildtrees/gtest/src/v1.18.0-e6987f02b9.clean/googletest/src/gtest_main.cc
+Note: Google Test filter = Offloads/TcpWindow.ProbeReplyReopens*:Offloads/TcpWindow.ProbeDoesNot*:Offloads/TcpWindow.RetransmissionCanProbe*:Offloads/TcpWindowRefusing.FailedProbeDoes*
+[==========] Running 10 tests from 2 test suites.
+[----------] Global test environment set-up.
+[----------] 8 tests from Offloads/TcpWindow
+[ RUN      ] Offloads/TcpWindow.ProbeReplyReopensAfterBothWindowsClose/NoOffloads
+[       OK ] Offloads/TcpWindow.ProbeReplyReopensAfterBothWindowsClose/NoOffloads (2 ms)
+[ RUN      ] Offloads/TcpWindow.ProbeReplyReopensAfterBothWindowsClose/Checksums
+[       OK ] Offloads/TcpWindow.ProbeReplyReopensAfterBothWindowsClose/Checksums (1 ms)
+[ RUN      ] Offloads/TcpWindow.ProbeReplyReopensAcrossSequenceWrap/NoOffloads
+[       OK ] Offloads/TcpWindow.ProbeReplyReopensAcrossSequenceWrap/NoOffloads (1 ms)
+[ RUN      ] Offloads/TcpWindow.ProbeReplyReopensAcrossSequenceWrap/Checksums
+[       OK ] Offloads/TcpWindow.ProbeReplyReopensAcrossSequenceWrap/Checksums (1 ms)
+[ RUN      ] Offloads/TcpWindow.ProbeDoesNotRelaxWindowOrderingWhileTheReceiveEdgeStillCoversTheLastUpdate/NoOffloads
+[       OK ] Offloads/TcpWindow.ProbeDoesNotRelaxWindowOrderingWhileTheReceiveEdgeStillCoversTheLastUpdate/NoOffloads (0 ms)
+[ RUN      ] Offloads/TcpWindow.ProbeDoesNotRelaxWindowOrderingWhileTheReceiveEdgeStillCoversTheLastUpdate/Checksums
+[       OK ] Offloads/TcpWindow.ProbeDoesNotRelaxWindowOrderingWhileTheReceiveEdgeStillCoversTheLastUpdate/Checksums (0 ms)
+[ RUN      ] Offloads/TcpWindow.RetransmissionCanProbeAfterBothWindowsClose/NoOffloads
+[       OK ] Offloads/TcpWindow.RetransmissionCanProbeAfterBothWindowsClose/NoOffloads (1 ms)
+[ RUN      ] Offloads/TcpWindow.RetransmissionCanProbeAfterBothWindowsClose/Checksums
+[       OK ] Offloads/TcpWindow.RetransmissionCanProbeAfterBothWindowsClose/Checksums (1 ms)
+[----------] 8 tests from Offloads/TcpWindow (11 ms total)
+
+[----------] 2 tests from Offloads/TcpWindowRefusing
+[ RUN      ] Offloads/TcpWindowRefusing.FailedProbeDoesNotChangeWindowOrdering/NoOffloads
+[       OK ] Offloads/TcpWindowRefusing.FailedProbeDoesNotChangeWindowOrdering/NoOffloads (1 ms)
+[ RUN      ] Offloads/TcpWindowRefusing.FailedProbeDoesNotChangeWindowOrdering/Checksums
+[       OK ] Offloads/TcpWindowRefusing.FailedProbeDoesNotChangeWindowOrdering/Checksums (1 ms)
+[----------] 2 tests from Offloads/TcpWindowRefusing (3 ms total)
+
+[----------] Global test environment tear-down
+[==========] 10 tests from 2 test suites ran. (14 ms total)
+[  PASSED  ] 10 tests.

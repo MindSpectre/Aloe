@@ -1,5 +1,7 @@
 # Aloe TCP soak
 
+**[The shorter follow-up passed](fixed/VERIFICATION.md).** Both original stalls reproduced before the fix and cleared under sustained load after it. See the [report](fixed/window-fix/REPORT.md) and [trends](fixed/window-fix/trends.svg).
+
 This checkout includes the [fix and verification](fixed/README.md) as well as the original results. Use `fix/tcp-window-reopen` for code review or integration. Only this experiment branch carries the standalone drivers and collected evidence.
 
 Start with [the findings](analysis/FINDINGS.md), [the overnight report](baseline/REPORT.md) and [the trends](baseline/trends.svg). The initial experiment commit is based on `422397d`, which has the same stack as the docs checkout used overnight. The two original failures reproduce in seconds. The separate `fix/tcp-window-reopen` branch contains the production change and deterministic unit tests.

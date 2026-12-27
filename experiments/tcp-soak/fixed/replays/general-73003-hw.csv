@@ -1,0 +1,2 @@
+elapsed,final,exchanges,echo_bytes,drains,rate,samples,p50_ns,p99_ns,p999_ns,opened,closed,callbacks,blocked,loss,dup,reorder,rto_retx,fast_retx,recoveries,tail_probes,zero_probes,ooo_held,timers_fired,pending_timers,slots,loans,steps,next_batch,segments,no_node,no_slot
+0.002566,1,16,426614,1,6235.524328,0,0,0,0,16,16,0,1769,18,5,93,2,44,35,29,2,279,87,0,0,0,632,1103975,639,0,0

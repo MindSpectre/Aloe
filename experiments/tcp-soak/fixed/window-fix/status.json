@@ -1,0 +1,96 @@
+{
+  "revision": "379712aac09a669a002ac49e8c27d7c3b0bb7e1b",
+  "start": "2026-12-27T02:21:43+03:00",
+  "target_seconds": 12000,
+  "interval": 15,
+  "unit": "aloe-soak-window-fix.service",
+  "target_end": "2026-12-27T05:41:43+03:00",
+  "workloads": {
+    "direct": [
+      "1",
+      [
+        "bin/soak-release",
+        "fast",
+        "12000",
+        "15",
+        "73001",
+        "sw"
+      ]
+    ],
+    "churn": [
+      "2",
+      [
+        "bin/soak-release",
+        "churn",
+        "12000",
+        "15",
+        "73002",
+        "sw"
+      ]
+    ],
+    "asan": [
+      "3",
+      [
+        "bin/soak-asan",
+        "churn",
+        "12000",
+        "15",
+        "73003",
+        "hw"
+      ]
+    ],
+    "runtime": [
+      "0,4,6,10",
+      [
+        "bin/runtime-tsan",
+        "12000",
+        "15"
+      ]
+    ]
+  },
+  "workers": {
+    "direct": {
+      "pid": 3741899,
+      "status": "passed",
+      "rc": 0,
+      "stopped_at": 12000.046
+    },
+    "churn": {
+      "pid": 3741900,
+      "status": "passed",
+      "rc": 0,
+      "stopped_at": 12000.046
+    },
+    "asan": {
+      "pid": 3741901,
+      "status": "passed",
+      "rc": 0,
+      "stopped_at": 12000.352
+    },
+    "runtime": {
+      "pid": 3741902,
+      "status": "passed",
+      "rc": 0,
+      "stopped_at": 12000.955
+    }
+  },
+  "errors": [],
+  "suites": [
+    "Unit.Runtime",
+    "Unit.Runtime.Threads",
+    "Integration.Tcp.Ring",
+    "Integration.Runtime.Ring",
+    "Unit.Loop",
+    "Unit.Tcp",
+    "direct-asan"
+  ],
+  "sanitizers": {
+    "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1:abort_on_error=0",
+    "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1",
+    "TSAN_OPTIONS": "halt_on_error=1:history_size=3"
+  },
+  "result": "PASSED",
+  "elapsed": 12000.958,
+  "updated": "2026-12-27T05:41:44+03:00",
+  "ended": "2026-12-27T05:41:44+03:00"
+}
