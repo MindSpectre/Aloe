@@ -1,0 +1,23 @@
+{
+  "start": "2026-12-27T02:37:55+03:00",
+  "result": "PASSED",
+  "cmd": [
+    "/usr/bin/taskset",
+    "-c",
+    "5",
+    "bin/soak-asan",
+    "churn",
+    "10800",
+    "15",
+    "73003",
+    "hw",
+    "1000000"
+  ],
+  "sanitizers": {
+    "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1:abort_on_error=0",
+    "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+  },
+  "revision": "379712aac09a669a002ac49e8c27d7c3b0bb7e1b",
+  "ended": "2026-12-27T05:37:55+03:00",
+  "rc": 0
+}
