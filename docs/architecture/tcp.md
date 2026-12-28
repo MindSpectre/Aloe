@@ -1623,6 +1623,19 @@ the ACK leaves or `dropped_out_of_window` afterwards. Once `consume` frees a slo
 is met, the ordinary window update reopens the window at the next flush or on an outgoing segment. The
 application sees the usual `Readable` event and can inspect `receive_window()`. There is no new event.
 
+**Reopening after both windows close.** A peer can announce a zero window in an ACK that arrives ahead of
+its data. Aloe remembers that ACK's sequence in SND.WL1 to order later window updates. If the missing data
+fills our packet slots, the receive edge can retreat behind SND.WL1. No acceptable reply could then reach
+the sequence needed to reopen the peer's window. An application that consumes input only as it sends the
+echo would wait indefinitely.
+
+When a zero-window probe actually leaves, Aloe bounds SND.WL1 by the receive edge advertised on that
+probe. This applies to a bare probe and to a retransmission probing a closed window. The adjustment is
+local to probing and only applies when the saved sequence is beyond the edge. It leaves SND.WL2 and
+the send window alone. The peer must still supply a current ACK and advertise space before a write can
+proceed. A refused transmission leaves the ordering unchanged. See the
+[window tests](../../tests/unit_tests/common/tcp/test_tcp_window.cpp) for both probe paths and sequence wrap.
+
 While a packet above a gap can give way, the window stays open for the missing data. Running out of shared nodes
 alone also leaves the edge intact. Another connection may return those nodes, with no read on this one to
 trigger a window update. Refusals still count in `dropped_no_node` or, above a gap, `dropped_out_of_order`.

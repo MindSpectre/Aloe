@@ -19,7 +19,7 @@ namespace aloe::tcp::detail {
         wire::TcpSequence nxt{};        ///< SND.NXT: the end of sequence space submitted to the TX ring.
         wire::TcpSequence committed{};  ///< The end of sequence space assigned to data, the SYN or the FIN.
         std::uint32_t wnd = 0;          ///< SND.WND: the peer's window, from `una`.
-        wire::TcpSequence wl1{};        ///< SND.WL1: the sequence of the segment that last updated `wnd`.
+        wire::TcpSequence wl1{};        ///< SND.WL1: last window update's sequence, bounded on a probe below.
         wire::TcpSequence wl2{};        ///< SND.WL2: its acknowledgement.
         std::uint16_t peer_mss    = default_peer_mss;
         /// The peer's window scale, zero unless both ends offered the option; at most 14.
@@ -70,6 +70,15 @@ namespace aloe::tcp::detail {
             max_wnd = std::max(max_wnd, wnd);
             wl1     = header.sequence;
             wl2     = header.acknowledgement;
+        }
+
+        /// A probe just left. If we retracted our receive edge behind WL1, even the
+        /// rightmost acceptable reply would look old. Let that reply match WL1,
+        /// retaining WL2 and the usual ACK checks. The probe grants no credit.
+        void on_window_probe(const wire::TcpSequence receive_edge) noexcept {
+            if (wnd == 0 && wl1.after(receive_edge)) {
+                wl1 = receive_edge;
+            }
         }
 
         /// RFC 793's window update rule: a newer segment, or the same one with a newer acknowledgement. The field is
