@@ -330,6 +330,17 @@ sudo ./build/debug/examples/ping_responder/Aloe.Examples.PingResponder 0000:03:0
 
 ## Benchmarks and hugepages
 
+To compare hardware before running a workload, build the
+[machine benchmarks](../benchmarks/machine.md). They need two physical cores, no root,
+no network card and no hugepage reservation. The comparison uses Python 3.
+
+```bash
+cmake --preset release
+cmake --build --preset release --target Aloe.Benchmarks.Machine
+build/release/benchmarks/machine/machine --benchmark_out=build/machine.json --benchmark_out_format=json
+python3 scripts/compare-machine.py build/machine.json
+```
+
 `benchmarks/tick_to_trade/` builds `tick_to_trade`, the tick-to-trade benchmark that every step of phase 2 is
 measured against. Every preset whose `DO_BENCHMARKS` is on builds it, which leaves out `ci` and `tsan`, but it
 is run by hand, from `release`:
