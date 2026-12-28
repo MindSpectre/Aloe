@@ -92,3 +92,9 @@ else ()
     message(STATUS "python3 or bash not found: the benchmark comparison tests are not registered")
 endif ()
 ##############################################################################
+
+if (PYTHON3_PROGRAM)
+    add_test(NAME ${FUNCTIONAL_TESTING_TARGET}.Benchmarks.Machine
+            COMMAND ${PYTHON3_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/test_machine.py $<TARGET_FILE:Aloe.Benchmarks.Machine>)
+    set_tests_properties(${FUNCTIONAL_TESTING_TARGET}.Benchmarks.Machine PROPERTIES LABELS "functional")
+endif ()

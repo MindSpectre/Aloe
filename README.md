@@ -217,7 +217,7 @@ aloe::runtime::task<void> serve(Stack::StreamsType* streams, aloe::runtime::Sche
   invariant TSC and the kernel's `tsc` clocksource, which most virtual machines
   lack. On a VM, configure with `-DUSE_TSC_CLOCK=OFF`.
 - The default tests and in-memory examples need no root, hugepages or network card.
-  Manual TAP tests require network privileges and the benchmark needs hugepages.
+  Manual TAP tests require network privileges and tick-to-trade needs hugepages.
 
 ## Use Aloe in a CMake project
 
@@ -255,9 +255,10 @@ ctest --preset debug
 ```
 
 The first configure builds DPDK from source and takes several minutes. The
-tests need neither root nor hugepages nor a network card. The benchmark under
-`benchmarks/` does need hugepages; see
-[docs/benchmarks/tick-to-trade.md](docs/benchmarks/tick-to-trade.md).
+tests need neither root nor hugepages nor a network card. The
+[machine benchmarks](docs/benchmarks/machine.md) compare CPU work, copies, memory
+lookups and cross-core handoffs without special privileges. The
+[tick-to-trade benchmark](docs/benchmarks/tick-to-trade.md) needs hugepages.
 
 See [docs/guides/getting-started.md](docs/guides/getting-started.md) for
 prerequisites, the vcpkg setup, and the full list of presets and build options.
