@@ -1,117 +1,58 @@
-# ===========================
-# Prerequisites
-# ===========================
-*.d
-
-# ===========================
-# Compiled Object Files
-# ===========================
-*.slo
-*.lo
-*.o
-*.obj
-
-# ===========================
-# Precompiled Headers
-# ===========================
-*.gch
-*.pch
-
-# ===========================
-# Compiled Dynamic Libraries
-# ===========================
-*.so
-*.dylib
-*.dll
-
-# ===========================
-# Fortran Module Files
-# ===========================
-*.mod
-*.smod
-
-# ===========================
-# Compiled Static Libraries
-# ===========================
-*.lai
-*.la
-*.a
-*.lib
-
-# ===========================
-# Executable Files
-# ===========================
-*.exe
-*.out
-*.app
-
-# ===========================
-# Build Directories
-# ===========================
+# CMake and Ninja
 /build/
-/build*
+/build-*/
+/cmake-build-*/
 /_build/
 /.cmake/
-out/
-bin/
-lib/
-# ===========================
-# CMake Generated Files
-# ===========================
-CMakeFiles/
+/CMakeUserPresets.json
+/compile_commands.json
 CMakeCache.txt
+CMakeFiles/
 cmake_install.cmake
 CTestTestfile.cmake
-Makefile
 Testing/
-# ===========================
-# Project-Specific Build Files
-# ===========================
-*.vcxproj*
-*.sln
-*.xcodeproj
+build.ninja
+.ninja_deps
+.ninja_log
 
-# ===========================
-# Temporary and Log Files
-# ===========================
+# Dependencies and build caches
+/vcpkg/
+/vcpkg_installed/
+/vcpkg-binary-cache/
+/ccache-cache/
+
+# GCC and Clang outputs, coverage and profiling
+*.o
+*.d
+*.a
+*.so
+*.so.*
+*.gch
+*.pch
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+a.out
+/benchmark_results/
+
+# Local tools and settings
+/.codex/
+.claude/
+/.superpowers/
+/docs/superpowers/
+.worktrees/
+/.idea/
+.vscode/
+/.cache/clangd/
+__pycache__/
+.env
+.env.local
+.env.*.local
+
+# Logs and temporary files
 *.log
 *.tmp
 *.swp
 *.bak
 *.orig
-*.user
-
-# ===========================
-# IDE and Package Manager Files
-# ===========================
-.vscode/
-
-/.idea/
-*.DS_Store
-*.iml
-*.ipch
-*.pdb
-*.opendb
-
-# ===========================
-# Private specific
-# ===========================
-
-# AI
-.claude/
-
-# Worktrees
-.worktrees/
-
-# Local vcpkg
-vcpkg/
-
-# Test environment overrides
-.env.test.local
-
-/tests/codesandbox/
-/benchmark_results/
-
-# Superpowers directories
-/.superpowers/
-/docs/superpowers/

@@ -274,8 +274,9 @@ prerequisites, the vcpkg setup, and the full list of presets and build options.
   [tick-to-trade benchmark](docs/benchmarks/tick-to-trade.md) covers the DPDK ring harness
   and its recorded results.
 - `docs/roadmap.md` - the phases still to come, each with its completion condition.
-- `AGENTS.md` - how the repository is built, tested and laid out, for coding agents and people alike.
-- `codestyle.md` - the code style beyond what `.clang-format` enforces.
+- `AGENTS.md` - module boundaries, verification and review.
+- `codestyle.md` - C++ design, ownership and include rules.
+- `MEMORY.md` - troubleshooting notes by topic.
 
 The Doxygen API reference indexes this README alongside `docs/architecture/`,
 `docs/guides/`, `docs/benchmarks/` and the roadmap:
