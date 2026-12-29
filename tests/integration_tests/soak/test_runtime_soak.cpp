@@ -148,6 +148,7 @@ namespace aloe::testing {
                 SCOPED_TRACE(i);
                 auto& shard = runtime.shard(i);
                 expect_drained(shard.stack().tcp(), port, i);
+                EXPECT_EQ(shard.stack().tcp().counters().dropped_no_slot, 0U);
                 EXPECT_EQ(shard.context().timers().pending(), 0U);
                 EXPECT_EQ(shard.context().counters().tasks_failed, 0U);
             }

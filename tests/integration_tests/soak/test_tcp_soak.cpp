@@ -154,6 +154,11 @@ namespace aloe::testing {
                     }
                 } while (timer.running());
                 close(std::span{&flow, 1}, true);
+                EXPECT_EQ(receive_limit_drops(), 0U);
+            }
+
+            [[nodiscard]] std::uint64_t receive_limit_drops() const noexcept {
+                return server_.stack.counters().dropped_no_slot + client_.stack.counters().dropped_no_slot;
             }
 
             void expect_window_probe() const {
@@ -173,7 +178,9 @@ namespace aloe::testing {
                 }
 
                 // Reseed after the handshake so a batch can be replayed in isolation.
-                if (number % 5 != 0) {
+                const bool impaired = number % 5 != 0;
+                const auto drops    = receive_limit_drops();
+                if (impaired) {
                     server_.port.set_impairment(
                         {.loss = .01, .duplicate = .003, .reorder = .05, .delay = 3ms, .jitter = 1ms, .seed = mix});
                     client_.port.set_impairment(
@@ -181,6 +188,11 @@ namespace aloe::testing {
                 }
                 ASSERT_NO_FATAL_FAILURE(transfer(flows, number));
                 close(flows, audit);
+                // With reordering and slow readers a full receive queue can refuse a segment until retransmission.
+                // The counters span batches, so check only new refusals on an unimpaired link.
+                if (!impaired) {
+                    EXPECT_EQ(receive_limit_drops(), drops);
+                }
             }
 
         private:
@@ -360,9 +372,14 @@ namespace aloe::testing {
             }
         };
 
+        struct Replay {
+            std::uint64_t batch;
+            bool expect_receive_limit = false;
+        };
+
         void churn(const EmulatedOffloads mode,
                    const std::uint64_t seed,
-                   const std::optional<std::uint64_t> replay = std::nullopt) {
+                   const std::optional<Replay> replay = std::nullopt) {
             tcp::TcpConfig config{.connections      = batch_sizes.back(),
                                   .receive_segments = 12,
                                   .receive_window   = 8 * 1448,
@@ -382,8 +399,13 @@ namespace aloe::testing {
                 value  = static_cast<std::byte>(state & 255);
             }
             if (replay) {
-                ASSERT_NO_FATAL_FAILURE(pair.batch(*replay, seed, pattern, true));
-                pair.expect_window_probe();
+                ASSERT_NO_FATAL_FAILURE(pair.batch(replay->batch, seed, pattern, true));
+                if (replay->expect_receive_limit) {
+                    EXPECT_GT(pair.receive_limit_drops(), 0U);
+                } else {
+                    pair.expect_window_probe();
+                    EXPECT_EQ(pair.receive_limit_drops(), 0U);
+                }
                 return;
             }
 
@@ -394,7 +416,8 @@ namespace aloe::testing {
                 ASSERT_FALSE(::testing::Test::HasFailure());
                 ++count;
                 if (timer.report_due()) {
-                    std::cout << "seed=" << seed << " next batch=" << count << std::endl;
+                    std::cout << "seed=" << seed << " next batch=" << count
+                              << " receive limit drops=" << pair.receive_limit_drops() << std::endl;
                 }
             } while (count < batch_sizes.size() || timer.running());
         }
@@ -406,11 +429,19 @@ namespace aloe::testing {
                                  offloads_name);
 
         TEST_P(WindowReopen, BackpressuredEchoSeed73002) {
-            churn(GetParam(), 73002, 8263138);
+            churn(GetParam(), 73002, Replay{.batch = 8263138});
         }
 
         TEST_P(WindowReopen, BackpressuredEchoSeed73003) {
-            churn(GetParam(), 73003, 1103974);
+            churn(GetParam(), 73003, Replay{.batch = 1103974});
+        }
+
+        TEST(TcpSoak, RecoversAtReceiveLimit) {
+            churn(EmulatedOffloads::None, 73002, Replay{.batch = 62186, .expect_receive_limit = true});
+        }
+
+        TEST(TcpSoak, RecoversAtReceiveLimitChecksums) {
+            churn(EmulatedOffloads::Checksums, 73003, Replay{.batch = 67913, .expect_receive_limit = true});
         }
 
         TEST(TcpSoak, DirectEcho) {

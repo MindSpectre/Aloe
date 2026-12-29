@@ -72,7 +72,6 @@ namespace aloe::testing {
         EXPECT_EQ(stack.counters().connections_reset, 0U);
         EXPECT_EQ(stack.counters().connections_timed_out, 0U);
         EXPECT_EQ(stack.counters().dropped_bad_checksum, 0U);
-        EXPECT_EQ(stack.counters().dropped_no_slot, 0U);
         EXPECT_EQ(stack.counters().dropped_no_node, 0U);
         EXPECT_EQ(port.loans_outstanding(queue), 0U);
         EXPECT_EQ(port.counters(queue).dropped, 0U);

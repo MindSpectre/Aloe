@@ -215,7 +215,8 @@ no NIC, hugepages or privileges. Run the short suite alone with `ctest --preset 
 The brick tests check a 64-byte echo on one connection and batches of up to 32 connections
 with slow readers, loss, duplication, reordering and delay. Two fixed batches exercise window
 reopening with both software checksums and emulated checksum offload. The server consumes
-only the bytes it can echo, so a blocked reply can fill its receive window. The runtime test
+only the bytes it can echo, so a blocked reply can fill its receive window. Two more batches
+check that the echo completes after a full receive queue refuses a segment. The runtime test
 checks steering and replies across two server shards while six of eight clients reconnect.
 The tests check the echoed bytes, graceful close and the return of slots, buffers, timers and loans.
 
@@ -230,8 +231,10 @@ ctest --test-dir build/release -L '^soak-long$' --no-tests=error -j 4 -V
 
 The timed entries carry the `manual` label, so the usual test presets still run only the short
 suite. Select one with `-R 'Soak[.]Runtime$'`, for example. Use `asan` for `ChurnChecksums`
-and `tsan` for `Runtime` to exercise the sanitizer builds. Progress goes to CTest, and a failing
-batch prints its seed and batch number. CMake remembers the duration per build directory.
+and `tsan` for `Runtime` to exercise the sanitizer builds. Churn reports the cumulative number
+of segments refused at the per-connection receive limit. Impaired batches allow these drops
+and still require every byte to come back in order. A failing batch prints its seed and batch
+number. CMake remembers the duration per build directory.
 Configure again with `-DALOE_SOAK_SECONDS=0` to remove the timed entries.
 
 ### Manual tests
