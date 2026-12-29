@@ -1,27 +1,44 @@
 # Aloe C++ style
 
-Follow the nearest well-tested code for local idioms. Let [clang-format](.clang-format) handle layout
-and [clang-tidy](.clang-tidy) catch mechanical errors. Review the decisions those tools cannot check.
+Choose the simplest design that meets today's requirements and performance goals. Keep changes
+focused and leave unrelated refactoring for a separate change. Follow nearby code for idioms
+and use [clang-format](.clang-format) and [clang-tidy](.clang-tidy) for mechanical checks.
+
+## Performance and maintainability
+
+**When both implementations are correct, prefer the faster one even if it is less elegant.**
+The more complexity it adds, the larger the measured gain must be to justify it.
+
+Compare repeated runs of the relevant [benchmark](docs/benchmarks/) on the same machine and
+workload. Check tail latency as well as the median. If the difference is within run-to-run
+noise, choose the simpler code.
+
+Weigh the cost against the latency budget and how often the path runs. For example, an extra
+10 ns per tick can be worth paying if a rewrite makes TCP state transitions substantially
+easier to verify and maintain. Record the measurements and the trade-off in the PR.
 
 ## DRY and SOLID in Aloe
 
-- **DRY.** Give each invariant one owner. If two paths must agree on a window calculation or
-  validation rule, share that rule. Derive test expectations separately so a bug cannot make
-  both sides agree. Similar syntax alone is a poor reason to introduce an abstraction.
+An abstraction should protect an invariant, simplify callers or make behavior easier to test.
+
+- **DRY.** Share a rule when a fix must apply everywhere. Keep similar functions separate when
+  they can evolve independently. Reconsider sharing when a third copy appears. Derive test
+  expectations separately so a bug cannot make both sides agree.
 - **Single responsibility.** Keep a state transition and the data it protects together.
   Split a class when unrelated changes keep touching it. Define its members in the class or
   its one source file. Avoid spreading a class across headers.
-- **Open/closed.** When behavior varies, isolate the choice behind a small policy. Adding a
-  congestion-control algorithm should leave packet parsing and connection lifetime alone.
+- **Open/closed.** Introduce a policy when callers need different behavior. Adding a congestion
+  control algorithm should leave packet parsing and connection lifetime alone.
 - **Liskov substitution.** A concept checks which operations a type exposes. Use the shared
   conformance suite to verify that every backend honors the same ownership, failure and
   progress guarantees.
 - **Interface segregation.** Require only the operations a caller uses. Keep optional capabilities
   separate so a static neighbour table need never implement ARP learning.
-- **Dependency inversion.** Depend on the layer below through its concepts. Keep backend details
-  in the backend and scheduling in the runtime. Prefer compile-time policies where calls must inline.
+- **Dependency inversion.** Use concepts at module boundaries and concrete types where they
+  suffice. Keep backend details in the backend and scheduling in the runtime. Prefer compile-time
+  policies where calls must inline.
 
-## Ownership, failure and performance
+## Ownership and failure
 
 - Prefer values. Use `std::unique_ptr<T>` for owned heap storage, `T&` for a fixed non-null borrow,
   and `std::reference_wrapper<T>` if the borrower must stay assignable. Use `T*` for optional or
@@ -30,8 +47,7 @@ and [clang-tidy](.clang-tidy) catch mechanical errors. Review the decisions thos
   Document who owns a packet after a refusal, when a loan ends and whether an operation can
   complete inline. Capture by reference only when the object outlives the work.
 - Keep the packet path bounded. Preallocate storage, pass in the tick timestamp and keep locks
-  and logging off the hot path.
-  Measure changes that add work per packet with the relevant [benchmark](docs/benchmarks/).
+  and logging off the hot path. Measure changes that add work per packet.
 - Use `std::expected<T, E>` for fallible hot-path operations and exceptions for setup and cold paths.
   Preserve partial progress and distinguish retryable failures from terminal ones. Use `noexcept`
   only when the entire call chain supports it. Reserve `std::unreachable()` for proven invariants.
