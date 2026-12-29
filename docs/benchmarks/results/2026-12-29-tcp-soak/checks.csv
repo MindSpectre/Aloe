@@ -1,0 +1,8 @@
+suite,invocations,passed,failed,passed_cases_or_trials
+Unit.Runtime,240,240,0,35280
+Unit.Runtime.Threads,240,240,0,1680
+Integration.Tcp.Ring,240,240,0,960
+Integration.Runtime.Ring,240,240,0,240
+Unit.Loop,240,240,0,3600
+Unit.Tcp,240,240,0,380640
+direct-asan,240,240,0,240

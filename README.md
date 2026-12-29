@@ -267,6 +267,8 @@ prerequisites, the vcpkg setup, and the full list of presets and build options.
 
 - `docs/architecture/` - the stack's design in overview.md, then one page per module.
 - `docs/guides/` - task-oriented walkthroughs, starting with getting-started.md.
+- The [eight-hour TCP soak](docs/benchmarks/tcp-soak.md) checks the window reopening fix under
+  packet loss, reordering and slow readers.
 - [Established TCP performance](docs/benchmarks/established-tcp.md) follows the optimization work
   from the first lwIP comparison through the final F-Stack and Seastar runs. The
   [tick-to-trade benchmark](docs/benchmarks/tick-to-trade.md) covers the DPDK ring harness
