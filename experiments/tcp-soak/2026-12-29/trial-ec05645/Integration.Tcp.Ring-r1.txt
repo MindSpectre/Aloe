@@ -1,0 +1,7 @@
+EAL: Detected CPU lcores: 12
+EAL: Detected NUMA nodes: 1
+EAL: Detected static linkage of DPDK
+EAL: Selected IOVA mode 'VA'
+Running main() from vcpkg/buildtrees/gtest/src/v1.18.0-e6987f02b9.clean/googletest/src/gtest_main.cc
+[==========] 4 tests from 1 test suite ran. (149 ms total)
+[  PASSED  ] 4 tests.

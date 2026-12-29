@@ -57,7 +57,13 @@ def prepare(repo, output, preset, jobs):
     binary_dir = output / "bin"
     binary_dir.mkdir(parents=True, exist_ok=True)
     for name in tests:
-        (binary,) = (build / "tests").rglob(name)
+        query = run(["ninja", "-t", "query", name], build, capture_output=True).stdout
+        # A previous layout can leave a second executable with this name in the build tree.
+        (binary,) = (
+            build / line.strip() for line in query.splitlines()
+            if line.strip().startswith("tests/") and line.strip().endswith("/" + name)
+        )
+        print("Resolved", binary, flush=True)
         shutil.copy2(binary, binary_dir / name)
 
     # Take the same preprocessor definitions, include paths and instruments as the tests.

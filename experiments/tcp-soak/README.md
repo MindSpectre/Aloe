@@ -1,10 +1,14 @@
 # Aloe TCP soak
 
-**[The shorter follow-up passed](fixed/VERIFICATION.md).** Both original stalls reproduced before the fix and cleared under sustained load after it. See the [report](fixed/window-fix/REPORT.md) and [trends](fixed/window-fix/trends.svg).
+**[The eight-hour run passed on 29 December 2026](2026-12-29/README.md).** Both churn workers
+started at batch zero and passed the batches that stalled before the window reopening fix
+in [PR #103](https://github.com/MindSpectre/Aloe/pull/103). See the
+[full report](2026-12-29/overnight-ec05645/REPORT.md) and
+[trends](2026-12-29/overnight-ec05645/trends.svg).
 
-This checkout includes the [fix and verification](fixed/README.md) as well as the original results. Use `fix/tcp-window-reopen` for code review or integration. Only this experiment branch carries the standalone drivers and collected evidence.
-
-Start with [the findings](analysis/FINDINGS.md), [the overnight report](baseline/REPORT.md) and [the trends](baseline/trends.svg). The initial experiment commit is based on `422397d`, which has the same stack as the docs checkout used overnight. The two original failures reproduce in seconds. The separate `fix/tcp-window-reopen` branch contains the production change and deterministic unit tests.
+The [original run](baseline/REPORT.md) failed. The [investigation](analysis/FINDINGS.md)
+explains the two stalls. A [shorter follow-up](fixed/VERIFICATION.md) tested the fix before
+the complete run. The drivers and checkpoint logs live on this experiment branch.
 
 ## Replay from a Linux checkout
 

@@ -1,0 +1,7 @@
+PASSED 2026-12-29T08:41:39+03:00 elapsed 28800.989 end 2026-12-29T08:41:38+03:00
+direct 1920 samples 28800.000359 s 24746285056 exchanges
+churn 1920 samples 28800.000143 s 243803316 exchanges, 17109006 batches
+asan 1918 samples 28800.005042 s 15787315 exchanges, 1107883 batches
+runtime 1920 samples 28800.702363 s 542455577 exchanges
+1680 checks 422400 test cases
+Independent audit passed

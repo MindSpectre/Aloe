@@ -1,0 +1,10 @@
+Running main() from vcpkg/buildtrees/gtest/src/v1.18.0-e6987f02b9.clean/googletest/src/gtest_main.cc
+00:41:39.741649813 [2118153]                              LOG_ERROR     aloe.runtime shard 0: a task failed: boom
+00:41:39.754583467 [2118153]                              LOG_ERROR     aloe.runtime a shard thread failed to start: second hook fails
+00:41:39.770630841 [2118153]                              LOG_ERROR     aloe.runtime a shard thread failed to start: no lcore for you
+00:41:39.773681421 [2118153]                              LOG_ERROR     aloe.runtime a shard thread failed to start: shard 0: cannot pin to cpu 1023: Invalid argument
+00:41:39.784555233 [2118153]                              LOG_ERROR     aloe.runtime a shard thread failed to start: second hook fails
+00:41:39.784932781 [2118153]                              LOG_ERROR     aloe.runtime shard 0: a task failed: boom
+00:41:39.784958950 [2118153]                              LOG_ERROR     aloe.runtime shard 0: a task failed: boom
+[==========] 147 tests from 9 test suites ran. (937 ms total)
+[  PASSED  ] 147 tests.

@@ -1,0 +1,8 @@
+elapsed,round,suite,seed,rc,seconds,cases,passed,log
+1.205,1,Unit.Runtime,2712,0,1.203,147,1,Unit.Runtime-r1.txt
+3.008,1,Unit.Runtime.Threads,2712,0,1.803,7,1,Unit.Runtime.Threads-r1.txt
+3.309,1,Integration.Tcp.Ring,,0,0.301,4,1,Integration.Tcp.Ring-r1.txt
+3.61,1,Integration.Runtime.Ring,,0,0.301,1,1,Integration.Runtime.Ring-r1.txt
+5.713,1,Unit.Loop,2712,0,2.103,15,1,Unit.Loop-r1.txt
+47.161,1,Unit.Tcp,2712,0,41.448,1586,1,Unit.Tcp-r1.txt
+51.369,1,direct-asan,2712,0,4.208,1,1,direct-asan-r1.txt
