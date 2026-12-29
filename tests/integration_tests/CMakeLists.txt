@@ -3,6 +3,7 @@ add_subdirectory(ethdev)
 add_subdirectory(runtime)
 add_subdirectory(net)
 add_subdirectory(tcp)
+add_subdirectory(soak)
 
 if (DO_BENCHMARKS)
     add_subdirectory(benchmarks)

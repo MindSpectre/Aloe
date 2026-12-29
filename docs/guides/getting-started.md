@@ -207,6 +207,33 @@ The [three TCP clients](client-examples.md) run without a NIC or privileges.
 After a full debug build, run `ctest --preset debug -R Functional.Examples` to check
 the exchanges and failure paths. The latter use DPDK's null device for unresolved peers.
 
+### TCP soak tests
+
+`Aloe.Tests.Integration.Soak` runs in every test preset. It uses the in-memory fabric and needs
+no NIC, hugepages or privileges. Run the short suite alone with `ctest --preset debug -L '^soak$'`.
+
+The brick tests check a 64-byte echo on one connection and batches of up to 32 connections
+with slow readers, loss, duplication, reordering and delay. Two fixed batches exercise window
+reopening with both software checksums and emulated checksum offload. The server consumes
+only the bytes it can echo, so a blocked reply can fill its receive window. The runtime test
+checks steering and replies across two server shards while six of eight clients reconnect.
+The tests check the echoed bytes, graceful close and the return of slots, buffers, timers and loans.
+
+To run the four sustained workloads, set `ALOE_SOAK_SECONDS` at configure time. This example
+runs all four concurrently for eight hours each. Use a smaller value such as `30` for a trial.
+
+```bash
+cmake --preset release -DALOE_SOAK_SECONDS=28800
+cmake --build --preset release --target Aloe.Tests.Integration.Soak
+ctest --test-dir build/release -L '^soak-long$' --no-tests=error -j 4 -V
+```
+
+The timed entries carry the `manual` label, so the usual test presets still run only the short
+suite. Select one with `-R 'Soak[.]Runtime$'`, for example. Use `asan` for `ChurnChecksums`
+and `tsan` for `Runtime` to exercise the sanitizer builds. Progress goes to CTest, and a failing
+batch prints its seed and batch number. CMake remembers the duration per build directory.
+Configure again with `-DALOE_SOAK_SECONDS=0` to remove the timed entries.
+
 ### Manual tests
 
 Tests under `tests/manual_tests/` carry the label `manual` and need privileges or hardware.
