@@ -22,9 +22,9 @@ TARGET_DIR=""
 PRESET="debug"
 DO_BUILD=1
 DEPS_ONLY=0
+CHECK_ONLY=0
 
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*"; }
-warn()  { printf '\033[1;33m[warn]\033[0m  %s\n' "$*" >&2; }
 error() { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
@@ -39,6 +39,7 @@ Options:
   --preset <name>   Configure/build this preset (default: debug).
   --no-build        Clone and configure, but skip the build.
   --deps-only       Install system packages and stop.
+  --check           Verify the installed toolchain without changing the system.
   -h, --help        Show this help.
 EOF
 }
@@ -49,118 +50,92 @@ while [[ $# -gt 0 ]]; do
         --preset)   PRESET="${2:-}";     [[ -n $PRESET ]]     || error "--preset needs a name"; shift 2 ;;
         --no-build) DO_BUILD=0; shift ;;
         --deps-only) DEPS_ONLY=1; shift ;;
+        --check) CHECK_ONLY=1; shift ;;
         -h|--help)  usage; exit 0 ;;
         *)          usage >&2; error "unknown option: $1" ;;
     esac
 done
 
-# ── dnf (Fedora/RHEL) ───────────────────────────────────────────────────────
+# Fedora 44 is the reference build. Keep the pins in the standalone script so
+# the curl installer, local installs and container all use the same packages.
+fedora_tools=(
+    clang-22.1.8-4.fc44
+    clang-tools-extra-22.1.8-4.fc44
+    gcc-c++-16.2.1-3.fc44
+    libstdc++-devel-16.2.1-3.fc44
+    cmake-4.3.0-1.fc44
+    ninja-build-1.13.2-2.fc44
+    ccache-4.12.3-1.fc44
+    mold-2.40.4-4.fc44
+)
 
-install_dnf() {
-    info "Installing system packages via dnf..."
-
-    sudo dnf -y group install development-tools
-
-    sudo dnf -y install \
-        clang \
-        clang-tools-extra \
-        gcc-c++ \
-        python3 \
-        pkgconf-pkg-config \
-        perl-IPC-Cmd \
-        kernel-headers \
-        curl \
-        openssl-devel \
-        bison \
-        flex \
-        make \
-        cmake \
-        autoconf \
-        autoconf-archive \
-        automake \
-        libtool \
-        ninja-build \
-        ccache \
-        mold \
-        git \
-        zip \
-        unzip \
-        tar
-
-    sudo dnf -y install perl-CPAN
-    cpan "IPC::Cmd"
+as_root() {
+    if (( EUID == 0 )); then
+        "$@"
+    else
+        sudo "$@"
+    fi
 }
 
-# ── apt (Debian/Ubuntu) ─────────────────────────────────────────────────────
+is_fedora_44() {
+    [[ -r /etc/os-release ]] && (source /etc/os-release && [[ $ID == fedora && $VERSION_ID == 44 ]])
+}
+
+check_version() {
+    local tool=$1 pattern=$2 output
+    output=$("$tool" --version) || error "Cannot run $tool"
+    if [[ ! $output =~ ([0-9]+\.[0-9]+(\.[0-9]+)?) ]] || [[ ${BASH_REMATCH[1]} != $pattern ]]; then
+        error "$tool requires $pattern. Found: ${output%%$'\n'*}"
+    fi
+}
+
+check_toolchain() {
+    if is_fedora_44; then
+        rpm -q "${fedora_tools[@]}" || error "Fedora toolchain differs from the pinned packages."
+    fi
+    # The presets and the vcpkg triplet use the unversioned compiler paths.
+    # Installing parallel, versioned compilers alone cannot switch those paths.
+    local tool
+    for tool in /usr/bin/clang /usr/bin/clang++ clang-format clang-tidy; do
+        check_version "$tool" '22.*'
+    done
+    [[ $(/usr/bin/g++ -dumpfullversion -dumpversion) == 16.* ]] || error "Aloe needs GCC 16 and libstdc++ 16."
+    cmake -P /dev/stdin <<<'cmake_minimum_required(VERSION 3.30.5)' || error "Aloe needs CMake 3.30.5 or newer."
+    check_version ninja '1.*'
+    check_version ccache '4.*'
+    check_version mold '2.*'
+    perl -MIPC::Cmd -MTime::Piece -e 1 || error "OpenSSL needs Perl IPC::Cmd and Time::Piece."
+    info "Toolchain check passed."
+}
+
+install_dnf() {
+    local tools=(clang clang-tools-extra gcc-c++ cmake ninja-build ccache mold)
+    if is_fedora_44; then
+        tools=(--no-allow-downgrade "${fedora_tools[@]}")
+    fi
+    info "Installing system packages via dnf..."
+    as_root dnf -y install "${tools[@]}" \
+        python3 pkgconf-pkg-config perl-IPC-Cmd perl-FindBin perl-Time-Piece perl-Digest-SHA kernel-headers \
+        curl openssl-devel bison flex make autoconf autoconf-archive automake \
+        libtool git zip unzip tar patch diffutils findutils file which xz gzip
+}
 
 install_apt() {
     info "Installing system packages via apt..."
-
-    sudo apt-get update
-
-    sudo apt-get install -y \
-        build-essential \
-        clang \
-        clang-tools \
-        clang-tidy \
-        g++ \
-        python3 \
-        python3-venv \
-        libperl-dev \
-        linux-headers-generic \
-        curl \
-        libssl-dev \
-        bison \
-        flex \
-        make \
-        cmake \
-        autoconf \
-        autoconf-archive \
-        automake \
-        libtool \
-        ninja-build \
-        ccache \
-        mold \
-        pkg-config \
-        git \
-        zip \
-        unzip \
-        tar
-
-    sudo apt-get install -y libipc-run-perl
+    as_root apt-get update
+    as_root apt-get install -y \
+        build-essential clang clang-tools clang-format clang-tidy g++ \
+        python3 python3-venv perl libperl-dev curl libssl-dev bison flex \
+        make cmake autoconf autoconf-archive automake libtool ninja-build \
+        ccache mold pkg-config git zip unzip tar
 }
-
-# ── pacman (Arch/Manjaro) ───────────────────────────────────────────────────
 
 install_pacman() {
     info "Installing system packages via pacman..."
-
-    sudo pacman -Syu --noconfirm
-
-    sudo pacman -S --needed --noconfirm \
-        base-devel \
-        clang \
-        gcc \
-        python \
-        linux-headers \
-        curl \
-        openssl \
-        bison \
-        flex \
-        make \
-        cmake \
-        autoconf \
-        autoconf-archive \
-        automake \
-        libtool \
-        ninja \
-        ccache \
-        mold \
-        pkgconf \
-        git \
-        zip \
-        unzip \
-        perl
+    as_root pacman -S --needed --noconfirm \
+        base-devel clang gcc python linux-headers curl openssl bison flex \
+        make cmake autoconf autoconf-archive automake libtool ninja \
+        ccache mold pkgconf git zip unzip tar perl
 }
 
 install_packages() {
@@ -214,6 +189,11 @@ clone_repo() {
 # Work out the plan and announce it before installing anything, so the sudo
 # prompts that follow are not a surprise.
 
+if (( CHECK_ONLY )); then
+    check_toolchain
+    exit 0
+fi
+
 CHECKOUT="$(find_checkout || true)"
 
 if [[ $DEPS_ONLY -eq 1 ]]; then
@@ -230,6 +210,7 @@ else
 fi
 
 install_packages
+check_toolchain
 
 if [[ $DEPS_ONLY -eq 1 ]]; then
     info "System packages installed (--deps-only)."

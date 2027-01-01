@@ -1,16 +1,22 @@
-# .github/actions/setup-env/action.yml
-name: 'Setup Environment Variables'
-description: 'Sets up common environment variables'
+name: Setup environment variables
+description: Identify the toolchain by the files used to build it
 
 outputs:
   owner:
-    description: 'Lowercase repository owner'
+    description: Lowercase repository owner
     value: ${{ steps.set-vars.outputs.owner }}
+  toolchain:
+    description: Toolchain image for this checkout
+    value: ${{ steps.set-vars.outputs.toolchain }}
 
 runs:
-  using: "composite"
+  using: composite
   steps:
     - id: set-vars
       shell: bash
+      env:
+        INPUT_HASH: ${{ hashFiles('infrastructure/toolchain/Dockerfile*', 'scripts/install-linux.sh', 'vcpkg.json') }}
       run: |
-        echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
+        owner="${GITHUB_REPOSITORY_OWNER,,}"
+        echo "owner=$owner" >> "$GITHUB_OUTPUT"
+        echo "toolchain=ghcr.io/$owner/aloe_toolchain:${INPUT_HASH:?}" >> "$GITHUB_OUTPUT"

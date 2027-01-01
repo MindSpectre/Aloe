@@ -1,11 +1,19 @@
 {
   "name": "aloe",
   "version": "0.1.0",
+  "builtin-baseline": "eb2d3a3279fd019cb7733072d86900d0ad2a1aef",
   "dependencies": [
     "dpdk",
     "stdexec",
     "gtest",
     "quill"
+  ],
+  "overrides": [
+    { "name": "dpdk", "version": "26.3#6" },
+    { "name": "stdexec", "version": "2026-05-25#1" },
+    { "name": "gtest", "version": "1.18.0" },
+    { "name": "quill", "version": "13.0.0" },
+    { "name": "benchmark", "version": "1.9.5" }
   ],
   "default-features": [
     "benchmarks"

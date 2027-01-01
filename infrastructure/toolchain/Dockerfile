@@ -1,53 +1,20 @@
-# Published as ghcr.io/<owner>/aloe_toolchain:stable by .github/workflows/toolchain-deployment.yaml
-# when a push to main changes this directory.
-FROM fedora:44
+# Fedora 44. Refresh the digest together with the tool versions in install-linux.sh.
+FROM registry.fedoraproject.org/fedora:44@sha256:0bcd9520960a6117fc458a2669c4ce40df328334edb48fa8d1b3e98510b2a24c
 
-ENV VCPKG_ROOT=/opt/vcpkg
-ENV VCPKG_DISABLE_METRICS=1 \
+ENV VCPKG_ROOT=/opt/vcpkg \
+    VCPKG_DISABLE_METRICS=1 \
     VCPKG_DEFAULT_TRIPLET=x64-linux
 
-# Disable Cisco openh264 repo (region-restricted CDN,
-# enabled by default and is not required here)
-RUN dnf config-manager setopt fedora-cisco-openh264.enabled=0
+COPY scripts/install-linux.sh /tmp/install-linux.sh
+RUN dnf config-manager setopt fedora-cisco-openh264.enabled=0 && \
+    bash /tmp/install-linux.sh --deps-only && dnf clean all
 
-# 1. Core build tooling. gcc-c++ brings libstdc++, which clang uses too.
-#    python3 is needed by the DPDK port, which builds with meson.
-RUN dnf -y group install development-tools
-RUN dnf -y install  \
-    clang  \
-    clang-tools-extra \
-    gcc-c++ \
-    perl-IPC-Cmd  \
-    kernel-headers \
-    curl  \
-    openssl-devel \
-    bison  \
-    flex  \
-    make  \
-    cmake \
-    autoconf \
-    autoconf-archive \
-    automake  \
-    libtool \
-    ninja-build \
-    ccache \
-    mold \
-    python3 \
-    pkgconf-pkg-config \
-    git \
-    zip \
-    unzip \
-    tar
+# Use the same Git snapshot for the tool and the built-in registry as CMake.
+COPY vcpkg.json /tmp/vcpkg.json
+RUN revision=$(python3 -c 'import json; print(json.load(open("/tmp/vcpkg.json"))["builtin-baseline"])') && \
+    git clone --no-checkout https://github.com/microsoft/vcpkg "$VCPKG_ROOT" && \
+    cd "$VCPKG_ROOT" && git checkout --detach "$revision" && \
+    ./bootstrap-vcpkg.sh -disableMetrics
 
-RUN dnf install -y perl-CPAN
-RUN cpan "IPC::Cmd"
-
-# 2. vcpkg bootstrap (executable only, no packages installed)
-RUN git clone https://github.com/microsoft/vcpkg ${VCPKG_ROOT} && \
-    cd ${VCPKG_ROOT} && \
-    ./bootstrap-vcpkg.sh
-
-# Set up workspace
 WORKDIR /workspace
-
 ENV PATH="$VCPKG_ROOT:$PATH"

@@ -60,7 +60,7 @@ jobs:
       # pulls normally.
       - name: Pull toolchain image
         run: |
-          IMAGE="ghcr.io/${{ steps.env.outputs.owner }}/aloe_toolchain:stable"
+          IMAGE="${{ steps.env.outputs.toolchain }}"
           docker pull "$IMAGE" || {
             echo "::warning::$IMAGE unavailable - building it locally"
             docker build -t "$IMAGE" -f infrastructure/toolchain/Dockerfile .
@@ -72,7 +72,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vcpkg-binary-cache
-          key: vcpkg-binary-${{ hashFiles('vcpkg.json', 'triplets/x64-linux-clang.cmake') }}-x64-linux-clang
+          key: vcpkg-binary-${{ hashFiles('vcpkg.json', 'triplets/x64-linux-clang.cmake', 'scripts/install-linux.sh', 'infrastructure/toolchain/Dockerfile*') }}-x64-linux-clang
           restore-keys: |
             vcpkg-binary-
 
@@ -96,7 +96,7 @@ jobs:
             -e CCACHE_DIR=/root/.cache/ccache \
             -e CCACHE_MAXSIZE=500M \
             -w /workspace \
-            ghcr.io/${{ steps.env.outputs.owner }}/aloe_toolchain:stable \
+            ${{ steps.env.outputs.toolchain }} \
             bash -c "
               cmake --preset ci &&
               cmake --build --preset ci -- -j\$(nproc) &&
