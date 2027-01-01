@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="108" viewBox="0 0 1300 468" role="img" aria-labelledby="brand">
+  <title id="brand">Aloe</title>
+  <style>
+    .name { fill: #101317 }
+    @media (prefers-color-scheme: dark) { .name { fill: #f0f6fc } }
+  </style>
+
+  <!-- Sprig Sans. Keep the foliage on a square grid at small sizes. -->
+  <g transform="translate(10 14) scale(10)" shape-rendering="crispEdges">
+    <path fill="#004510" d="M0 20h4v1h2v1h2v1h2v-5h1v-4h1v-1h2v3h1v2h1v-3h2v-3h2V9h2V7h2V5h2V3h2V1h2V0h1v1h-1v1h-1v1h-1v2h-1v3h-1v3h-1v4h-1v5h2v-2h3v-1h3v-2h3v-1h4v-1h3v1h3v-1h1v1h3v1h-3v1h-2v1h-2v1h-1v1h-2v2h-2v2h-2v2h-2v2h-1v1h4v-1h4v-1h2v-1h-1v-1h3v1h1v3h-1v2h-1v1h-1v1h-2v2h-2v1h-2v1h-2v1h-2v1h-2v1h-2v1h-2v1h-2v1h-2v1h-3v1H15v-1h-2v-1h-2v-2H9v-2H8v-2H7v-3H6v-3H5v-3H4v-2H3v-2H2v-1H1v-1H0Z"/>
+    <path fill="#087c0b" d="M11 24v-7h1v-3h1v4h1v6h-1v4ZM1 20h2v1h3v1h2v1h2v1h2v2h1v2h1v11h-1v-2h-2v-3h-1v-3H9v-2H7v-3H5v-2H3v-2H1Z"/>
+    <path fill="#08920e" d="M13 29v-5h1v-5h1v-4h2v-3h2V9h2V7h2V5h2V3h2V2h2v1h-1v2h-2v3h-1v2h-1v3h-1v4h-1v3h-1v2h-2v3h-2v3h-2v2h-2Z"/>
+    <path fill="#078b0b" d="M21 28v-4h1v-3h2v-2h2v-1h3v-1h3v-2h3v-1h11v1h-4v1h-3v1h-2v2h-2v2h-2v2h-2v2h-2v2h-2v2h-2v2h-1v-2h-2v-1Z"/>
+    <path fill="#08a00e" d="M15 44v-9h1v-4h2v-3h2v-2h1v3h1v2h1v3h-1v3h-2v3h-1v4ZM23 39v-5h2v-2h3v-1h2v-1h3v-1h4v-1h4v-1h3v1h-2v2h-2v1h-2v2h-3v1h-2v1h-3v1h-2v1h-2v2Z"/>
+    <path fill="#b8fa48" d="M3 20h2v1h2v1h2v1h2v1h1v-4h1v-4h1v-2h2v-3h2V8h2V6h2V5h1V3h3V2h2V1h2v1h-2v1h-1v1h-2v2h-2v2h-2v2h-2v3h-2v3h-1v4h-1v4h-1v5h-1v-2h-2v-2H9v-1H7v-1H5v-1H3Z"/>
+    <path fill="#b8fa48" d="M15 34v-4h1v-2h2v-3h2v-2h2v-3h2v-2h2v-1h3v-1h3v-2h3v-1h1v1h3v-1h1v1h4v1h-8v1h-3v1h-3v1h-3v1h-2v2h-2v2h-1v3h-1v2h1v2h2v2h2v-1h3v-1h3v-1h4v-1h4v-1h2v1h-1v1h-3v1h-4v1h-3v1h-3v1h-2v1h-2v2h-1v-3h-1v-2h-2v-2h-1v1h-1v2h-2v3h-1Z"/>
+    <path fill="#c5fc52" d="M8 28h1.5v1.5H8zM10 31h1v1h-1zM29 22h1.5v1.5H29zM32 20h1.5v1.5H32zM32 36h1v1h-1zM33 35h1v1h-1z"/>
+  </g>
+
+  <g class="name" fill-rule="evenodd">
+    <path d="M482 432 587 167h71l101 265h-62l-23-62H565l-22 62zm102-111h72l-35-102zM770 167h56v265h-56z"/>
+    <path d="M952 220c64 0 108 46 108 109s-44 109-108 109-108-46-108-109 44-109 108-109zm0 51c-31 0-51 24-51 58s20 58 51 58 51-24 51-58-20-58-51-58z"/>
+    <path d="M1286 344h-155c4 30 25 48 54 48 22 0 39-10 49-29l50 17c-16 36-52 58-100 58-64 0-110-44-110-109 0-64 46-109 108-109 65 0 104 45 104 112zm-155-40h98c-4-25-21-40-47-40-25 0-44 15-51 40z"/>
+  </g>
+</svg>

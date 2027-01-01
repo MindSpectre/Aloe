@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Fails if a C++ source breaks the include rules of codestyle.md:
+# Fails if a C++ source breaks the include rules of CODESTYLE.md:
 #
 #   1. #include "name.hpp"   only in name.cpp, for the header beside it, and that header is
 #                            always included this way;
@@ -169,7 +169,7 @@ for file in "${files[@]}"; do
 done
 
 if [[ $violations -gt 0 ]]; then
-    echo "$violations include(s) break the rules in codestyle.md, \"Include Organization\"" >&2
+    echo "$violations include(s) break the rules in CODESTYLE.md, \"Include Organization\"" >&2
     exit 1
 fi
 

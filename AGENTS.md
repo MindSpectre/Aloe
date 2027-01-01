@@ -4,7 +4,7 @@ Aloe is a C++26 userspace TCP/IP stack on DPDK for Linux. Applications can drive
 bricks directly or use the shard runtime built on them. Start with the affected module
 and its tests. The [architecture overview](docs/architecture/overview.md) explains how they fit.
 
-- For C++ changes, follow [codestyle.md](codestyle.md) and the surrounding code.
+- For C++ changes, follow [CODESTYLE.md](CODESTYLE.md) and the surrounding code.
 - For known pitfalls, look up the relevant section of [MEMORY.md](MEMORY.md).
   Keep reusable findings there and working notes local.
 

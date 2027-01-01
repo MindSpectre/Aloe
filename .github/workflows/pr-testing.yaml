@@ -105,7 +105,7 @@ jobs:
             ${{ steps.container.outputs.image }} \
             ./scripts/check-format.sh
 
-      # The include rules of codestyle.md, which the pre-commit hook also checks on staged files.
+      # The include rules of CODESTYLE.md, which the pre-commit hook also checks on staged files.
       - name: Include check
         run: |
           docker run --rm \

@@ -407,7 +407,7 @@ the table, and the recorded results.
 against it and fails if any of them differs, and `clang-format -i <files>` fixes them.
 `clang-format` comes with the toolchain that `scripts/install-linux.sh` installs.
 
-`./scripts/check-includes.sh` checks every include against the rules in `codestyle.md`
+`./scripts/check-includes.sh` checks every include against the rules in `CODESTYLE.md`
 ("Include Organization"): a `.cpp`'s own header in quotes, the same module's headers as
 `<file.hpp>`, another module only through `<aloe/module>`. It prints each include that breaks
 them with the spelling to use instead.
