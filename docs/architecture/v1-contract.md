@@ -1,8 +1,29 @@
-# Proposed v1 API contract
+# V1 compatibility policy and public API review
 
-**Draft for owner review.** The proposed source compatibility guarantee applies to the planned
-`release-v1` branch after rebuilding. Development on `main` may change the public API and ABI at
-any time, including after the branch is cut. This document does not declare a release.
+**Only `release-v1` will guarantee full API and ABI compatibility.**
+The branch is planned. The public interfaces it will cover are still under review.
+There is no compatibility guarantee on `main` or any other branch, or across major versions.
+
+## What compatibility means
+
+Updates on `release-v1` must preserve both guarantees for every public interface in the
+final contract.
+
+- **API.** Existing v1 client source continues to build without changes and retains its
+  documented behavior, including ownership, lifetimes and error handling.
+- **ABI.** Already compiled v1 client code remains compatible with later v1 builds in the
+  same supported build environment. Preserve public symbols, calling conventions and the size,
+  alignment and layout of types that cross a binary boundary. A private field in a public
+  type can affect that layout.
+
+Aloe uses templates and inline functions. Code compiled into a client stays there until the
+client is rebuilt. For a compatibility check, compile a consumer against the earlier release,
+keep its object files and link and run them with the updated components. Separately, rebuild
+the same source against the updated headers. Record the target, compiler, standard library,
+dependencies and build options for both checks.
+
+Maintenance will cover a limited number of recent releases. How many will receive fixes
+is still undecided. The same compatibility guarantees apply to every update on `release-v1`.
 
 ## Questions from the client examples
 
@@ -22,8 +43,9 @@ retrying reader are candidates for review before freezing this contract.
 ## Proposed public surface
 
 Use the `<aloe/module>` umbrella headers and their CMake targets, such as `Aloe::Common::Tcp` and
-`Aloe::Common::Runtime`. The proposed compatibility promise covers source use of the following interfaces,
-their documented configuration fields, result types and behavior.
+`Aloe::Common::Runtime`. The following interfaces, their documented configuration fields,
+result types and behavior are candidates. The rest of this page describes current behavior
+to help review that list. Inclusion here does not freeze an interface.
 
 | Area | Interfaces |
 |---|---|
@@ -66,8 +88,9 @@ The [task echo example](../../examples/tcp_echo_tasks/tcp_echo_tasks.cpp) uses t
 work between `start` and `stop`, then `join`. Keep tasks, streams and their waits on the owning shard.
 The move-only `Stream` releases on destruction. Use its owner for cancellation, deadlines and release.
 
-`accept`, `connect`, `readable`, `receive`, `receive_each`, `writable(n)`, `acked`, `send`,
-`close` and `closed` return senders.
+`accept`, `connect`, `read`, `wait_readable`, `receive`, `receive_each`, `wait_writable(n)`,
+`wait_acked`, `send`, `close` and `wait_closed` return senders. Review whether the shorter
+`readable`, `writable`, `acked` and `closed` aliases should also be public in v1.
 They can complete inline and deliver `std::expected<T, stream::Error>`. Park one wait
 per kind and one accept per listener. `send` shares the writable wait and borrows its input through
 completion. `send(bytes)` returns `std::expected<std::size_t, stream::Error>`.
@@ -119,8 +142,9 @@ See the tests for [stream operations](../../tests/unit_tests/common/runtime/test
 [release](../../tests/unit_tests/common/tcp/test_tcp_release.cpp), [ICMP correlation](../../tests/unit_tests/common/tcp/test_tcp_icmp.cpp)
 and [cross-shard errors](../../tests/integration_tests/runtime/test_runtime_icmp.cpp).
 
-## Outside the proposed promise
+## Proposed implementation details
 
-Binary compatibility, object layout, internal headers, `detail` names, concrete sender types, test hooks,
-fixture formats, counter layouts, queue algorithms, exact retry timing and performance figures remain
-implementation details.
+Candidates for exclusion include internal headers, `detail` names, test hooks, fixture formats,
+queue algorithms, exact retry timing and performance figures. Review concrete sender types and
+counter layouts where public interfaces expose them. An implementation detail must still preserve
+the ABI of any public type or function it affects.
