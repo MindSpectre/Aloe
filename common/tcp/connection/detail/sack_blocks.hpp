@@ -151,7 +151,16 @@ namespace aloe::tcp::detail {
             duplicate_.reset();
         }
 
-        /// The blocks and the duplicate go; the negotiation stays. At the peer's FIN and at a terminal event.
+        /// The peer's FIN releases every held block. A duplicate wholly below the FIN still belongs on the next
+        /// pure ACK, even if the first send is refused.
+        void received_fin(const wire::TcpSequence fin) noexcept {
+            count_ = 0;
+            if (duplicate_ && duplicate_->end.after(fin)) {
+                duplicate_.reset();
+            }
+        }
+
+        /// Forget all reports at a terminal event or on release. The negotiation stays.
         void drop() noexcept {
             count_ = 0;
             duplicate_.reset();

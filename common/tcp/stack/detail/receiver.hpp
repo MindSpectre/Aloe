@@ -895,8 +895,7 @@ namespace aloe::tcp::detail {
          * segment takes the node of the highest segment held above (`make_room`); with none above it, it is refused as
          * on a clean stream. Once held, the run that now follows RCV.NXT joins, `Readable` covers all of it and the ACK
          * goes at once, as the policy says of data below what is held above; a segment that carries the peer's FIN
-         * does not join, since its FIN step releases what is held above, and is acknowledged by that step's ACK alone,
-         * which reports nothing.
+         * does not join, since its FIN step releases what is held above. That step sends the only ACK for the segment.
          */
         void receive_below_held(ControlBlock& block, Datagram& datagram, const Segment& segment) noexcept {
             const Sequence next                    = block.receive.next();
@@ -933,12 +932,9 @@ namespace aloe::tcp::detail {
             // After the join, so the policy clears a remembered gap end RCV.NXT reached.
             const AckPolicy::Ack ack = block.ack_policy.on_data(
                 segment.payload_length, block.payload_mss(), block.receive.next(), true, context_.delay_acks);
-            if (block.receive.closed()) {
-                // The join reached a remembered FIN, whose step sent its ACK or queued it: a queued one goes now. The
-                // ACK that left may have ended the connection.
-                if (block.state != State::Closed && transmitter_.ack_pending(block)) {
-                    ack_now(block);
-                }
+            if (block.reassembly.fin() == block.receive.next()) {
+                // The gap fill and the remembered FIN share one attempt. Only flush retries a refusal here.
+                receive_fin(block, ack);
                 return;
             }
             acknowledge(block, segment.cut_at_edge ? AckPolicy::Ack::Now : ack);  // the peer resends the tail sooner
@@ -1020,18 +1016,14 @@ namespace aloe::tcp::detail {
             }
         }
 
-        /// After an in-order segment was held with something held above: the run that now follows RCV.NXT joins the
-        /// in-order chain, the blocks RCV.NXT passed go, held data RCV.NXT had passed is reported as a duplicate, and a
-        /// remembered FIN the run reaches is taken.
+        /// Append the run that now follows RCV.NXT and update the SACK reports. The caller handles a FIN the
+        /// run reached after accounting for the data in the ACK policy.
         void join(ControlBlock& block) noexcept {
             auto run = block.reassembly.take_run(context_.pool, block.receive.next());
             block.receive.append(context_.pool, run.chain, run.bytes);
             block.sack.advanced(block.receive.next());
             if (run.duplicate) {
                 block.sack.duplicate(run.duplicate->first, run.duplicate->end);
-            }
-            if (block.reassembly.fin() == block.receive.next()) {
-                receive_fin(block);
             }
         }
 
@@ -1056,13 +1048,9 @@ namespace aloe::tcp::detail {
         /// The peer's FIN ends the receive side. Answer once, immediately if the close or the payload requires it.
         /// A refused ACK still waits for the flush.
         void receive_fin(ControlBlock& block, const AckPolicy::Ack data_ack = AckPolicy::Ack::Flush) noexcept {
+            block.sack.received_fin(block.receive.next());
             block.receive.take_fin();
             block.reassembly.release(context_.pool);  // nothing above the peer's FIN is kept
-            // A clean segment's immediate data ACK may owe a D-SACK for its trimmed prefix.
-            // Retain that report through a refused send. Never report bytes released above the FIN.
-            if (data_ack != AckPolicy::Ack::Now || block.sack.count() != 0) {
-                block.sack.drop();
-            }
             const AckPolicy::Ack fin_ack = lifecycle_.peer_closed(block);
             if (fin_ack == AckPolicy::Ack::Now || data_ack == AckPolicy::Ack::Now) {
                 ack_now(block);

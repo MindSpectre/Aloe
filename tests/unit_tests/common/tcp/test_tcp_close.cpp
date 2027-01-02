@@ -729,6 +729,7 @@ TEST_P(TcpCloseRefusing, OverlappingFinalPayloadKeepsItsDuplicateReportOnRetry) 
     receive(peer.segment({TcpFlag::Ack, TcpFlag::Psh, TcpFlag::Fin}, last, start + 535U, peer.rcv_nxt()));
     EXPECT_TRUE(c->peer_closed());
     EXPECT_EQ(c->unread().size_bytes(), 1072U);
+    EXPECT_EQ(tcp_->counters().send_refused, 1U);
     EXPECT_TRUE(collect_queued().empty());
     allow();
     const auto out = collect();
@@ -739,6 +740,72 @@ TEST_P(TcpCloseRefusing, OverlappingFinalPayloadKeepsItsDuplicateReportOnRetry) 
     ASSERT_EQ(reports.size(), 1U);
     EXPECT_EQ(reports[0].first, start + 535U);
     EXPECT_EQ(reports[0].end, start + 536U);
+    EXPECT_TRUE(collect().empty());
+}
+
+TEST_P(TcpCloseRefusing, ActiveCloseOverlapOneByteBelowThreshold) {
+    auto spec = aloe::testing::peer_spec();
+    spec.mss  = 536;
+    aloe::frames::TcpPeer peer{spec, TcpSequence{12345}};
+    peer.set_sack_permitted(true);
+    auto* c = open_passive(peer);
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(c->sack());
+    ASSERT_EQ(c->payload_mss(), 536U);
+    c->shutdown_write();
+    const auto fin = collect_queued();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer.ack(fin[0]));
+    ASSERT_EQ(c->state(), State::FinWait2);
+    const auto start = peer.snd_nxt();
+    const auto first = aloe::frames::pattern(536);
+    receive(peer.data(first));
+    ASSERT_TRUE(collect_queued().empty());
+    // The overlap leaves 535 new bytes. Only the active close requires the immediate ACK.
+    auto last    = aloe::frames::pattern(536);
+    last.front() = first.back();
+    refuse();
+    receive(peer.segment({TcpFlag::Ack, TcpFlag::Psh, TcpFlag::Fin}, last, start + 535U, peer.rcv_nxt()));
+    EXPECT_EQ(tcp_->counters().send_refused, 1U);
+    EXPECT_TRUE(c->peer_closed());
+    EXPECT_EQ(c->unread().size_bytes(), 1071U);
+    EXPECT_TRUE(collect_queued().empty());
+    allow();
+    const auto out = collect();
+    ASSERT_EQ(out.size(), 1U);
+    ASSERT_TRUE(out[0].tcp);
+    EXPECT_EQ(out[0].tcp->acknowledgement, start + 1072U);
+    EXPECT_EQ(c->state(), State::TimeWait);
+    const auto reports = aloe::frames::sack_blocks_of(out[0]);
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_EQ(reports[0].first, start + 535U);
+    EXPECT_EQ(reports[0].end, start + 536U);
+    EXPECT_TRUE(collect().empty());
+}
+
+TEST_P(TcpCloseRefusing, ActiveCloseWithRememberedFinAndRefusal) {
+    peer_.set_sack_permitted(true);
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->shutdown_write();
+    const auto fin = collect_queued();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer_.ack(fin[0]));
+    ASSERT_EQ(c->state(), State::FinWait2);
+    const auto start = peer_.snd_nxt();
+    receive(peer_.segment({TcpFlag::Ack, TcpFlag::Fin}, {}, start + 10U, peer_.rcv_nxt()));
+    ASSERT_EQ(collect_queued().size(), 1U);
+    refuse();
+    receive(peer_.data(aloe::frames::pattern(10)));
+    EXPECT_EQ(tcp_->counters().send_refused, 1U) << "one attempt before flush";
+    EXPECT_TRUE(c->peer_closed());
+    EXPECT_EQ(c->state(), State::FinWait2);
+    allow();
+    const auto out = collect();
+    ASSERT_EQ(out.size(), 1U);
+    ASSERT_TRUE(out[0].tcp);
+    EXPECT_EQ(out[0].tcp->acknowledgement, start + 11U);
+    EXPECT_EQ(c->state(), State::TimeWait);
     EXPECT_TRUE(collect().empty());
 }
 

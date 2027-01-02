@@ -405,6 +405,57 @@ TEST_P(TcpSack, TheBlocksGoWithThePeersFinOnDataInOrder) {
     fin_in_order_releases_the_blocks(100);
 }
 
+TEST_P(TcpSack, AShortFinalOverlapReportsItsPrefixAtFlush) {
+    configure_tcp({.delayed_ack = std::chrono::milliseconds{40}});
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    receive(segment_at(0, 100));
+    receive(segment_at(0, 101, {TcpFlag::Fin, TcpFlag::Psh, TcpFlag::Ack}));
+    EXPECT_EQ(c->unread().size_bytes(), 101U);
+    EXPECT_TRUE(collect_queued().empty());
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames[0].tcp->acknowledgement, at(102));
+    EXPECT_EQ(sacks(frames[0]), (Blocks{range(0, 100)}));
+    advance(std::chrono::milliseconds{40});
+    EXPECT_TRUE(collect().empty());
+}
+
+TEST_P(TcpSack, AFinKeepsTheDuplicateEndingAtItAndClearsHigherBlocks) {
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    receive(segment_at(0, 100));
+    receive(segment_at(500, 100));
+    const auto first = collect_queued();
+    ASSERT_EQ(first.size(), 1U);
+    ASSERT_EQ(sacks(first[0]), (Blocks{range(500, 600)}));
+
+    receive(segment_at(0, 100, {TcpFlag::Fin, TcpFlag::Psh, TcpFlag::Ack}));  // only the FIN is new
+    EXPECT_EQ(c->unread().size_bytes(), 100U);
+    EXPECT_EQ(c->out_of_order_segments(), 0U);
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames[0].tcp->acknowledgement, at(101));
+    EXPECT_EQ(sacks(frames[0]), (Blocks{range(0, 100)}));
+}
+
+TEST_P(TcpSackRefusing, ABareFinClearsAnUnsentDuplicateAboveIt) {
+    auto* c = open();
+    ASSERT_NE(c, nullptr);
+    receive(segment_at(500, 100));
+    ASSERT_EQ(collect_queued().size(), 1U);
+    refuse();
+    receive(segment_at(500, 100));
+    ASSERT_EQ(tcp_->counters().send_refused, 1U);
+    receive(peer_.segment({TcpFlag::Fin, TcpFlag::Ack}, {}, at(0), peer_.rcv_nxt()));
+    EXPECT_EQ(c->out_of_order_segments(), 0U);
+    allow();
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames[0].tcp->acknowledgement, at(1));
+    EXPECT_TRUE(sacks(frames[0]).empty());
+}
+
 TEST_P(TcpSackRefusing, AFinBelowHeldDataIsAcknowledgedOnceAfterASecondFullSegment) {
     auto* c = open();
     ASSERT_NE(c, nullptr);
