@@ -179,6 +179,7 @@ minutes); subsequent configures reuse the installed tree under
 | `release-perf`      | Release codegen with frame pointers kept, for `perf record -g` profiling     |
 | `release-instrprof` | Release build instrumented for LLVM profiling-guided hotspot analysis        |
 
+Pull requests targeting `main` or `release-v1` use the `ci` preset.
 Each preset has a matching build and test preset of the same name and configures into
 `build/<preset>/`. The canonical sequence for the default `debug` preset:
 
@@ -245,76 +246,73 @@ Configure again with `-DALOE_SOAK_SECONDS=0` to remove the timed entries.
 
 ### Manual tests
 
-Tests under `tests/manual_tests/` carry the label `manual` and need privileges or hardware.
-Every test preset excludes that label, so they never run unasked; run the binary by hand. The
-four there today drive DPDK's tap driver against the kernel and need `CAP_NET_ADMIN`:
+Every preset excludes tests labelled `manual`. The four binaries under `tests/manual_tests/`
+use DPDK's TAP driver with `--no-pci` and `--no-huge`. They check for effective UID 0.
+You can run them from an ordinary account if Linux allows unprivileged user namespaces and
+you can open `/dev/net/tun`.
+
+[`unshare --user --map-root-user`](https://man7.org/linux/man-pages/man1/unshare.1.html)
+maps your account to UID 0 inside a new user namespace. `--net` gives the process its own
+network namespace where it has `CAP_NET_ADMIN` to configure TAP and `CAP_NET_RAW` for
+packet sockets. The host's interfaces, routes and firewall stay in their own namespace.
+Each invocation starts with a fresh loopback interface and exits with the test process.
+
+Build the debug preset, then run the following from the repository root. Use separate
+processes for the TCP suites so that packet caches from earlier cases do not reduce
+the pool available to the next suite.
 
 ```bash
 cmake --build --preset debug
-sudo ./build/debug/tests/manual_tests/ethdev/Aloe.Tests.Manual.Ethdev.Tap
-sudo ./build/debug/tests/manual_tests/runtime/Aloe.Tests.Manual.Runtime.Tap
-sudo ./build/debug/tests/manual_tests/net/Aloe.Tests.Manual.Net.Tap          # the kernel pings the IP base
-sudo ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap          # the kernel talks TCP to the brick and the runtime
+(
+  set -e
+  run_aloe_tap_suite() {
+    timeout 130 unshare --user --map-root-user --net sh -ec \
+      'ip link set lo up && exec "$@"' sh "$@" --gtest_fail_if_no_test_selected
+  }
+  tests=./build/debug/tests/manual_tests
+  run_aloe_tap_suite "$tests/ethdev/Aloe.Tests.Manual.Ethdev.Tap"
+  run_aloe_tap_suite "$tests/net/Aloe.Tests.Manual.Net.Tap"
+  run_aloe_tap_suite "$tests/runtime/Aloe.Tests.Manual.Runtime.Tap"
+  for suite in TcpTap TcpTapLoss TcpTapReceive TcpTapRecovery TcpTapIcmp; do
+    run_aloe_tap_suite "$tests/tcp/Aloe.Tests.Manual.Tcp.Tap" "--gtest_filter=$suite.*"
+  done
+)
 ```
 
-The net test gives the tap's kernel end an address itself and pings through the kernel's own stack, so it needs
-`CAP_NET_RAW` as well. Its IP brick is a learning one, `net::LearnedNeighbours`, as the TCP suite's is.
-`examples/ping_responder` is the same loop as a program you can `ping` from a shell.
+Check the GoogleTest output for skips. The [January run](../benchmarks/linux-tcp.md)
+passed 23 cases with no skips. Use Linux 6.7 or newer with `ip`, `tc`, `sch_netem` and `nft`
+for full coverage. If user namespaces are disabled, an administrator can run the same commands
+using `sudo unshare --net` in place of `unshare --user --map-root-user --net`.
 
-The net and TCP suites both changed when ARP became static by default, and again when the neighbours became a policy
-of the IP brick's type, and neither has run since: their runs,
-`sudo ./build/debug/tests/manual_tests/net/Aloe.Tests.Manual.Net.Tap` and
-`sudo ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap`, wait for a machine with root.
+DPDK may report that it cannot create `/var/run/dpdk` in the user namespace. These
+tests use `--in-memory` with telemetry disabled and do not need a shared runtime
+directory. Check that the port opened and that each test actually ran.
 
-The TCP suite needs DPDK's tap driver, which every Aloe build links, and root. It creates the interface `aloe-tcp`, puts
-the kernel at 10.78.0.1/24 and Aloe at 10.78.0.2/24, and gives the kernel end its address itself, as
-`ip addr add 10.78.0.1/24 dev aloe-tcp` and `ip link set aloe-tcp up` would. Aloe's IP brick is a learning one,
-since the tap's MAC is new on every run, and the fixture resolves the kernel's address once before any case connects, as
-a deployment that learns resolves a peer it knows: a learning brick takes the kernel's MAC from the kernel's own request
-only as a provisional entry it confirms with a request of its own. Port
-7007 carries an echo in four scenarios: a kernel client against the brick and against the runtime, and the brick and the
-runtime as clients of a kernel listener. `TcpTapLoss` repeats the four with 50 000 bytes under loss in both directions:
-`tc qdisc replace dev aloe-tcp root netem loss 5%` makes the kernel lose 5% of what it sends the stack, and skips the
-cases when `tc` or `sch_netem` is missing, while a wrapper device frees every tenth frame the stack sends; each case
-needs at least one retransmission on the stack's side and a clean close, and prints how far the kernel's `RetransSegs`
-rose, for information, since that counter is system-wide. A ninth case has a kernel client with an 8 KB receive buffer
-stop reading until the brick has sent a zero-window probe, then read the echo and close: the connection must stay open
-while the kernel's window is closed. `TcpTapReceive` points a kernel sender at the brick's receive side: the handshake
-negotiates SACK and window scaling in both directions, a kernel sender fills a window past 65535 bytes, and 2 MB arrive
-byte-exact under `netem delay 5ms reorder 25% 50%` with no retransmission timeout on the kernel's side and under
-`netem loss 2%` with the stack sending SACK blocks and the kernel's timeouts at most a quarter of its retransmissions,
-both read from the kernel's `TCP_INFO`. It caps the tap's `gso_max_segs` at 1 while netem is installed, so netem sees
-single segments rather than 64 KB bursts, needs `ip` and `tc` with `sch_netem`, and runs alone, since the earlier
-suites' loop threads keep part of the 1024-packet pool in their mempool caches:
-`sudo ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap --gtest_filter='TcpTapReceive.*'`.
-The two netem cases read `tcpi_total_rto`,
-which Linux has from 6.7, and skip on an older kernel, so a run counts only on Linux 6.7 or later. The binary reads
-`tcpi_total_rto`, `tcpi_snd_wnd` and `tcpi_bytes_acked` from glibc's `<netinet/tcp.h>`: glibc 2.43, the version Fedora
-44 ships and so the toolchain image CI builds on, declares them, and an older glibc without them fails to compile it,
-and since every preset builds the manual tests, fails the build. `TcpTapRecovery` makes the stack the sender: the kernel
-connects, and the stack's frames go through a wrapper device that drops or reorders them as each case says. It checks
-that a tail loss is repaired by a tail probe and never by the retransmission timeout, that one data segment in fifty
-lost over 2 MB costs few timeouts against the resends and probes that repair the rest, and that a data segment swapped
-with the next frame of its burst is waited for rather than resent, so the kernel sends few duplicate SACKs; the last
-reads the system-wide `TCPDSACKOldSent` from `/proc/net/netstat` and wants an otherwise idle machine. Run these cases alone for the same reason.
-`sudo ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap --gtest_filter='TcpTapRecovery.*'`. Without root
-every case is skipped. To watch the traffic while it runs, `sudo tcpdump -ni aloe-tcp tcp` in another shell; the
-interface goes away when the suite exits.
+The net test pings the IP brick through the kernel. The TCP tests configure
+`aloe-tcp` with Linux at `10.78.0.1/24` and Aloe at `10.78.0.2/24`. Both suites
+use `net::LearnedNeighbours` because the TAP MAC can change. The TCP fixture
+confirms the kernel's address through ARP before opening a connection.
 
-`TcpTapIcmp` needs `nft` and kernel support for ICMP rejection. Each case creates a temporary nftables table
-matching only TCP from 10.78.0.2 to 10.78.0.1 port 7007 on `aloe-tcp` and removes it on teardown. A rejected
-SYN and rejected data on an established connection must each yield `Unreachable` before a resend. Where user
-namespaces are enabled, run these cases in a temporary network namespace.
+| TCP suite | What it checks |
+|---|---|
+| `TcpTap` | The brick and runtime each act as client and server against Linux on port 7007. A stalled reader exercises zero-window probes. An idle connection exercises keepalive. |
+| `TcpTapLoss` | Each client and server pair echoes 50,000 bytes and closes cleanly. Netem drops 5% of kernel traffic and a wrapper drops every tenth frame Aloe sends. |
+| `TcpTapReceive` | The kernel sender negotiates SACK and window scaling, fills a window beyond 65,535 bytes and delivers 2 MB under reordering or loss. |
+| `TcpTapRecovery` | With Aloe sending, the tests inject tail loss, drop one segment in fifty or swap adjacent frames to check probes, recovery and spurious retransmission. |
+| `TcpTapIcmp` | A temporary nftables rule rejects a SYN or established data. Both cases must report `Unreachable` before retransmission. |
 
-```bash
-unshare --user --map-root-user --net sh -c 'ip link set lo up && ./build/debug/tests/manual_tests/tcp/Aloe.Tests.Manual.Tcp.Tap --gtest_filter=TcpTapIcmp.*'
-```
+The receive tests cap `gso_max_segs` at one so netem acts on individual segments.
+They expect zero kernel retransmission timeouts under `delay 5ms reorder 25% 50%`
+and at most one timeout per four retransmissions under `loss 2%`. Linux before
+6.7 lacks `tcpi_total_rto`, so those two cases skip. The manual test binary also
+needs glibc headers declaring `tcpi_total_rto`, `tcpi_snd_wnd` and `tcpi_bytes_acked`.
+Fedora 44 provides them in glibc 2.43. All presets build this binary even though
+CTest excludes manual tests by default.
 
-The client scenarios need the host firewall to let a SYN reach the kernel listener through the tap. Fedora's
-firewalld puts a new interface in its default zone, which opens only TCP ports 1025-65535, so a kernel
-listener on a lower port never sees Aloe's SYN, while connections the kernel opens pass as established
-traffic. Hence the port above 1024; a stricter firewall needs the interface in a trusted zone, as
-`sudo firewall-cmd --zone=trusted --add-interface=aloe-tcp` does while the suite runs.
+The recovery suite reads `TCPDSACKOldSent` from `/proc/net/netstat`. Keep other traffic
+out of the test namespace. The TAP interface disappears when the suite exits.
+If running the examples below on the host, check that its firewall allows the
+kernel listener to receive the test connection on the chosen port.
 
 `examples/tcp_echo` and `examples/tcp_echo_tasks` are the same echo as programs: the first a hand-written loop
 over the bricks on one queue, the second tasks over the runtime on every queue the port opens. Both listen or
@@ -501,7 +499,8 @@ cmake --preset debug -DBUILD_DOCS=ON
 cmake --build build/debug --target docs
 ```
 
-The generated site lands at `build/docs/html/index.html`; open it in a browser. The
+Open `build/docs/html/index.html` in a browser. The `docs` target copies the benchmark
+results to `build/docs/html/results/` so links to the measurements work offline. The
 `Doxyfile` (`docs/doxygen/Doxyfile`) indexes `README.md`, `docs/roadmap.md`, `docs/architecture`,
 `docs/guides`, `docs/benchmarks`, `common` and `fixtures`, and uses the vendored doxygen-awesome-css
 theme, so the architecture pages, the guides and the benchmark pages appear alongside the generated API

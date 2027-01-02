@@ -35,3 +35,15 @@ page or guide and any affected [design traces](docs/design/README.md).
 Use a scoped commit subject such as `fix(tcp): reopen the window`. Start the
 pull request title with an uppercase tag such as `[TCP]`, `[DOCS]`,
 `[INFRASTRUCTURE]` or `[REFACTORING]`.
+
+## Choose a target branch
+
+Target `main` for development. Once `release-v1` exists, send compatible v1 fixes there
+in a separate pull request. Identify the original change when backporting a fix. Describe
+the effect on existing source and compiled clients using the
+[v1 compatibility policy](docs/architecture/v1-contract.md). Keep breaking changes off
+`release-v1`.
+
+The [PR workflow](.github/workflows/pr-testing.yaml) runs the `ci` preset for both targets.
+Its `build-and-test` job checks the current tree. Compatibility with earlier releases
+needs separate evidence from an existing consumer.
