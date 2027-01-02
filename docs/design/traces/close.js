@@ -196,7 +196,7 @@ Aloe.trace({
       "from": "peer",
       "call": "Receiver::receive_fin",
       "at": "common/tcp/stack/detail/receiver.hpp",
-      "text": "A bare FIN at RCV.NXT passes the checks on this released connection. take_fin advances RCV.NXT before the ACK is built. On an owned connection the same step can follow accepted payload so one ACK covers the data and FIN together.",
+      "text": "A bare FIN arrives at RCV.NXT. This released connection has no SACK reports left. On an owned connection, a duplicate range entirely below the FIN survives for the next pure ACK. take_fin advances RCV.NXT before the receiver builds the ACK.",
       "wire": {
         "dir": "in",
         "segment": "F. 1:1(0) ack 2 win 65535 <nop,nop,TS val 100 ecr 0>"

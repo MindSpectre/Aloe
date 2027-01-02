@@ -1124,9 +1124,11 @@ order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 596
    with [RFC 5681 §4.2](https://www.rfc-editor.org/rfc/rfc5681.html#section-4.2). On a clean stream the receiver
    advances RCV.NXT past the FIN before answering. If the payload reaches the immediate ACK threshold or our
    close is underway, the ACK goes at once. Otherwise it can ride on a reply until the same tick's `flush`.
-   The ACK advertises any window update due. If the immediate data ACK would have reported an
-   overlapping prefix on a stream with no gap, its D-SACK travels on the combined ACK. A refusal
-   leaves one ACK pending for retry. Blocks for data discarded above the FIN are cleared.
+   The ACK advertises any window update due. With SACK negotiated, the next pure ACK reports a
+   duplicate prefix even when the new bytes fall short of the immediate ACK threshold. The receiver
+   keeps the D-SACK through a refused send if the entire range lies below the FIN. If a reply
+   carries the cumulative ACK, `flush` still sends the D-SACK on a pure ACK. The receiver clears
+   the blocks for data discarded above the FIN.
 
 **The challenge ACK and the limiter.** A challenge is the connection's pure ACK with the edge restated. It carries
 the pure ACK sequence, RCV.NXT, the window, the timestamps and whatever SACK blocks it holds, counted in `challenge_acks_sent`. A real peer
@@ -1607,9 +1609,10 @@ never sent.
 **A FIN above a gap is one number.** A FIN on a segment above the gap, or a bare one, is remembered as the sequence it
 occupies, as TLDK represents it, rather than kept with a packet, as Linux keeps it with its buffer (`tcp_ofo_queue`). It
 is remembered once every byte below it is held, newly or already, so a FIN on a segment whose payload duplicates held
-data counts too. When RCV.NXT reaches it, the FIN is taken as an in-order FIN is, through the `Lifecycle`, and whatever
-is still held above it is released, as Linux's `tcp_fin` purges its queue. RCV.NXT never passes it: the join stops
-there, and a held segment that straddles it gives the run only its bytes below it. Data whose payload ends past a
+data counts too. The join stops at the FIN, taking only the bytes below it from a segment that straddles it.
+When RCV.NXT reaches the FIN, the receiver accounts for the gap fill, takes the FIN and releases anything
+still held above it. It makes one immediate ACK attempt for both the data and the FIN. If TX refuses,
+the ACK stays queued for `flush` even when our close is underway. Data whose payload ends past a
 remembered FIN, in order or above the gap, is refused as data after the peer's FIN is (`dropped_unexpected`); a FIN
 above the remembered one is refused the same way, and a FIN below it replaces it, the replaced number leaving the SACK
 blocks. An in-order segment that carries data and the peer's FIN while something is held above does not join: its FIN
