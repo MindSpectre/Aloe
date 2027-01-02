@@ -547,11 +547,12 @@ namespace aloe::tcp::detail {
                 answer_refused(block, segment);
                 return;
             }
-            if (segment.payload_length > 0 && !receive_payload(block, datagram, segment, handler)) {
+            if (segment.payload_length > 0) {
+                receive_payload(block, datagram, segment, handler);
                 return;
             }
 
-            // 7. FIN, in order: its sequence is rcv_nxt after the payload.
+            // 7. A bare FIN. A FIN on data is taken with the accepted payload so one ACK covers both.
             if (segment.header.flags.has(wire::TcpFlag::Fin)) {
                 if (block.receive.closed()) {
                     // FinWait2 can outlive the peer's FIN while its ACK waits for TX.
@@ -811,25 +812,25 @@ namespace aloe::tcp::detail {
          * In-order payload, held for the application and acknowledged by the ACK policy. Refused, with an immediate
          * ACK that reports the last byte accepted, past the peer's FIN, past the per-connection cap of held packets
          * or with both the reserve and shared pool exhausted. At the cap that ACK closes the window even when
-         * restating the edge (`Transmitter::offer_of`). The FIN behind refused data is not
-         * consumed. A connection that holds something above a gap takes `receive_below_held` instead. False when
-         * refused.
+         * restating the edge (`Transmitter::offer_of`). A FIN follows only accepted data. A connection that holds
+         * something above a gap takes `receive_below_held` instead.
          */
         template <typename Handler>
-        [[nodiscard]] bool
+        void
         receive_payload(ControlBlock& block, Datagram& datagram, const Segment& segment, Handler* handler) noexcept {
             if (block.receive.closed()) {  // the peer's sequence space ended at its FIN, whatever state we are in
                 ++context_.counters.dropped_unexpected;
                 ack_now(block, Edge::Restate);
-                return false;
+                return;
             }
             if (block.reassembly.holds()) {  // the one question a clean stream asks
-                return receive_below_held(block, datagram, segment);
+                receive_below_held(block, datagram, segment);
+                return;
             }
             if (!context_.slot_free(block)) {
                 ++context_.counters.dropped_no_slot;
                 ack_now(block, Edge::Restate);
-                return false;
+                return;
             }
             if constexpr (!std::is_same_v<Handler, std::nullptr_t>) {
                 // Deliver only after the opening event has been drained. A FIN must stay ordered with its data.
@@ -837,17 +838,16 @@ namespace aloe::tcp::detail {
                     !block.events.connected() && !segment.header.flags.has(wire::TcpFlag::Fin) &&
                     block.receive.can_offer(context_.pool)) {
                     offer_payload(block, datagram, segment, *handler);
-                    return true;
+                    return;
                 }
             }
             if (!block.receive.hold(context_.pool, datagram.packet, segment.frame_offset, segment.payload_length)) {
                 ++context_.counters.dropped_no_node;
                 ack_now(block, Edge::Restate);
-                return false;
+                return;
             }
             lifecycle_.raise(block, stream::Event::Readable);
             accepted_payload(block, segment);
-            return true;
         }
 
         /// Before a handler can send, RCV.NXT and ACK policy must already cover the whole segment. Count the
@@ -882,6 +882,10 @@ namespace aloe::tcp::detail {
             // option.
             const AckPolicy::Ack ack = block.ack_policy.on_data(
                 segment.payload_length, block.payload_mss(), block.receive.next(), false, context_.delay_acks);
+            if (segment.header.flags.has(wire::TcpFlag::Fin)) {
+                receive_fin(block, ack);
+                return;
+            }
             acknowledge(block, segment.cut_at_edge ? AckPolicy::Ack::Now : ack);  // the peer resends the tail sooner
         }
 
@@ -892,21 +896,20 @@ namespace aloe::tcp::detail {
          * on a clean stream. Once held, the run that now follows RCV.NXT joins, `Readable` covers all of it and the ACK
          * goes at once, as the policy says of data below what is held above; a segment that carries the peer's FIN
          * does not join, since its FIN step releases what is held above, and is acknowledged by that step's ACK alone,
-         * which reports nothing. False when refused.
+         * which reports nothing.
          */
-        [[nodiscard]] bool
-        receive_below_held(ControlBlock& block, Datagram& datagram, const Segment& segment) noexcept {
+        void receive_below_held(ControlBlock& block, Datagram& datagram, const Segment& segment) noexcept {
             const Sequence next                    = block.receive.next();
             const std::optional<Sequence> peer_fin = block.reassembly.fin();
             if (peer_fin && (next + segment.payload_length).after(*peer_fin)) {
                 ++context_.counters.dropped_unexpected;
                 ack_now(block, Edge::Restate);
-                return false;
+                return;
             }
             if (!context_.slot_free(block) && !make_room(block, next)) {
                 ++context_.counters.dropped_no_slot;
                 ack_now(block, Edge::Restate);
-                return false;
+                return;
             }
             const auto hold = [this, &block, &datagram, &segment] {
                 return block.receive.hold(context_.pool, datagram.packet, segment.frame_offset, segment.payload_length);
@@ -914,7 +917,7 @@ namespace aloe::tcp::detail {
             if (!hold() && (!make_room(block, next) || !hold())) {
                 ++context_.counters.dropped_no_node;
                 ack_now(block, Edge::Restate);
-                return false;
+                return;
             }
             block.keepalive.heard(context_.now);               // in-order data held, as in `receive_payload`
             lifecycle_.raise(block, stream::Event::Readable);  // once, for the segment and any run it joins
@@ -923,7 +926,8 @@ namespace aloe::tcp::detail {
                 // queued, is the only one for the segment: an ACK here would report what that step releases.
                 std::ignore = block.ack_policy.on_data(
                     segment.payload_length, block.payload_mss(), block.receive.next(), false, context_.delay_acks);
-                return true;
+                receive_fin(block);
+                return;
             }
             join(block);
             // After the join, so the policy clears a remembered gap end RCV.NXT reached.
@@ -935,10 +939,9 @@ namespace aloe::tcp::detail {
                 if (block.state != State::Closed && transmitter_.ack_pending(block)) {
                     ack_now(block);
                 }
-                return true;
+                return;
             }
             acknowledge(block, segment.cut_at_edge ? AckPolicy::Ack::Now : ack);  // the peer resends the tail sooner
-            return true;
         }
 
         /**
@@ -1050,14 +1053,18 @@ namespace aloe::tcp::detail {
             return true;
         }
 
-        /// The peer's FIN, in order: the receive side ends, what is held above it is released and its blocks and a
-        /// pending duplicate go, the Lifecycle moves the state on and says when the ACK goes; flush retries an
-        /// immediate one that was refused.
-        void receive_fin(ControlBlock& block) noexcept {
+        /// The peer's FIN ends the receive side. Answer once, immediately if the close or the payload requires it.
+        /// A refused ACK still waits for the flush.
+        void receive_fin(ControlBlock& block, const AckPolicy::Ack data_ack = AckPolicy::Ack::Flush) noexcept {
             block.receive.take_fin();
             block.reassembly.release(context_.pool);  // nothing above the peer's FIN is kept
-            block.sack.drop();                        // nor reported, as Linux's `tcp_fin` resets its blocks
-            if (lifecycle_.peer_closed(block) == AckPolicy::Ack::Now) {
+            // A clean segment's immediate data ACK may owe a D-SACK for its trimmed prefix.
+            // Retain that report through a refused send. Never report bytes released above the FIN.
+            if (data_ack != AckPolicy::Ack::Now || block.sack.count() != 0) {
+                block.sack.drop();
+            }
+            const AckPolicy::Ack fin_ack = lifecycle_.peer_closed(block);
+            if (fin_ack == AckPolicy::Ack::Now || data_ack == AckPolicy::Ack::Now) {
                 ack_now(block);
             } else {
                 transmitter_.queue_ack(block);
