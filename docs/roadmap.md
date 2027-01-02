@@ -3,6 +3,23 @@
 The direction of work, in order. Each phase ends with a condition that says when it is done. The design
 these phases build towards is in [docs/architecture/overview.md](architecture/overview.md).
 
+## V1 release status
+
+The TCP client stack is implemented. [Phase 2](https://github.com/MindSpectre/Aloe/issues/21)
+remains open for the public API review and physical NIC validation. No v1 release has been cut.
+
+| Check | Status |
+|---|---|
+| Simulation and packetdrill-style scenarios | Passed in the [four local presets](https://github.com/MindSpectre/Aloe/pull/111), including both FIN and D-SACK fixes. |
+| Sustained operation | The [eight-hour soak](benchmarks/tcp-soak.md) passed on 29 December 2026 with no outstanding loans, slots or timers. It predates the January FIN fixes. |
+| Linux interoperability | All [23 TAP cases](benchmarks/linux-tcp.md) passed on 2 January 2027, including loss, reordering, recovery and ICMP. |
+| Local performance comparison | [Accepted for v1](benchmarks/linux-tcp.md). Throughput depends on write size and loss. Tail latency and ACK traffic remain under investigation in [#108](https://github.com/MindSpectre/Aloe/issues/108). |
+| Public API | Review the [candidate interfaces](architecture/contract.md) against the [three clients](guides/client-examples.md) and record the final public surface. |
+| Physical NICs | Pending. Check interoperability, checksum offload and queue steering on hardware. Measure throughput and round-trip latency against Linux on the same link. |
+
+Before release, finalize the public API and ABI contract, identify the candidate revision
+and verify it with the four local presets. The maintenance window is still undecided.
+
 ## 0. Runtime core
 
 Done. The repository skeleton: toolchain, dependencies through vcpkg, the `Aloe::Dpdk` target, the
@@ -45,13 +62,10 @@ Placement by flow rules per connection waits for the device API it needs. The fi
 as its baseline. UDP with multicast group membership, which a feed handler consumes, is off the TCP, TLS and
 WebSocket path this roadmap follows, and waits until after it.
 
-Done when an echo client and server written as a hand-written loop over the bricks, with no coroutine and
-no sender on the data path, interoperate with the Linux kernel stack over a tap device; the same echo
-written as runtime tasks does too; and the simulation tests pass on a loss-free fabric within phase 1's resource
-envelope: at most `receive_segments` segments in flight to a connection, and a pool sized for the connections
-that hold data at once. Outside it a drop between two Aloe peers was final until step 3 of phase 2 made the
-send side reliable. The simulation tests and the tap suite pass; the examples build and wait for a run on a
-machine with root.
+Done. Both the hand-written brick loop and runtime tasks interoperate with Linux as client
+and server over TAP. The simulation tests pass on a loss-free fabric within the original
+resource limits of `receive_segments` segments per connection and a pool sized for the
+connections holding data at once. Step 3 of phase 2 added reliable send after a drop.
 
 ## 2. Full TCP
 
@@ -86,8 +100,8 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    Each connection keeps its link and network headers pre-built by the IP brick, so a send writes the TCP header
    behind them and posts. Leaving the fast path shows in the counters, `retransmits`, `fast_retransmits`,
    `retransmits_deferred`, `retransmits_copied`, `zero_window_probes` and `dropped_paws`: the counters are the
-   signal, and no event is raised for it. Landed; the tap run under netem loss and the benchmark's rerun wait for a
-   machine with root and hugepages. See the [TCP brick](architecture/tcp.md).
+   signal, and no event is raised for it. The four `TcpTapLoss` cases passed against Linux.
+   See the [TCP brick](architecture/tcp.md).
 4. **Receive side.** A segment above a gap is held as the packet it arrived in, on a second chain under the connection's
    packet cap and the shard's pool, and joins the in-order chain by a change of links when the gap fills: nothing is
    copied, with or without loss, and at the cap the lower sequence wins. SACK blocks (RFC 2018) and duplicate SACK
@@ -96,10 +110,9 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    a field rounded up to the scale's unit. Only a queue full of in-order packets can retract the edge, advertising
    zero until a read makes room. Receiver-side silly window avoidance (RFC 1122) and Linux's
    doubling rule for a window update on a read; on a connection that uses SACK, the first three segments above a gap
-   answered at once and the rest at the flush; and a delayed ACK, off by default. Landed; the tap cases against a Linux
-   sender under netem reordering and loss, which count only on Linux 6.7 or later, and the benchmark's rerun, wait for a
-   machine with root and hugepages, beside step 3's. Congestion-window growth on a flow the application limits moves to
-   step 5. See the [TCP brick](architecture/tcp.md).
+   answered at once and the rest at the flush, and a delayed ACK, off by default.
+   The Linux sender saw zero retransmission timeouts in both `TcpTapReceive` netem cases.
+   Step 5 covers congestion-window growth on an application-limited flow. See the [TCP brick](architecture/tcp.md).
 5. **Loss recovery with SACK.** Landed, and it misses its latency bar: on the tick-to-trade benchmark the 64-byte tick
    at level 0, cross-core, is 40 ns slower at p50, 450 to 490 ns, and 60 ns slower at p99, 670 to 730 ns, against `main`
    at the step's base, where the bar was no change beyond run-to-run noise, 10 to 20 ns. That is the rerun after the
@@ -119,9 +132,9 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    a recovery. Its one departure from RFC 8985 by the author's decision is a second tail probe once the first is
    acknowledged, so that two lone orders lost in a row are both probed where RFC 8985 and Linux leave the second to the
    RTO; the TCP page's [note on departures](architecture/tcp.md#where-the-brick-departs-from-the-rfcs-and-from-linux)
-   lists it with the others. The tap cases against a Linux receiver, `TcpTapRecovery`, wait for a machine with root,
-   beside those of steps 3 and 4. See the [TCP brick](architecture/tcp.md).
-6. **Lifecycle and client hardening**, in four pull requests. The first, hardening and the edge cases, has landed.
+   lists it with the others. All three `TcpTapRecovery` cases passed against a Linux receiver.
+   See the [TCP brick](architecture/tcp.md) and the later [established TCP results](benchmarks/established-tcp.md).
+6. **Lifecycle and client hardening.** The stack handles the phase 1 edge cases.
    Initial sequence numbers and timestamp offsets come from SipHash-2-4 over the flow under a key each stack draws from
    the kernel (RFC 6528). The first checks of a segment follow RFC 5961 in Linux's order: a RST resets only at RCV.NXT
    and Linux's two other exact positions, a SYN on a synchronized connection is challenged, an ACK of what was never
@@ -137,28 +150,26 @@ does; the scenario scripts are Aloe's own. The steps, in order:
    request confirms it, no confirmed address takes another's place, and every entry expires. On the
    tick-to-trade benchmark the 64-byte tick at level 0, cross-core, kept its p50 against `main` at the step's base,
    490 ns both, and in a second rerun its p99 too, 720 against 740 ns: the 50 ns at p99 the first rerun's headline runs
-   gave did not recur, as its page records. The net and TCP tap suites ran in private network namespaces. The second pull request, the life cycle, is built. The side that closes
+   gave did not recur, as its page records. The side that closes
    first waits in TIME_WAIT, a state of the connection's own slot, for 60 seconds, acknowledges a FIN that comes again,
    and lets a new connection take the same four-tuple only by RFC 6191's rule; a `release()` after `shutdown_write()` hands the
    connection to the stack, which finishes the close with no RST and frees the slot within a time the configuration
    fixes once the peer falls silent, the FIN-WAIT-2 timer among those bounds; a close that throws received data away
    says so with a RST, at `release()` and when data arrives after it; and keepalive (RFC 1122 4.2.3.6) is set per stack
    and off by default. No event comes for a connection that leaves the fast path: the code that serves it sees a loss
-   only as lateness and waits, so the counters stay the signal. Linux answered the keepalive probes in the tap suite. The third part handles [ICMP errors](architecture/tcp.md#icmp-errors).
+   only as lateness and waits, so the counters stay the signal. Linux answered the keepalive probes in the TAP suite.
+   TCP also handles [ICMP errors](architecture/tcp.md#icmp-errors).
    The default `FailFastIcmpErrors` ends the connection on a match and reports the cause. `IgnoreIcmpErrors`
    omits this handling at compile time. Fragmentation needed exposes the reported MTU in fail-fast mode.
    The v1 [`FixedMtu` policy](architecture/tcp.md#fixed-mtu) leaves the negotiated MSS unchanged. Live
    resegmentation and path MTU caching are deferred. In the
    [local comparison](benchmarks/tick-to-trade.md#icmp-handling-on-2026-12-14), the level 0 cross-core
-   64-byte tick held its p99 at 769 ns. The phase close still needs
-   the performance and soak checks below and owner review of the [proposed v1 contract](architecture/v1-contract.md).
-   The planned `release-v1` branch will carry the v1 contract. API and ABI changes remain possible on `main`.
+   64-byte tick held its p99 at 769 ns. The v1 checklist at the top of this page tracks the remaining work.
 
-Left for after this phase, because a client does not need them yet: CUBIC and pacing, since orders are small;
-SYN cookies and a keyed flow-table hash, which defend a server that accepts connections from strangers.
-
-Done when the simulation suite passes under scripted impairment, packetdrill-style scenario tests pass,
-throughput and latency hold up against Linux under netem, and a soak run shows no leaks.
+After v1, revisit ACK scheduling alongside CUBIC, pacing and the
+[congestion control work for BBR](https://github.com/MindSpectre/Aloe/issues/90).
+[Dynamic MTU](https://github.com/MindSpectre/Aloe/issues/91), SYN cookies and a keyed
+flow-table hash also remain outside v1.
 
 ## 3. TLS
 
@@ -191,8 +202,9 @@ against the kernel stack, documentation and examples.
 Every phase adds tests at three levels.
 
 1. **Simulated fabric.** Deterministic, no root, no hugepages; runs in CI.
-2. **DPDK over a tap device** against the Linux kernel stack, with real packet buffers. Needs hugepages and
-   root, so it runs locally.
+2. **DPDK over TAP** against the Linux kernel stack, with real packet buffers. The
+   [manual tests](guides/getting-started.md) use no hugepages and can run as
+   root inside private user and network namespaces.
 3. **Real network cards,** for performance and offload validation.
 
 ## Open questions

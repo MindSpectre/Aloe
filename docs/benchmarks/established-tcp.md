@@ -257,6 +257,6 @@ The four-piece result motivates [testing gather sends](https://github.com/MindSp
 with real serializers. The [shard fairness experiment](https://github.com/MindSpectre/Aloe/issues/99)
 needs competing work on the same core.
 
-The next deployment comparison needs the same endpoints on physical NICs. Separately,
-test concurrent requests, throughput, loss recovery and unrelated work on the shard.
-A single outstanding request cannot answer those questions.
+The [local Linux comparison](linux-tcp.md) covers pipelined requests, throughput and
+loss on a virtual link. The deployment comparison still needs physical NICs. Competing
+work on the same shard remains a separate experiment.

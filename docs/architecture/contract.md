@@ -1,15 +1,38 @@
-# Proposed v1 API contract
+# API and ABI contract
 
-**Draft for owner review.** The proposed source compatibility guarantee applies to the planned
-`release-v1` branch after rebuilding. Development on `main` may change the public API and ABI at
-any time, including after the branch is cut. This document does not declare a release.
+Aloe guarantees full API and ABI compatibility within each major release line.
+The version of this file at each release tag defines the public interfaces covered.
+The guarantee does not extend to development branches such as `main` or across
+major versions.
 
-## Questions from the client examples
+## What compatibility means
+
+- **API.** Existing client source continues to build without changes and retains its
+  documented behavior, including ownership, lifetimes and error handling.
+- **ABI.** Compiled client code remains compatible with updates in the same supported
+  build environment. Preserve public symbols, calling conventions and the size,
+  alignment and layout of types that cross a binary boundary. A private field in a
+  public type can affect that layout.
+
+Aloe uses templates and inline functions. Code compiled into a client stays there until
+the client is rebuilt. To check an update, link and run an earlier consumer's object files
+with the updated components. Separately, rebuild the same source against the updated
+headers. Record the target, compiler, standard library, dependencies and build options
+for both checks.
+
+Only recent releases will receive fixes. The maintenance window is still undecided.
+Every update in a release line must preserve compatibility.
+
+## Public API under review
+
+The following interfaces and behaviors are candidates for the first release.
+
+### Questions from the client examples
 
 Run the [client examples](../guides/client-examples.md) before deciding which operations
 to freeze. These are review questions about the existing API.
 
-| Application | What the code has to do today | Question for v1 |
+| Application | What the code has to do today | Review question |
 |---|---|---|
 | [Tick to order](../../examples/tick_to_order/tick_to_order.cpp) | A refused exact-size write leaves the suffix completing the tick unread. The persistent reader can wait for credit and yield on a short count. | Should a caller be able to distinguish credit, buffer and terminal failures on an immediate send? |
 | [HTTP GET](../../examples/http_get/http_get.cpp) | The client computes one deadline, passes it to `connect`, then arms the returned stream with the same absolute time. A borrowed read reports EOF with an empty successful view. | Is it clear that a connect deadline ends at connection establishment and that buffered bytes precede EOF? |
@@ -19,11 +42,11 @@ The [runtime experiment](../benchmarks/runtime-contract.md) compares explicit ch
 exceptions and two zero-copy receive styles. The new names, borrowed `read()` and
 retrying reader are candidates for review before freezing this contract.
 
-## Proposed public surface
+### Proposed public surface
 
 Use the `<aloe/module>` umbrella headers and their CMake targets, such as `Aloe::Common::Tcp` and
-`Aloe::Common::Runtime`. The proposed compatibility promise covers source use of the following interfaces,
-their documented configuration fields, result types and behavior.
+`Aloe::Common::Runtime`. Review each interface together with its documented configuration
+fields, result types and behavior.
 
 | Area | Interfaces |
 |---|---|
@@ -66,8 +89,9 @@ The [task echo example](../../examples/tcp_echo_tasks/tcp_echo_tasks.cpp) uses t
 work between `start` and `stop`, then `join`. Keep tasks, streams and their waits on the owning shard.
 The move-only `Stream` releases on destruction. Use its owner for cancellation, deadlines and release.
 
-`accept`, `connect`, `readable`, `receive`, `receive_each`, `writable(n)`, `acked`, `send`,
-`close` and `closed` return senders.
+`accept`, `connect`, `read`, `wait_readable`, `receive`, `receive_each`, `wait_writable(n)`,
+`wait_acked`, `send`, `close` and `wait_closed` return senders. Review whether the shorter
+`readable`, `writable`, `acked` and `closed` aliases should also be public.
 They can complete inline and deliver `std::expected<T, stream::Error>`. Park one wait
 per kind and one accept per listener. `send` shares the writable wait and borrows its input through
 completion. `send(bytes)` returns `std::expected<std::size_t, stream::Error>`.
@@ -110,7 +134,7 @@ An owned connection ends with one terminal event, `Closed`, `Reset`, `TimedOut`,
 to get the reason. `PeerClosed` alone leaves the local send direction open.
 With `tcp::FailFastIcmpErrors` a matching ICMP report ends the connection.
 The fourth argument of `tcp::Stack` and fifth of `runtime::TcpStack` default to `tcp::FixedMtu`, the
-only MTU policy in v1. A fragmentation-needed report follows the selected ICMP policy. Its MTU
+only MTU policy currently implemented. A fragmentation-needed report follows the selected ICMP policy. Its MTU
 is diagnostic only. TCP keeps the negotiated MSS and does not split the segment for retransmission.
 Copy `icmp_error()` before release, through `connection()` on a retained runtime stream. When ICMP ends a runtime connect, the caller gets
 `stream::Error::Unreachable` without the detailed report.
@@ -119,8 +143,9 @@ See the tests for [stream operations](../../tests/unit_tests/common/runtime/test
 [release](../../tests/unit_tests/common/tcp/test_tcp_release.cpp), [ICMP correlation](../../tests/unit_tests/common/tcp/test_tcp_icmp.cpp)
 and [cross-shard errors](../../tests/integration_tests/runtime/test_runtime_icmp.cpp).
 
-## Outside the proposed promise
+## Proposed implementation details
 
-Binary compatibility, object layout, internal headers, `detail` names, concrete sender types, test hooks,
-fixture formats, counter layouts, queue algorithms, exact retry timing and performance figures remain
-implementation details.
+Candidates for exclusion include internal headers, `detail` names, test hooks, fixture formats,
+queue algorithms, exact retry timing and performance figures. Review concrete sender types and
+counter layouts where public interfaces expose them. An implementation detail must still preserve
+the ABI of any public type or function it affects.

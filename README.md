@@ -55,5 +55,6 @@ then include the modules you need. For example, `#include <aloe/tcp>` pairs with
 
 </details>
 
-**Pre-v1.** The [API and ABI](docs/architecture/v1-contract.md) may change on `main`.
+Aloe guarantees [API and ABI compatibility](docs/architecture/contract.md) within each release line.
+
 [Roadmap](docs/roadmap.md) · [Contributing](https://github.com/MindSpectre/Aloe/blob/main/CONTRIBUTING.md) · [BSD 3-Clause](https://github.com/MindSpectre/Aloe/blob/main/LICENSE)

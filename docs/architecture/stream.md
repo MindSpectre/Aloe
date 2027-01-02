@@ -23,7 +23,8 @@ link `Aloe::Common::Stream`. It depends on [`core`](core.md) only: no [`executio
   ...), `terminal()`, `terminal_event()`, `has`, `any`, `raw`, `from_raw`, `operator|=` and `==`.
 - **`aloe::stream::Error`** describes why an operation failed. Possible values are `Reset`, `TimedOut`,
   `NeighbourUnresolved`, `Unreachable`, `PeerClosed`, `Refused`, `AddressInUse`, `Unplaceable`, `TableFull`,
-  `NoPort`, `NoRoute` and `Closed`.
+  `NoPort`, `NoRoute`, `Closed` and `DeadlineExceeded`. The runtime reports a local deadline as
+  `DeadlineExceeded` and a TCP timeout as `TimedOut`.
 - **`aloe::stream::try_send(stream, bytes)`** copies and commits one segment at a time and returns the
   number of bytes accepted immediately.
 

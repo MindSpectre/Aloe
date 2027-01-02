@@ -1029,7 +1029,7 @@ The full matrix flagged differences on individual runs. Three median p99 changes
 | Same-core 64-byte tick level 0 | 649 | 699 | 669 | 669 |
 
 The larger differences did not recur in the focused runs. These tests measure the ordinary path over rings.
-Phase 2 still needs a separate throughput and latency comparison against Linux under netem.
+The [Linux TCP comparison](linux-tcp.md) measures throughput and round-trip latency under netem.
 
 ### Established TCP on 2026-12-25
 
@@ -1890,10 +1890,9 @@ Use the controls from this series when comparing the two experiments together.
 
 ## Tracking regressions
 
-Every step of phase 2 reruns both baseline commands on the same machine and the same cores, and commits both
-result files beside the baseline's under `docs/benchmarks/results/`. A step is gated on its headline file, compared
-with the baseline's headline file; its breakdown file is compared with the baseline's breakdown file to see which
-leg moved:
+Rerun both baseline commands on the same machine and cores. Keep new result files local
+under `docs/benchmarks/results/`. Compare the headline files to detect a regression and the
+breakdown files to locate it. Publish the setup, results and limitations together in a report.
 
 ```bash
 ./scripts/compare-benchmark.py docs/benchmarks/results/<baseline>.json docs/benchmarks/results/<step>.json

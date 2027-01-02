@@ -123,8 +123,9 @@ which is what keeps a layer changeable and lets two halves run on two cores by c
 Every protocol brick has the same four verbs: feed it a burst, drain its events, call its non-blocking
 operations, flush. The [stream](stream.md) concept that TLS and WebSocket reuse is defined in these terms:
 `process`, `poll_event`, `unread` and `consume`, `prepare` and `commit` with `try_send` as the copying
-convenience, `flush`; the connection senders in the runtime are expressed over them. Phase 1 gets the most design care although its code is the simplest, because the v1
-contract will cover this shape on the planned `release-v1` branch. The API and ABI on `main` may evolve independently.
+convenience, `flush`. The runtime expresses connection senders over these operations.
+The [API and ABI contract](contract.md) describes compatibility within a release line.
+The public interfaces are under review.
 
 `net::Ipv4::process` sorts the datagrams it accepts into one list per transport. The loop hands
 `received(Tcp)` to TCP and `received(Udp)` to UDP. IPv4 calls nobody above it. ARP is private to
@@ -161,9 +162,9 @@ Network cards vary, so offloads such as checksums and segmentation are queried f
 and every offload has a software fallback. Steering is a pure function of what the card reports, so a
 program can predict which queue any flow lands on.
 
-Status: the device layer, the loop, the IP base and TCP with phase 2's reliable send and receive side exist, see
-[device](device.md), [loop](loop.md), [net](net.md) and [tcp](tcp.md). The rest of full TCP arrives in phase 2, TLS in
-phase 3, HTTP/1.1 and WebSocket in phase 4; UDP waits until after them.
+The [device](device.md), [loop](loop.md), [IP](net.md) and [TCP](tcp.md) bricks implement the
+phase 2 client stack. The [roadmap](../roadmap.md) tracks validation and the
+public API review. TLS follows in phase 3, then HTTP/1.1 and WebSocket in phase 4.
 
 ## Senders and receivers
 

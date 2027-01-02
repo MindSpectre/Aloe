@@ -2,7 +2,7 @@ name: PR testing
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: [ main, 'releases/*' ]
 
 # A new push to a PR makes the in-flight run redundant.
 concurrency:
@@ -24,11 +24,7 @@ jobs:
       - name: Check for toolchain changes
         id: check
         run: |
-          if [ "${{ github.event_name }}" == "pull_request" ]; then
-            git diff --name-only origin/${{ github.base_ref }} HEAD > changed_files.txt
-          else
-            git diff --name-only ${{ github.event.before }} ${{ github.event.after }} > changed_files.txt
-          fi
+          git diff --name-only "origin/$GITHUB_BASE_REF" HEAD -- > changed_files.txt
 
           if grep -Eq '^(infrastructure/toolchain/|scripts/install-linux\.sh$|vcpkg\.json$)' changed_files.txt; then
             echo "Toolchain files changed"
