@@ -45,7 +45,8 @@ See [getting started](docs/guides/getting-started.md) for prerequisites, presets
 - Update the affected [architecture page](docs/architecture/) with the code. Give a new module
   a page and a row in the [README](README.md). Keep phase changes in the [roadmap](docs/roadmap.md).
 - Put walkthroughs in [guides](docs/guides/) and build and test changes in the getting-started guide.
-  Document benchmarks in [benchmarks](docs/benchmarks/) and keep result files in its `results/` directory.
+  Publish complete benchmark reports in [benchmarks](docs/benchmarks/). Keep new raw results and CSVs
+  local in the ignored `results/` directory under it.
 - Update the [design page](docs/design/README.md) when module links, traced flows or cited functions change.
 - Use conventional commit subjects with a module scope where applicable, such as `fix(tcp): reopen the window`.
   Begin PR titles with uppercase module tags or `[DOCS]`, `[INFRASTRUCTURE]` or `[REFACTORING]`.

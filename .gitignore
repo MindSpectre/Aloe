@@ -36,6 +36,10 @@ build.ninja
 a.out
 /benchmark_results/
 
+# Publish benchmark reports and keep new measurements local.
+/docs/benchmarks/results/
+/docs/benchmarks/**/*.csv
+
 # Local tools and settings
 /.codex/
 .claude/

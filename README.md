@@ -16,8 +16,6 @@ Drive the [TCP brick](docs/architecture/tcp.md) from your own polling loop, or u
 
 On one Ryzen 5 7600X core, the TCP brick took **180 ns at p50** and **290 ns at p99** to turn a 64-byte tick into a 128-byte order. The [benchmark](docs/benchmarks/established-tcp.md) used one established connection and an in-memory device, excluding NIC and wire latency.
 
-The [Linux TCP comparison](docs/benchmarks/linux-tcp.md) measures round trips and throughput on a virtual link. Write size changed which stack led. Tail latency and bulk throughput remain under investigation.
-
 ## Try it locally
 
 With the [toolchain](docs/guides/getting-started.md) installed, run this from the repository root. The two TCP stacks communicate in memory without root privileges, hugepages or a network card.
@@ -57,5 +55,6 @@ then include the modules you need. For example, `#include <aloe/tcp>` pairs with
 
 </details>
 
-**Pre-v1.** Only `release-v1` will guarantee full API and ABI compatibility. The [public interfaces](docs/architecture/v1-contract.md) are under review. Other branches, including `main`, carry no compatibility guarantee.
+Aloe guarantees [API and ABI compatibility](docs/architecture/contract.md) within each release line.
+
 [Roadmap](docs/roadmap.md) · [Contributing](https://github.com/MindSpectre/Aloe/blob/main/CONTRIBUTING.md) · [BSD 3-Clause](https://github.com/MindSpectre/Aloe/blob/main/LICENSE)

@@ -179,7 +179,7 @@ minutes); subsequent configures reuse the installed tree under
 | `release-perf`      | Release codegen with frame pointers kept, for `perf record -g` profiling     |
 | `release-instrprof` | Release build instrumented for LLVM profiling-guided hotspot analysis        |
 
-Pull requests targeting `main` or `release-v1` use the `ci` preset.
+Pull requests targeting `main` or a release branch matching `releases/*` use the `ci` preset.
 Each preset has a matching build and test preset of the same name and configures into
 `build/<preset>/`. The canonical sequence for the default `debug` preset:
 
@@ -499,8 +499,7 @@ cmake --preset debug -DBUILD_DOCS=ON
 cmake --build build/debug --target docs
 ```
 
-Open `build/docs/html/index.html` in a browser. The `docs` target copies the benchmark
-results to `build/docs/html/results/` so links to the measurements work offline. The
+Open `build/docs/html/index.html` in a browser. The
 `Doxyfile` (`docs/doxygen/Doxyfile`) indexes `README.md`, `docs/roadmap.md`, `docs/architecture`,
 `docs/guides`, `docs/benchmarks`, `common` and `fixtures`, and uses the vendored doxygen-awesome-css
 theme, so the architecture pages, the guides and the benchmark pages appear alongside the generated API

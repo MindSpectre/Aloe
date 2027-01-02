@@ -14,12 +14,11 @@ remains open for the public API review and physical NIC validation. No v1 releas
 | Sustained operation | The [eight-hour soak](benchmarks/tcp-soak.md) passed on 29 December 2026 with no outstanding loans, slots or timers. It predates the January FIN fixes. |
 | Linux interoperability | All [23 TAP cases](benchmarks/linux-tcp.md) passed on 2 January 2027, including loss, reordering, recovery and ICMP. |
 | Local performance comparison | [Accepted for v1](benchmarks/linux-tcp.md). Throughput depends on write size and loss. Tail latency and ACK traffic remain under investigation in [#108](https://github.com/MindSpectre/Aloe/issues/108). |
-| Public API | Review the [candidate interfaces](architecture/v1-contract.md) against the [three clients](guides/client-examples.md) and record the final public surface. |
+| Public API | Review the [candidate interfaces](architecture/contract.md) against the [three clients](guides/client-examples.md) and record the final public surface. |
 | Physical NICs | Pending. Check interoperability, checksum offload and queue steering on hardware. Measure throughput and round-trip latency against Linux on the same link. |
 
-Only the planned `release-v1` branch will guarantee full API and ABI compatibility.
-The number of recent releases receiving maintenance is undecided. Before release, record the
-public contract, identify the candidate revision and verify it with the four local presets.
+Before release, finalize the public API and ABI contract, identify the candidate revision
+and verify it with the four local presets. The maintenance window is still undecided.
 
 ## 0. Runtime core
 

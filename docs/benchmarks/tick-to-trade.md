@@ -1890,10 +1890,9 @@ Use the controls from this series when comparing the two experiments together.
 
 ## Tracking regressions
 
-Every step of phase 2 reruns both baseline commands on the same machine and the same cores, and commits both
-result files beside the baseline's under `docs/benchmarks/results/`. A step is gated on its headline file, compared
-with the baseline's headline file; its breakdown file is compared with the baseline's breakdown file to see which
-leg moved:
+Rerun both baseline commands on the same machine and cores. Keep new result files local
+under `docs/benchmarks/results/`. Compare the headline files to detect a regression and the
+breakdown files to locate it. Publish the setup, results and limitations together in a report.
 
 ```bash
 ./scripts/compare-benchmark.py docs/benchmarks/results/<baseline>.json docs/benchmarks/results/<step>.json

@@ -124,8 +124,8 @@ Every protocol brick has the same four verbs: feed it a burst, drain its events,
 operations, flush. The [stream](stream.md) concept that TLS and WebSocket reuse is defined in these terms:
 `process`, `poll_event`, `unread` and `consume`, `prepare` and `commit` with `try_send` as the copying
 convenience, `flush`. The runtime expresses connection senders over these operations.
-The [v1 review](v1-contract.md) will determine which interfaces are public. Only the planned
-`release-v1` branch will guarantee API and ABI compatibility.
+The [API and ABI contract](contract.md) describes compatibility within a release line.
+The public interfaces are under review.
 
 `net::Ipv4::process` sorts the datagrams it accepts into one list per transport. The loop hands
 `received(Tcp)` to TCP and `received(Udp)` to UDP. IPv4 calls nobody above it. ARP is private to
