@@ -167,9 +167,31 @@ TEST_P(TcpClose, DataAndFinTogether) {
     EXPECT_EQ(c->unread().size_bytes(), 3U);
     EXPECT_TRUE(c->peer_closed());
     EXPECT_EQ(c->state(), State::CloseWait);
+    EXPECT_TRUE(collect_queued().empty()) << "a short payload still allows a reply to carry the FIN's ACK";
     const auto frames = collect();
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_EQ(frames[0].tcp->acknowledgement, peer_.snd_nxt() + 4U) << "three bytes and the FIN";
+}
+
+TEST_P(TcpClose, SecondFullSegmentAndFinShareTheImmediateAckAndWindowUpdate) {
+    configure_tcp({.receive_segments = 4});  // two full segments of receive budget
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    const auto full = c->payload_mss();
+    receive(peer_.data(aloe::frames::pattern(full)));
+    c->consume(full);  // doubling the window queues an update
+    EXPECT_TRUE(collect_queued().empty());
+
+    const auto next = peer_.snd_nxt() + full + 1U;
+    receive(peer_.segment(
+        {TcpFlag::Psh, TcpFlag::Ack, TcpFlag::Fin}, aloe::frames::pattern(full), peer_.snd_nxt(), peer_.rcv_nxt()));
+    EXPECT_EQ(c->state(), State::CloseWait);
+    EXPECT_EQ(c->unread().size_bytes(), full);
+    const auto frames = collect_queued();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames[0].tcp->acknowledgement, next) << "one immediate ACK includes the FIN";
+    EXPECT_EQ(frames[0].tcp->window, full) << "the read opened room for another segment";
+    EXPECT_TRUE(collect().empty()) << "the FIN and window update are both covered";
 }
 
 TEST_P(TcpClose, HandshakeAckWithFin) {
@@ -685,6 +707,36 @@ TEST_P(TcpClose, ReleaseTwiceIsRejected) {
     ASSERT_NE(b, nullptr);
     EXPECT_NE(a->index(), b->index()) << "the freed slot was pushed once, so two opens get two slots";
     EXPECT_EQ(tcp_->table_size(), 2U);
+}
+
+TEST_P(TcpCloseRefusing, FinalAckAtTheDelayedByteThresholdRetriesOnceForBothDataAndFin) {
+    configure_tcp({.delayed_ack = 40ms});
+    auto* c = open_passive(peer_);
+    ASSERT_NE(c, nullptr);
+    c->shutdown_write();
+    const auto fin = collect_queued();
+    ASSERT_EQ(fin.size(), 1U);
+    receive(peer_.ack(fin[0]));
+    ASSERT_EQ(c->state(), State::FinWait2);
+
+    const auto full = c->payload_mss();
+    receive(peer_.data(aloe::frames::pattern(full)));
+    ASSERT_EQ(wheel_.pending(), 1U);
+    refuse();
+    const auto next = peer_.snd_nxt() + full + 1U;
+    receive(peer_.segment(
+        {TcpFlag::Psh, TcpFlag::Ack, TcpFlag::Fin}, aloe::frames::pattern(full), peer_.snd_nxt(), peer_.rcv_nxt()));
+    EXPECT_EQ(tcp_->counters().send_refused, 1U);
+    EXPECT_TRUE(c->peer_closed());
+    EXPECT_EQ(c->state(), State::FinWait2) << "the terminal ACK still has to leave";
+    allow();
+    const auto frames = collect();
+    ASSERT_EQ(frames.size(), 1U);
+    EXPECT_EQ(frames[0].tcp->acknowledgement, next);
+    EXPECT_EQ(c->state(), State::TimeWait);
+    advance(40ms);
+    EXPECT_TRUE(collect().empty());
+    EXPECT_EQ(tcp_->counters().delayed_acks_sent, 0U);
 }
 
 TEST_P(TcpCloseRefusing, FinalAckSurvivesRefusalAndClosedWaitsForIt) {

@@ -1120,7 +1120,11 @@ order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 596
    whose ACK failed. Anything else goes on to the acknowledgement's steps (see "Loss recovery" below).
 6. Payload. A *no room* segment, at a zero window, its ACK read, has its payload refused: counted in
    `dropped_out_of_window` and answered at once with the edge restated. A FIN behind it is not taken.
-7. FIN.
+7. FIN. A segment with accepted in-order data and a FIN gets one cumulative ACK covering both, in line
+   with [RFC 5681 §4.2](https://www.rfc-editor.org/rfc/rfc5681.html#section-4.2). On a clean stream the receiver
+   advances RCV.NXT past the FIN before answering. If the payload reaches the immediate ACK threshold or our
+   close is underway, the ACK goes at once. Otherwise it can ride on a reply until the same tick's `flush`.
+   The ACK advertises any window update due. A refusal leaves one ACK pending for retry.
 
 **The challenge ACK and the limiter.** A challenge is the connection's pure ACK with the edge restated. It carries
 the pure ACK sequence, RCV.NXT, the window, the timestamps and whatever SACK blocks it holds, counted in `challenge_acks_sent`. A real peer
