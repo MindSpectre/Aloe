@@ -1124,7 +1124,9 @@ order of Linux's `tcp_validate_incoming` followed by `tcp_ack`, which is RFC 596
    with [RFC 5681 §4.2](https://www.rfc-editor.org/rfc/rfc5681.html#section-4.2). On a clean stream the receiver
    advances RCV.NXT past the FIN before answering. If the payload reaches the immediate ACK threshold or our
    close is underway, the ACK goes at once. Otherwise it can ride on a reply until the same tick's `flush`.
-   The ACK advertises any window update due. A refusal leaves one ACK pending for retry.
+   The ACK advertises any window update due. If the immediate data ACK would have reported an
+   overlapping prefix on a stream with no gap, its D-SACK travels on the combined ACK. A refusal
+   leaves one ACK pending for retry. Blocks for data discarded above the FIN are cleared.
 
 **The challenge ACK and the limiter.** A challenge is the connection's pure ACK with the edge restated. It carries
 the pure ACK sequence, RCV.NXT, the window, the timestamps and whatever SACK blocks it holds, counted in `challenge_acks_sent`. A real peer

@@ -709,6 +709,39 @@ TEST_P(TcpClose, ReleaseTwiceIsRejected) {
     EXPECT_EQ(tcp_->table_size(), 2U);
 }
 
+// One duplicate byte at the start still belongs in the immediate data ACK, even when that ACK covers FIN.
+TEST_P(TcpCloseRefusing, OverlappingFinalPayloadKeepsItsDuplicateReportOnRetry) {
+    auto spec = aloe::testing::peer_spec();
+    spec.mss  = 536;
+    aloe::frames::TcpPeer peer{spec, TcpSequence{12345}};
+    peer.set_sack_permitted(true);
+    auto* c = open_passive(peer);
+    ASSERT_NE(c, nullptr);
+    ASSERT_TRUE(c->sack());
+    ASSERT_EQ(c->payload_mss(), 536U);
+    const auto start = peer.snd_nxt();
+    const auto first = aloe::frames::pattern(536);
+    receive(peer.data(first));
+    ASSERT_TRUE(collect_queued().empty());
+    auto last    = aloe::frames::pattern(537);
+    last.front() = first.back();
+    refuse();
+    receive(peer.segment({TcpFlag::Ack, TcpFlag::Psh, TcpFlag::Fin}, last, start + 535U, peer.rcv_nxt()));
+    EXPECT_TRUE(c->peer_closed());
+    EXPECT_EQ(c->unread().size_bytes(), 1072U);
+    EXPECT_TRUE(collect_queued().empty());
+    allow();
+    const auto out = collect();
+    ASSERT_EQ(out.size(), 1U);
+    ASSERT_TRUE(out[0].tcp);
+    EXPECT_EQ(out[0].tcp->acknowledgement, start + 1073U);
+    const auto reports = aloe::frames::sack_blocks_of(out[0]);
+    ASSERT_EQ(reports.size(), 1U);
+    EXPECT_EQ(reports[0].first, start + 535U);
+    EXPECT_EQ(reports[0].end, start + 536U);
+    EXPECT_TRUE(collect().empty());
+}
+
 TEST_P(TcpCloseRefusing, FinalAckAtTheDelayedByteThresholdRetriesOnceForBothDataAndFin) {
     configure_tcp({.delayed_ack = 40ms});
     auto* c = open_passive(peer_);

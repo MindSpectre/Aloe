@@ -1053,13 +1053,16 @@ namespace aloe::tcp::detail {
             return true;
         }
 
-        /// The peer's FIN, in order: the receive side ends, what is held above it is released and its blocks and a
-        /// pending duplicate go. Answer once, immediately if either the close or the payload requires it.
+        /// The peer's FIN ends the receive side. Answer once, immediately if the close or the payload requires it.
         /// A refused ACK still waits for the flush.
         void receive_fin(ControlBlock& block, const AckPolicy::Ack data_ack = AckPolicy::Ack::Flush) noexcept {
             block.receive.take_fin();
             block.reassembly.release(context_.pool);  // nothing above the peer's FIN is kept
-            block.sack.drop();                        // nor reported, as Linux's `tcp_fin` resets its blocks
+            // A clean segment's immediate data ACK may owe a D-SACK for its trimmed prefix.
+            // Retain that report through a refused send. Never report bytes released above the FIN.
+            if (data_ack != AckPolicy::Ack::Now || block.sack.count() != 0) {
+                block.sack.drop();
+            }
             const AckPolicy::Ack fin_ack = lifecycle_.peer_closed(block);
             if (fin_ack == AckPolicy::Ack::Now || data_ack == AckPolicy::Ack::Now) {
                 ack_now(block);
