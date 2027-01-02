@@ -1,6 +1,7 @@
 {
   "name": "Aloe",
   "build": {
+    "context": "..",
     "dockerfile": "../infrastructure/toolchain/Dockerfile"
   },
   "mounts": [

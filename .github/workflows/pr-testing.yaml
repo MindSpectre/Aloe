@@ -30,7 +30,7 @@ jobs:
             git diff --name-only ${{ github.event.before }} ${{ github.event.after }} > changed_files.txt
           fi
 
-          if grep -q "infrastructure/toolchain/" changed_files.txt; then
+          if grep -Eq '^(infrastructure/toolchain/|scripts/install-linux\.sh$|vcpkg\.json$)' changed_files.txt; then
             echo "Toolchain files changed"
             echo "changed=true" >> $GITHUB_OUTPUT
           else
@@ -85,13 +85,14 @@ jobs:
           if [ "${{ needs.check-toolchain-changes.outputs.toolchain_changed }}" == "true" ]; then
             echo "image=local/aloe_toolchain:latest" >> $GITHUB_OUTPUT
           else
-            echo "image=ghcr.io/${{ steps.env.outputs.owner }}/aloe_toolchain:stable" >> $GITHUB_OUTPUT
+            echo "image=${{ steps.env.outputs.toolchain }}" >> $GITHUB_OUTPUT
           fi
 
       - name: Pull existing toolchain image (if using existing)
         if: needs.check-toolchain-changes.outputs.toolchain_changed == 'false'
         run: |
-          docker pull ghcr.io/${{ steps.env.outputs.owner }}/aloe_toolchain:stable
+          image="${{ steps.env.outputs.toolchain }}"
+          docker pull "$image" || docker build -t "$image" -f infrastructure/toolchain/Dockerfile .
 
       # The pre-commit hook runs this script on staged files, but a hook can be skipped
       # and is only installed by a configure. This is the check that cannot be. It runs
@@ -105,7 +106,7 @@ jobs:
             ${{ steps.container.outputs.image }} \
             ./scripts/check-format.sh
 
-      # The include rules of codestyle.md, which the pre-commit hook also checks on staged files.
+      # The include rules of CODESTYLE.md, which the pre-commit hook also checks on staged files.
       - name: Include check
         run: |
           docker run --rm \
@@ -123,7 +124,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vcpkg-binary-cache
-          key: vcpkg-binary-${{ hashFiles('vcpkg.json', 'triplets/x64-linux-clang.cmake') }}-x64-linux-clang
+          key: vcpkg-binary-${{ hashFiles('vcpkg.json', 'triplets/x64-linux-clang.cmake', 'scripts/install-linux.sh', 'infrastructure/toolchain/Dockerfile*') }}-x64-linux-clang
           restore-keys: |
             vcpkg-binary-
 

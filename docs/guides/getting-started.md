@@ -6,22 +6,35 @@ clang and GCC, use libstdc++ as the standard library.
 
 ## Prerequisites
 
-The toolchain observed during this guide's verification build (Fedora 44):
+The Fedora 44 installer and CI image use the same build tools.
 
-- clang / clang++ 22.1.8
-- GCC 16.1.1, which also provides libstdc++ 16 for clang
+- Clang, clang-format and clang-tidy 22.1.8
+- GCC 16.2.1, which also provides libstdc++ 16 for clang
 - CMake 4.3.0 (the project requires 3.30.5 or newer)
-- Ninja (the generator every preset uses)
+- Ninja 1.13.2 (the generator every preset uses)
 - ccache 4.12.3 (wired in as `CMAKE_CXX_COMPILER_LAUNCHER`/`CMAKE_C_COMPILER_LAUNCHER`)
-- mold (`CMAKE_EXE_LINKER_FLAGS`/`CMAKE_SHARED_LINKER_FLAGS` pass `-fuse-ld=mold`)
+- mold 2.40.4 (`CMAKE_EXE_LINKER_FLAGS`/`CMAKE_SHARED_LINKER_FLAGS` pass `-fuse-ld=mold`)
 - Python 3 (the DPDK port builds with meson, which vcpkg provisions itself)
-- git, curl, pkg-config, autoconf/automake/libtool, bison, flex, perl with `IPC::Cmd` (vcpkg
-  port builds need these)
+- git, curl, pkg-config, autoconf/automake/libtool, bison, flex, Perl with `IPC::Cmd`
+  and `Time::Piece` for building ports
 
-`scripts/install-linux.sh` installs this set for Fedora/RHEL (dnf), Debian/Ubuntu (apt),
-and Arch (pacman). Fedora 44 is the distribution the project is verified on. Aloe uses
-C++26 library features, so other distributions need a libstdc++ at least as new as the
-one in GCC 16.
+Run `./scripts/install-linux.sh --check` to verify your tools without installing
+anything. The Fedora 44 path requests and verifies exact RPM builds for the compilers,
+libstdc++, LLVM tools, CMake, Ninja, ccache and mold. If a pinned build leaves
+the Fedora mirrors, use the published image or refresh the pins together.
+
+Other dnf distributions, Debian/Ubuntu (apt) and Arch (pacman) use their native
+package revisions. The installer checks Clang and LLVM tools 22, GCC 16, Ninja 1,
+ccache 4, mold 2 and the CMake minimum. The presets use `/usr/bin/clang++` and
+`/usr/bin/g++`. On Arch, start from a fully updated system. The script leaves
+system upgrades to you.
+
+For the reference environment, run `bash infrastructure/toolchain/build_toolchain.sh`
+from the repository root. The Dockerfile pins the Fedora base by digest and runs
+the same installer. CI selects an image by the contents of the Dockerfile, its
+ignore file, the installer and `vcpkg.json`. To update the tools, check the RPM
+versions in the installer against Fedora 44, rebuild the image and run the
+`ci` preset. Other system packages follow the distribution's repositories.
 
 ## One-command setup
 
@@ -108,35 +121,28 @@ examples, benchmarks and documentation targets.
 
 ## vcpkg setup
 
-Dependencies (DPDK, stdexec, quill, GoogleTest, and Google Benchmark for the benchmark targets)
-are declared in `vcpkg.json` and resolved through a vcpkg checkout that lives inside the
-source tree. `vcpkg/` is gitignored - every clone provisions its own copy, there is no
-submodule.
+The `builtin-baseline` in `vcpkg.json` selects a registry snapshot. The manifest
+also pins DPDK, stdexec, GoogleTest, Quill and Google Benchmark with exact
+overrides, including port revisions. The `ci` preset omits the optional
+benchmark dependency.
 
-Provisioning is automatic. `CMakePresets.json` points `CMAKE_TOOLCHAIN_FILE` at
-`cmake/vcpkg-bootstrap.cmake`, a shim that resolves a vcpkg checkout, clones and bootstraps
-one if there is none, and then chains to vcpkg's real toolchain file. `cmake --preset debug`
-on a fresh clone therefore just works; nothing has to be set up by hand. The shim resolves
-in this order:
+The presets use `cmake/vcpkg-bootstrap.cmake`. It looks for a checkout in this order.
 
-1. An existing checkout selected by `-DVCPKG_ROOT=<path>` on the configure line
-2. `vcpkg/` in the repository root
-3. the `VCPKG_ROOT` environment variable (the toolchain image sets this to `/opt/vcpkg`)
-4. otherwise: `git clone --depth 1` upstream vcpkg into `vcpkg/` and bootstrap it
+1. The path passed as `-DVCPKG_ROOT=<path>`.
+2. The ignored `vcpkg/` directory in the repository.
+3. The `VCPKG_ROOT` environment variable, set to `/opt/vcpkg` in the image.
+4. A fresh clone into `vcpkg/` at the manifest baseline.
 
-The explicit override is preserved through CMake compiler checks. When changing the
-checkout in an existing build directory, reconfigure with `--fresh` to clear vcpkg's
-cached root.
+Docker and CMake both bootstrap vcpkg at the manifest baseline.
+An existing checkout keeps its revision. If an older or shallow checkout lacks
+the baseline or an overridden port, fetch the required history there or point
+`VCPKG_ROOT` at a complete checkout. Use `cmake --fresh --preset debug` when
+changing roots. The configure banner prints the selected path and revision.
 
-Which checkout a build resolved to, and how, is printed in the `VCPKG` banner at configure
-time. Two cache variables tune the clone: `VCPKG_BOOTSTRAP_URL` (clone source) and
-`VCPKG_BOOTSTRAP_REF` (a commit, tag, or branch to check out - setting it switches to a
-full clone, since an arbitrary sha is not reachable from a shallow one).
-
-No specific vcpkg commit is pinned by default and the manifest carries no
-`vcpkg-configuration.json` baseline, so the DPDK and stdexec versions are the ones the
-vcpkg checkout ships. The CI toolchain image (`infrastructure/toolchain/Dockerfile`)
-clones vcpkg the same way.
+For a fresh clone, `VCPKG_BOOTSTRAP_URL` selects the Git source and
+`VCPKG_BOOTSTRAP_REF` overrides the tool revision. The manifest still controls
+the ports. To upgrade dependencies, review the baseline and overrides together,
+then check a clean configure with both `debug` and `ci`.
 
 The first configure builds every port from source and is slow (DPDK alone takes a few
 minutes); subsequent configures reuse the installed tree under
@@ -407,7 +413,7 @@ the table, and the recorded results.
 against it and fails if any of them differs, and `clang-format -i <files>` fixes them.
 `clang-format` comes with the toolchain that `scripts/install-linux.sh` installs.
 
-`./scripts/check-includes.sh` checks every include against the rules in `codestyle.md`
+`./scripts/check-includes.sh` checks every include against the rules in `CODESTYLE.md`
 ("Include Organization"): a `.cpp`'s own header in quotes, the same module's headers as
 `<file.hpp>`, another module only through `<aloe/module>`. It prints each include that breaks
 them with the spelling to use instead.

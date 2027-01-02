@@ -3,45 +3,14 @@ name: Deployment
 on:
   push:
     branches: [ main ]
+    paths:
+      - 'infrastructure/toolchain/**'
+      - 'scripts/install-linux.sh'
+      - 'vcpkg.json'
   workflow_dispatch:
 
 jobs:
-  check-toolchain-changes:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      toolchain_changed: ${{ steps.check.outputs.changed }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Check for toolchain changes
-        id: check
-        run: |
-          # Get the previous commit on main
-          PREV_COMMIT=$(git rev-parse HEAD^1)
-          
-          # Compare with current commit
-          git diff --name-only $PREV_COMMIT HEAD > changed_files.txt
-          
-          if grep -q "infrastructure/toolchain/" changed_files.txt; then
-            echo "Toolchain files changed"
-            echo "changed=true" >> $GITHUB_OUTPUT
-          else
-            echo "No toolchain files changed"
-            echo "changed=false" >> $GITHUB_OUTPUT
-          fi
-
   publish-toolchain:
-    needs: check-toolchain-changes
-    # Manual runs always publish. Without this, workflow_dispatch is a no-op unless
-    # the last commit happened to touch infrastructure/toolchain/ - which makes it
-    # useless for the one case it is most wanted, republishing the image on demand.
-    if: |
-      needs.check-toolchain-changes.outputs.toolchain_changed == 'true' ||
-      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -74,6 +43,7 @@ jobs:
           file: infrastructure/toolchain/Dockerfile
           push: true
           tags: |
+            ${{ steps.env.outputs.toolchain }}
             ghcr.io/${{ steps.env.outputs.owner }}/aloe_toolchain:stable
             ghcr.io/${{ steps.env.outputs.owner }}/aloe_toolchain:${{ github.sha }}
           cache-from: type=registry,ref=ghcr.io/${{ steps.env.outputs.owner }}/aloe_toolchain:cache

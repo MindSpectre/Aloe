@@ -1,7 +1,7 @@
 ##############################################################################
 # The vcpkg bootstrap shim, exercised on a throwaway copy of itself
 ##############################################################################
-foreach (scenario IN ITEMS explicit_root_is_used failed_provisioning_is_legible foreign_directory_is_kept)
+foreach (scenario IN ITEMS manifest_baseline explicit_root_is_used failed_provisioning_is_legible foreign_directory_is_kept)
     add_test(
             NAME ${FUNCTIONAL_TESTING_TARGET}.Bootstrap.${scenario}
             COMMAND ${CMAKE_COMMAND}

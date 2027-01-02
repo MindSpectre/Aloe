@@ -6,6 +6,14 @@ Put API contracts in the [module docs](docs/architecture/) and reproducible regr
 
 ## Builds and diagnostics
 
+- Before raising the Quill pin, build `Aloe.Tests.Unit.Log`. Quill 14.1.0 rejects the
+  explicit `log_statement<false>` in [the wrapper](common/log/log/log.hpp).
+  Quill 13.0.0 accepts it. A header-only check must instantiate a log call to catch this.
+- Clang 22.1.8 reports `-WTU-local-entity-exposure` when an exported inline function
+  returns `stdexec::just(v) | stdexec::then(f)` with stdexec 2026-05-25#1.
+  The same module interface compiles with 2026-11-02. GCC 16.2.1 can compile
+  `#include <stdexec/execution.hpp>` with `-fmodules` on both versions. These
+  small probes leave the full build and tooling untested with modules.
 - An incremental GCC build has left stale objects after a shared struct changed layout.
   If scenario tests suddenly abort or report impossible packets after such a change, try
   `cmake --build --preset gcc-debug --clean-first` before diagnosing the protocol.

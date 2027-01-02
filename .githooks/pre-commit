@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Refuses a commit that records a C++ source formatted differently from what .clang-format
-# asks, or whose includes break the rules of codestyle.md. cmake/git_hooks.cmake activates it at configure time; by hand:
+# asks, or whose includes break the rules of CODESTYLE.md. cmake/git_hooks.cmake activates it at configure time; by hand:
 #
 #   git config core.hooksPath .githooks
 #

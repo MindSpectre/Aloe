@@ -14,6 +14,7 @@ function(expect_legible_failure name url ref)
     set(case_dir "${WORK_DIR}/${name}")
     file(MAKE_DIRECTORY "${case_dir}/repo/cmake")
     file(COPY "${SHIM}" DESTINATION "${case_dir}/repo/cmake")
+    file(WRITE "${case_dir}/repo/vcpkg.json" [[{"builtin-baseline":"unused"}]])
     file(WRITE "${case_dir}/repo/CMakeLists.txt"
             "cmake_minimum_required(VERSION 3.29)\n"
             "project(probe LANGUAGES NONE)\n")
@@ -63,4 +64,4 @@ execute_process(
         COMMAND_ERROR_IS_FATAL ANY
 )
 expect_legible_failure(unknown_revision "${source_repository}" "no-such-revision"
-        "vcpkg: checkout of VCPKG_BOOTSTRAP_REF" "no-such-revision")
+        "vcpkg: checkout of" "no-such-revision")

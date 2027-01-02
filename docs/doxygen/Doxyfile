@@ -13,6 +13,7 @@ INPUT                  = README.md \
 RECURSIVE              = YES
 FILE_PATTERNS          = *.hpp *.md
 USE_MDFILE_AS_MAINPAGE = README.md
+IMAGE_PATH             = docs/assets
 
 EXTRACT_ALL            = NO
 GENERATE_LATEX         = NO
