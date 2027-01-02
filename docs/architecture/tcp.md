@@ -1976,8 +1976,9 @@ loop. Aloe keeps the received packets as the read buffer, lets the application w
 keeps that packet itself, lent, as the retransmission queue's entry, and leaves the loop to the program or to the
 runtime written over the same bricks.
 
-**What is still left out, and why.** Four parts of loss recovery that Linux has are not built. Three wait for the
-phase's comparison against Linux under netem, the first place a bulk sender's recovery is measured, to ask for them.
+**What is still left out, and why.** Four parts of Linux loss recovery remain outside Aloe.
+The [local netem comparison](../benchmarks/linux-tcp.md) measured bulk transfers under loss.
+It did not isolate the effect of these mechanisms.
 F-RTO (RFC 5682): a needless timeout is recognised by the echoed timestamp instead, on a connection that uses
 timestamps, the default, as FreeBSD and VPP recognise it, and nobody but Linux ships F-RTO. Splitting an entry that a
 SACK block covers in part: such a block marks nothing, the entries being the segments as they left, so part covers are

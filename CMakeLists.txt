@@ -71,6 +71,9 @@ if (BUILD_DOCS)
     add_custom_target(docs
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_SOURCE_DIR}/build/docs
             COMMAND Doxygen::doxygen ${CMAKE_SOURCE_DIR}/docs/doxygen/Doxyfile
+            COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+                    ${CMAKE_SOURCE_DIR}/docs/benchmarks/results
+                    ${CMAKE_SOURCE_DIR}/build/docs/html/results
             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
             COMMENT "Generating API documentation with Doxygen"
             VERBATIM

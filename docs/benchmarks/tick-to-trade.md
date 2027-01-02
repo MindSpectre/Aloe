@@ -1029,7 +1029,7 @@ The full matrix flagged differences on individual runs. Three median p99 changes
 | Same-core 64-byte tick level 0 | 649 | 699 | 669 | 669 |
 
 The larger differences did not recur in the focused runs. These tests measure the ordinary path over rings.
-Phase 2 still needs a separate throughput and latency comparison against Linux under netem.
+The [Linux TCP comparison](linux-tcp.md) measures throughput and round-trip latency under netem.
 
 ### Established TCP on 2026-12-25
 
